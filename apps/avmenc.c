@@ -221,6 +221,7 @@ const arg_def_t *kf_args[] = { &g_av2_codec_arg_defs.fwd_kf_enabled,
                                &g_av2_codec_arg_defs.sframe_mode,
                                &g_av2_codec_arg_defs.sframe_type,
                                &g_av2_codec_arg_defs.sframe_conformance_option,
+                               &g_av2_codec_arg_defs.sframe_refresh_all,
                                NULL };
 
 // TODO(bohanli): Currently all options are supported by the key & value API.
@@ -1189,6 +1190,9 @@ static int parse_stream_params(struct AvxEncoderConfig *global,
     } else if (arg_match(&arg, &g_av2_codec_arg_defs.sframe_conformance_option,
                          argi)) {
       config->cfg.sframe_conformance_option = arg_parse_uint(&arg);
+    } else if (arg_match(&arg, &g_av2_codec_arg_defs.sframe_refresh_all,
+                         argi)) {
+      config->cfg.sframe_refresh_all = arg_parse_uint(&arg);
     } else if (arg_match(&arg, &g_av2_codec_arg_defs.enable_lcr, argi)) {
       config->cfg.enable_lcr = arg_parse_uint(&arg);
     } else if (arg_match(&arg, &g_av2_codec_arg_defs.enable_ops, argi)) {
