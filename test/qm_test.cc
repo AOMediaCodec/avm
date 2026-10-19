@@ -21,9 +21,11 @@
 extern "C" {
 #include "av2/decoder/obu.h"
 }
+#include "av2/common/scan.h"
 #include "avm_dsp/bitwriter_buffer.h"
 #include "avm_dsp/bitreader_buffer.h"
 #include "avm_mem/avm_mem.h"
+#include "test/qm_test_util.h"
 
 namespace {
 
@@ -304,6 +306,166 @@ TEST_F(QmTest, ProtectedFlagPersistsAcrossObus) {
   EXPECT_EQ(pbi_->qm_protected[5], 1);
   // Untouched slots remain unprotected.
   EXPECT_EQ(pbi_->qm_protected[3], 0);
+}
+
+// Base matrix slots of a QM set: 8x8, 8x4, 4x8 and the optional 4x4.
+constexpr int kNumFundSizes = 4;
+constexpr int kFund4x4 = 3;
+
+// Write a QM OBU with one user-defined QM: the predefined matrices for `level`,
+// with or without its 4x4, as plain deltas in scan order.
+static void write_matrix(struct avm_write_bit_buffer *wb, const qm_val_t *mat,
+                         TX_SIZE tsize) {
+  const SCAN_ORDER *s = get_scan(tsize, DCT_DCT);
+  int prev = 32;
+  for (int i = 0; i < tx_size_2d[tsize]; ++i) {
+    int delta = mat[s->scan[i]] - prev;
+    if (delta < -128) delta += 256;
+    if (delta > 127) delta -= 256;
+    avm_wb_write_svlc(wb, delta);
+    prev = mat[s->scan[i]];
+  }
+}
+
+static uint32_t write_user_qm_obu(int level, bool with_4x4, uint8_t *dst,
+                                  qm_val_t sent[kNumFundSizes][3][64]) {
+  static CommonQuantParams predefined;
+  av2_qm_init(&predefined, 3);
+  const TX_SIZE fund_tsize[kNumFundSizes] = { TX_8X8, TX_8X4, TX_4X8, TX_4X4 };
+  struct avm_write_bit_buffer wb = { dst, 0 };
+  avm_wb_write_literal(&wb, 1 << level, NUM_CUSTOM_QMS);
+  avm_wb_write_bit(&wb, 1);  // qm_chroma_info_present_flag
+  avm_wb_write_bit(&wb, 0);  // qm_is_predefined_flag
+  for (int t = 0; t < kNumFundSizes; ++t) {
+    if (t == kFund4x4) {
+      avm_wb_write_bit(&wb, with_4x4);  // qm_4x4_present
+      if (!with_4x4) break;
+    }
+    for (int c = 0; c < 3; ++c) {
+      const qm_val_t *mat = predefined.giqmatrix[level][c][fund_tsize[t]];
+      memcpy(sent[t][c], mat, tx_size_2d[fund_tsize[t]] * sizeof(qm_val_t));
+      if (c > 0) avm_wb_write_bit(&wb, 0);  // qm_copy_from_previous_plane
+      if (fund_tsize[t] == TX_8X8) avm_wb_write_bit(&wb, 0);  // symmetric
+      if (fund_tsize[t] == TX_4X8) avm_wb_write_bit(&wb, 0);  // transpose
+      write_matrix(&wb, mat, fund_tsize[t]);
+    }
+  }
+  avm_wb_write_bit(&wb, 1);  // trailing stop bit
+  const int pad = (8 - wb.bit_offset % 8) % 8;
+  if (pad > 0) avm_wb_write_literal(&wb, 0, pad);
+  return avm_wb_bytes_written(&wb);
+}
+
+// A user-defined 4x4 reads back and is used for 4x4 transforms.
+TEST_F(QmTest, UserDefined4x4RoundTrips) {
+  static CommonQuantParams predefined;
+  av2_qm_init(&predefined, 3);
+  const int level = 8;
+  qm_val_t sent[kNumFundSizes][3][64];
+  const uint32_t written = write_user_qm_obu(level, true, buf_, sent);
+  struct avm_read_bit_buffer rb = { buf_, buf_ + written, 0, nullptr,
+                                    rb_error_handler };
+  uint32_t acc_bitmap = 0;
+  int zero_signalled = 0;
+  ASSERT_EQ(read_qm_obu(pbi_, 0, 0, &acc_bitmap, &zero_signalled, &rb),
+            written);
+  const struct quantization_matrix_set *got = &pbi_->qm_list[level];
+  ASSERT_TRUE(got->is_user_defined_qm);
+  for (int c = 0; c < 3; ++c) {
+    EXPECT_EQ(memcmp(got->quantizer_matrix[kFund4x4][c], sent[kFund4x4][c],
+                     16 * sizeof(qm_val_t)),
+              0)
+        << "plane " << c;
+    qm_val_t out[16];
+    scale_tx(TX_4X4, c, out, got->quantizer_matrix);
+    EXPECT_EQ(memcmp(out, predefined.giqmatrix[level][c][TX_4X4], sizeof(out)),
+              0)
+        << "plane " << c;
+  }
+  av2_free_qmset(pbi_->qm_list[level].quantizer_matrix);
+}
+
+// Without a 4x4 matrix, 4x4 transforms keep the 8x8 matrix downsampled.
+TEST_F(QmTest, UserDefinedWithout4x4Downsamples) {
+  const int level = 8;
+  qm_val_t sent[kNumFundSizes][3][64];
+  const uint32_t written = write_user_qm_obu(level, false, buf_, sent);
+  struct avm_read_bit_buffer rb = { buf_, buf_ + written, 0, nullptr,
+                                    rb_error_handler };
+  uint32_t acc_bitmap = 0;
+  int zero_signalled = 0;
+  ASSERT_EQ(read_qm_obu(pbi_, 0, 0, &acc_bitmap, &zero_signalled, &rb),
+            written);
+  const struct quantization_matrix_set *got = &pbi_->qm_list[level];
+  for (int c = 0; c < 3; ++c) {
+    EXPECT_EQ(got->quantizer_matrix[kFund4x4][c][0], 0) << "plane " << c;
+    qm_val_t out[16];
+    scale_tx(TX_4X4, c, out, got->quantizer_matrix);
+    for (int y = 0; y < 4; ++y) {
+      for (int x = 0; x < 4; ++x) {
+        EXPECT_EQ(out[y * 4 + x],
+                  got->quantizer_matrix[0][c][2 * y * 8 + 2 * x])
+            << "plane " << c << " (" << x << ", " << y << ")";
+      }
+    }
+  }
+  av2_free_qmset(pbi_->qm_list[level].quantizer_matrix);
+}
+
+// The encoder's QM OBU writer sends a 4x4 that the decoder reads back.
+TEST_F(QmTest, EncoderWritten4x4RoundTrips) {
+  static CommonQuantParams predefined;
+  av2_qm_init(&predefined, 3);
+  const int level = 8;
+  const TX_SIZE fund_tsize[kNumFundSizes] = { TX_8X8, TX_8X4, TX_4X8, TX_4X4 };
+  qm_val_t ***sent = av2_alloc_qmset();
+  for (int t = 0; t < kNumFundSizes; ++t) {
+    for (int c = 0; c < 3; ++c) {
+      memcpy(sent[t][c], predefined.giqmatrix[level][c][fund_tsize[t]],
+             tx_size_2d[fund_tsize[t]] * sizeof(qm_val_t));
+    }
+  }
+  // Level 8's 4x4 differs from its 8x8 downsampled, so a decoder that drops
+  // the 4x4 fails the scale_tx check below.
+  qm_val_t downsampled[16];
+  for (int i = 0; i < 16; ++i) {
+    downsampled[i] = sent[0][0][2 * (i / 4) * 8 + 2 * (i % 4)];
+  }
+  ASSERT_NE(memcmp(downsampled, sent[kFund4x4][0], sizeof(downsampled)), 0);
+  // Luma and chroma 4x4s differ and the 2 chroma ones match, so plane 1 sends
+  // deltas and plane 2 copies from plane 1.
+  ASSERT_NE(memcmp(sent[kFund4x4][0], sent[kFund4x4][1], 16 * sizeof(qm_val_t)),
+            0);
+  ASSERT_EQ(memcmp(sent[kFund4x4][1], sent[kFund4x4][2], 16 * sizeof(qm_val_t)),
+            0);
+
+  const uint32_t written =
+      qm_test::WriteUserQmObuWithEncoder(level, sent, buf_);
+  struct avm_read_bit_buffer rb = { buf_, buf_ + written, 0, nullptr,
+                                    rb_error_handler };
+  uint32_t acc_bitmap = 0;
+  int zero_signalled = 0;
+  ASSERT_EQ(read_qm_obu(pbi_, 0, 0, &acc_bitmap, &zero_signalled, &rb),
+            written);
+  const struct quantization_matrix_set *got = &pbi_->qm_list[level];
+  ASSERT_TRUE(got->is_user_defined_qm);
+  for (int t = 0; t < kNumFundSizes; ++t) {
+    for (int c = 0; c < 3; ++c) {
+      EXPECT_EQ(memcmp(got->quantizer_matrix[t][c], sent[t][c],
+                       tx_size_2d[fund_tsize[t]] * sizeof(qm_val_t)),
+                0)
+          << "tx " << t << " plane " << c;
+    }
+  }
+  for (int c = 0; c < 3; ++c) {
+    qm_val_t out[16];
+    scale_tx(TX_4X4, c, out, got->quantizer_matrix);
+    EXPECT_EQ(memcmp(out, predefined.giqmatrix[level][c][TX_4X4], sizeof(out)),
+              0)
+        << "plane " << c;
+  }
+  av2_free_qmset(sent);
+  av2_free_qmset(pbi_->qm_list[level].quantizer_matrix);
 }
 
 }  // namespace

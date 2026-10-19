@@ -30,13 +30,13 @@
 
 void alloc_qmatrix(struct quantization_matrix_set *qm_set) {
   int num_planes = 3;
-  const TX_SIZE fund_tsize[3] = { TX_8X8, TX_8X4, TX_4X8 };
+  const TX_SIZE fund_tsize[QM_FUND_SIZES] = { TX_8X8, TX_8X4, TX_4X8, TX_4X4 };
   if (qm_set->quantizer_matrix != NULL) {
     return;
   }
-  qm_set->quantizer_matrix =
-      (qm_val_t ***)avm_malloc(3 * sizeof(qm_val_t **));  // 8x8,8x4,4x8
-  for (int t = 0; t < 3; t++) {
+  qm_set->quantizer_matrix = (qm_val_t ***)avm_malloc(
+      QM_FUND_SIZES * sizeof(qm_val_t **));  // 8x8,8x4,4x8,4x4
+  for (int t = 0; t < QM_FUND_SIZES; t++) {
     const TX_SIZE tsize = fund_tsize[t];
     const int width = tx_size_wide[tsize];
     const int height = tx_size_high[tsize];
@@ -138,6 +138,37 @@ static void read_qm_data(AV2Decoder *pbi, int obu_tlayer_id, int obu_mlayer_id,
         }
         qmset->quantizer_matrix[t][c][pos] = prev;
       }
+    }
+  }
+
+  // Optional 4x4 matrices. Without them, 4x4 downsamples the 8x8 matrix.
+  const bool qm_4x4_present = avm_rb_read_bit(rb);
+  for (int c = 0; c < num_planes; c++) {
+    qm_val_t *mat = qmset->quantizer_matrix[QM_FUND_4X4][c];
+    if (!qm_4x4_present) {
+      mat[0] = 0;
+      continue;
+    }
+    if (c > 0 && avm_rb_read_bit(rb)) {
+      memcpy(mat, qmset->quantizer_matrix[QM_FUND_4X4][c - 1],
+             16 * sizeof(qm_val_t));
+      continue;
+    }
+    const SCAN_ORDER *s = get_scan(TX_4X4, DCT_DCT);
+    qm_val_t prev = 32;
+    for (int i = 0; i < 16; i++) {
+      const int32_t delta = avm_rb_read_svlc(rb);
+      if (delta < -128 || delta > 127) {
+        avm_internal_error(&pbi->common.error, AVM_CODEC_CORRUPT_FRAME,
+                           "Invalid matrix_coef_delta: %d", delta);
+      }
+      prev = (prev + delta + 256) % 256;
+      // 0 marks an absent 4x4 matrix, and the 4x4 has no stop symbol.
+      if (prev == 0) {
+        avm_internal_error(&pbi->common.error, AVM_CODEC_CORRUPT_FRAME,
+                           "Invalid 4x4 matrix coefficient: %d", prev);
+      }
+      mat[s->scan[i]] = prev;
     }
   }
 }

@@ -116,6 +116,10 @@ static INLINE int avm_get_qmlevel(int qindex, int first, int last,
                                                  : QINDEX_RANGE);
 }
 
+// A matrix set holds the 8x8, 8x4 and 4x8 base matrices, then an optional
+// 4x4 whose first value is 0 when absent (4x4 then downsamples the 8x8).
+#define QM_FUND_SIZES 4
+#define QM_FUND_4X4 3
 void av2_free_qmset(qm_val_t ***mat);
 qm_val_t ***av2_alloc_qmset();
 // Initialize all global quant/dequant matrices. Used by the encoder.

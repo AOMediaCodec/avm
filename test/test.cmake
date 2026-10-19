@@ -151,6 +151,8 @@ if(NOT BUILD_SHARED_LIBS)
       "${AVM_ROOT}/test/output_order_test.cc"
       "${AVM_ROOT}/test/quant_test.cc"
       "${AVM_ROOT}/test/qm_test.cc"
+      "${AVM_ROOT}/test/qm_test_util.cc"
+      "${AVM_ROOT}/test/qm_test_util.h"
       "${AVM_ROOT}/test/ras_frame_pruning_test.cc"
       "${AVM_ROOT}/test/rtc_datarate_test.cc"
       "${AVM_ROOT}/test/rtc_test.cc"

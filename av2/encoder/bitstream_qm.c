@@ -256,6 +256,31 @@ int write_qm_data(AV2_COMP *cpi, struct quantization_matrix_set *qm_list,
     }
   }
 
+  // Optional 4x4 matrices.
+  qm_val_t **m4 = qm_list[qm_pos].quantizer_matrix[QM_FUND_4X4];
+  const bool qm_4x4_present = m4[0][0] != 0;
+  avm_wb_write_bit(wb, qm_4x4_present);
+  for (int c = 0; qm_4x4_present && c < num_planes; c++) {
+    if (c > 0) {
+      const bool copy = qm_matrices_are_equal(m4[c - 1], m4[c], 4, 4);
+      avm_wb_write_bit(wb, copy);
+      if (copy) continue;
+    }
+    const SCAN_ORDER *s = get_scan(TX_4X4, DCT_DCT);
+    int16_t prev = 32;
+    for (int i = 0; i < 16; i++) {
+      const int16_t coeff = m4[c][s->scan[i]];
+      int16_t delta = coeff - prev;
+      if (delta < -128) {
+        delta += 256;
+      } else if (delta > 127) {
+        delta -= 256;
+      }
+      avm_wb_write_svlc(wb, delta);
+      prev = coeff;
+    }
+  }
+
   size = wb->bit_offset - size;
   return size;
 }
@@ -304,8 +329,8 @@ bool add_userqm_in_qmobulist(AV2_COMP *cpi) {
       if (qm_inobu->quantizer_matrix == NULL) {
         qm_inobu->quantizer_matrix = av2_alloc_qmset();
       }
-      for (int tx_size = 0; tx_size < 3; tx_size++) {
-        int num_coeff = (tx_size == 0 ? 64 : 32);
+      for (int tx_size = 0; tx_size < QM_FUND_SIZES; tx_size++) {
+        int num_coeff = (tx_size == 0 ? 64 : tx_size == QM_FUND_4X4 ? 16 : 32);
         for (int plane = 0; plane < num_planes; plane++) {
           memcpy(qm_inobu->quantizer_matrix[tx_size][plane],
                  cpi->user_defined_qm_list[qm_id][tx_size][plane],

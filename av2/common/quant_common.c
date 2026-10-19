@@ -257,7 +257,9 @@ void scale_tx(const int txsize, const int plane, qm_val_t *output,
   int height = tx_size_high[txsize];
   int width = tx_size_wide[txsize];
 
-  if (width == 4 && height == 4) {
+  if (width == 4 && height == 4 && fund_matrices[QM_FUND_4X4][plane][0]) {
+    memcpy(output, fund_matrices[QM_FUND_4X4][plane], 16 * sizeof(qm_val_t));
+  } else if (width == 4 && height == 4) {
     // TX4X4 is the only case using downsampling
     const qm_val_t *input = fund_matrices[0][plane];
     downsample(8, 8, 4, 4, 0, 0, input, output);
@@ -288,14 +290,15 @@ static void calc_wt_matrix(const int txsize, const qm_val_t *iwt_matrix,
 
 qm_val_t ***av2_alloc_qmset() {
   int num_planes = 3;
-  const int num_tx_size = 3;  // 8x8, 8x4, 4x8
+  const int num_tx_size = QM_FUND_SIZES;  // 8x8, 8x4, 4x8, 4x4
   qm_val_t ***mat = (qm_val_t ***)avm_malloc(num_tx_size * sizeof(qm_val_t **));
   for (int q = 0; q < num_tx_size; q++) {
     mat[q] = (qm_val_t **)avm_malloc(num_planes * sizeof(qm_val_t *));
     int num_coeff = 8 * 8;
-    if (q != 0) num_coeff = 32;
+    if (q != 0) num_coeff = q == QM_FUND_4X4 ? 16 : 32;
     for (int c = 0; c < num_planes; c++) {
-      mat[q][c] = (qm_val_t *)avm_malloc(num_coeff * sizeof(qm_val_t));
+      // calloc leaves the 4x4 absent
+      mat[q][c] = (qm_val_t *)avm_calloc(num_coeff, sizeof(qm_val_t));
     }
   }
   return mat;
@@ -303,7 +306,7 @@ qm_val_t ***av2_alloc_qmset() {
 void av2_free_qmset(qm_val_t ***mat) {
   int num_planes = 3;
   if (mat != NULL) {
-    const int num_tsize = 3;  // 8x8, 8x4, 4x8
+    const int num_tsize = QM_FUND_SIZES;  // 8x8, 8x4, 4x8, 4x4
     for (int q = 0; q < num_tsize; q++) {
       if (mat[q] != NULL) {
         for (int c = 0; c < num_planes; c++) {
