@@ -291,6 +291,7 @@ const arg_def_t *av2_key_val_args[] = {
   &g_av2_codec_arg_defs.enable_gdf,
   &g_av2_codec_arg_defs.enable_global_motion,
   &g_av2_codec_arg_defs.enable_high_motion,
+  &g_av2_codec_arg_defs.enable_opfl_mv_search,
   &g_av2_codec_arg_defs.enable_ibp,
   &g_av2_codec_arg_defs.enable_idtx_intra,
   &g_av2_codec_arg_defs.enable_imp_msk_bld,
@@ -555,6 +556,7 @@ static void init_config(cfg_options_t *config) {
   config->enable_tip = 1;
   config->enable_mv_traj = 1;
   config->enable_high_motion = 0;
+  config->enable_opfl_mv_search = 2;
   config->enable_tip_refinemv = 1;
   config->enable_bawp = 1;
   config->enable_cwp = 1;
@@ -1555,6 +1557,8 @@ static void show_stream_config(struct stream_state *stream,
           encoder_cfg->enable_mv_traj);
   fprintf(stdout, "                               : HighMotion (%d)\n",
           encoder_cfg->enable_high_motion);
+  fprintf(stdout, "                               : OpflMvSearch (%d)\n",
+          encoder_cfg->enable_opfl_mv_search);
   fprintf(stdout, "                               : BAWP (%d)\n",
           encoder_cfg->enable_bawp);
   fprintf(stdout, "                               : CWP (%d)\n",
