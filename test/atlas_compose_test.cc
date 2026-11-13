@@ -297,4 +297,52 @@ TEST(AtlasComposeTest, MissingMatteSkipsTheTexture) {
   EXPECT_EQ(canvas.Y(10, 10), kBg8);
 }
 
+TEST(AtlasResampleImageTest, SizesFormatAndFlatValues) {
+  Image src(48, 40, 10, 700, 300, 400);
+  src.get()->xlayer_id = 3;
+  src.get()->mlayer_id = 1;
+  avm_image_t *up = atlas_resample_image(src.get(), 96, 80);
+  ASSERT_NE(up, nullptr);
+  EXPECT_EQ(up->d_w, 96u);
+  EXPECT_EQ(up->d_h, 80u);
+  EXPECT_EQ(up->fmt, src.get()->fmt);
+  EXPECT_EQ(up->bit_depth, 10u);
+  EXPECT_EQ(up->xlayer_id, 3);
+  EXPECT_EQ(up->mlayer_id, 1);
+  EXPECT_EQ(avm_img_plane_width(up, 1), 48);
+  EXPECT_EQ(avm_img_plane_height(up, 1), 40);
+  EXPECT_EQ(((uint16_t *)up->planes[0])[5], 700);
+  EXPECT_EQ(((uint16_t *)(up->planes[1] + 7 * up->stride[1]))[9], 300);
+  EXPECT_EQ(((uint16_t *)(up->planes[2] + 7 * up->stride[2]))[9], 400);
+  avm_img_free(up);
+  avm_image_t *down = atlas_resample_image(src.get(), 17, 13);
+  ASSERT_NE(down, nullptr);
+  EXPECT_EQ(((uint16_t *)down->planes[0])[3], 700);
+  avm_img_free(down);
+}
+
+TEST(AtlasResampleImageTest, SameSizeCopiesAndBadArgumentsFail) {
+  Image src(32, 16, 8, 11, 22, 33);
+  avm_image_t *same = atlas_resample_image(src.get(), 32, 16);
+  ASSERT_NE(same, nullptr);
+  EXPECT_EQ(((uint16_t *)same->planes[0])[0], 11);
+  EXPECT_NE(same->planes[0], src.get()->planes[0]);
+  avm_img_free(same);
+  EXPECT_EQ(atlas_resample_image(src.get(), 0, 16), nullptr);
+  EXPECT_EQ(atlas_resample_image(NULL, 8, 8), nullptr);
+}
+
+TEST(AtlasResampleImageTest, GradientIsInterpolated) {
+  Image src(2, 2, 8, 0, 128, 128);
+  src.Row(0, 0)[1] = 100;
+  src.Row(0, 1)[1] = 100;
+  avm_image_t *up = atlas_resample_image(src.get(), 4, 2);
+  ASSERT_NE(up, nullptr);
+  const uint16_t *row = (const uint16_t *)up->planes[0];
+  EXPECT_EQ(row[0], 0);  // the left edge keeps the left sample
+  EXPECT_EQ(row[3], 100);
+  EXPECT_LT(row[1], row[2]);  // a ramp in between
+  avm_img_free(up);
+}
+
 }  // namespace

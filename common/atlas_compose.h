@@ -55,6 +55,13 @@ extern "C" {
 int atlas_compose_frame(const avm_atlas_info_t *atlas,
                         const avm_image_t *const *seg_src, avm_image_t *canvas);
 
+// Returns a new image of w x h luma samples with the contents of `src`
+// resampled to that size (the same bilinear filter as in the composition), and
+// the format, bit depth and colour fields of `src`. The caller frees it with
+// avm_img_free(). Returns NULL for a non-positive size, an image that is not
+// in a high bit depth format, or an allocation failure.
+avm_image_t *atlas_resample_image(const avm_image_t *src, int w, int h);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

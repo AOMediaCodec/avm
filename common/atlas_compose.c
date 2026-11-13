@@ -279,3 +279,33 @@ int atlas_compose_frame(const avm_atlas_info_t *atlas,
   }
   return 0;
 }
+
+avm_image_t *atlas_resample_image(const avm_image_t *src, int w, int h) {
+  if (!src || w <= 0 || h <= 0 || !(src->fmt & AVM_IMG_FMT_HIGHBITDEPTH))
+    return NULL;
+  avm_image_t *dst = avm_img_alloc(NULL, src->fmt, w, h, 32);
+  if (!dst) return NULL;
+  dst->bit_depth = src->bit_depth;
+  dst->monochrome = src->monochrome;
+  dst->csp = src->csp;
+  dst->range = src->range;
+  dst->cp = src->cp;
+  dst->tc = src->tc;
+  dst->mc = src->mc;
+  dst->xlayer_id = src->xlayer_id;
+  dst->mlayer_id = src->mlayer_id;
+  for (int p = 0; p < 3; p++) {
+    if (!src->planes[p] || !dst->planes[p]) continue;
+    const int dw = avm_img_plane_width(dst, p);
+    const int dh = avm_img_plane_height(dst, p);
+    uint16_t *tmp = resample_plane(src, p, dw, dh);
+    if (!tmp) {
+      avm_img_free(dst);
+      return NULL;
+    }
+    for (int y = 0; y < dh; y++)
+      memcpy(row_ptr(dst, p, y), tmp + (size_t)y * dw, dw * sizeof(*tmp));
+    free(tmp);
+  }
+  return dst;
+}
