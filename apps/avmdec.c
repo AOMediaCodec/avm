@@ -737,6 +737,7 @@ typedef struct CompositeGroup {
   MD5Context md5;              // hash of the group's output (--md5)
   char file_name[PATH_MAX + 128];  // name of the group's output (for --md5)
   int clip_warned;             // 1 once a frame was clipped to the canvas
+  int resample_warned;         // 1 once a frame was resampled to its segment
   unsigned int lcr_bit_depth;  // highest bit depth of the group's layers from
                                // the LCR (0 = not signalled for every layer)
   int depth_warned;            // 1 once a deeper frame was scaled down
@@ -2222,6 +2223,7 @@ static int main_loop(int argc, const char **argv_) {
             // Get atlas position for this xlayer.
             // Try decoder atlas info first, then JSON config fallback.
             int pos_x = 0, pos_y = 0;
+            int seg_w = 0, seg_h = 0;
             int found_pos = 0;
             const avm_atlas_info_t *pos_atlas =
                 (xlid >= 0 && xlid < MAX_NUM_XLAYERS && xlayer_atlas_valid[xlid])
@@ -2252,6 +2254,8 @@ static int main_loop(int argc, const char **argv_) {
                                   : pos_atlas->segments[s].xlayer_id == xlid) {
                   pos_x = pos_atlas->segments[s].pos_x;
                   pos_y = pos_atlas->segments[s].pos_y;
+                  seg_w = pos_atlas->segments[s].width;
+                  seg_h = pos_atlas->segments[s].height;
                   found_pos = 1;
                   break;
                 }
@@ -2270,20 +2274,39 @@ static int main_loop(int argc, const char **argv_) {
                 }
               }
             }
+            // The atlas gives the size of the segment: resample a frame of
+            // another size to it, as the Annex D path does.
+            avm_image_t *resampled = NULL;
+            const avm_image_t *src_img = img;
+            if (seg_w > 0 && seg_h > 0 &&
+                ((int)img->d_w != seg_w || (int)img->d_h != seg_h)) {
+              resampled = atlas_resample_image(img, seg_w, seg_h);
+              if (resampled) {
+                src_img = resampled;
+                if (!cg->resample_warned) {
+                  cg->resample_warned = 1;
+                  fprintf(stderr,
+                          "Warning: group %d [%s]: xlayer %d frame %ux%u is "
+                          "resampled to its %dx%d atlas segment.\n",
+                          gidx, cg->label, xlid, img->d_w, img->d_h, seg_w,
+                          seg_h);
+                }
+              }
+            }
             int canvas_bps =
                 (cg->canvas->fmt & AVM_IMG_FMT_HIGHBITDEPTH) ? 2 : 1;
-            int frame_bps = (img->fmt & AVM_IMG_FMT_HIGHBITDEPTH) ? 2 : 1;
+            int frame_bps = (src_img->fmt & AVM_IMG_FMT_HIGHBITDEPTH) ? 2 : 1;
             int shift = (int)canvas_bd - (int)frame_bd;
 
             int clipped = 0;
             for (int p = 0; p < 3; p++) {
               int px = pos_x, py = pos_y;
-              unsigned int pw = img->d_w, ph = img->d_h;
+              unsigned int pw = src_img->d_w, ph = src_img->d_h;
               if (p > 0) {
-                px >>= (int)img->x_chroma_shift;
-                py >>= (int)img->y_chroma_shift;
-                pw >>= img->x_chroma_shift;
-                ph >>= img->y_chroma_shift;
+                px >>= (int)src_img->x_chroma_shift;
+                py >>= (int)src_img->y_chroma_shift;
+                pw >>= src_img->x_chroma_shift;
+                ph >>= src_img->y_chroma_shift;
               }
               // Clip to the canvas, as in the Annex D spatial mapping: only the
               // part of the frame that falls inside the canvas is written. A
@@ -2302,7 +2325,7 @@ static int main_loop(int argc, const char **argv_) {
                 ph = (unsigned int)(ch_p - py);
                 clipped = 1;
               }
-              const unsigned char *src_row = img->planes[p];
+              const unsigned char *src_row = src_img->planes[p];
               unsigned char *dst_row = cg->canvas->planes[p] +
                                        py * cg->canvas->stride[p] +
                                        px * canvas_bps;
@@ -2312,7 +2335,7 @@ static int main_loop(int argc, const char **argv_) {
                 unsigned int row_bytes = pw * (unsigned int)canvas_bps;
                 for (unsigned int row = 0; row < ph; row++) {
                   memcpy(dst_row, src_row, row_bytes);
-                  src_row += img->stride[p];
+                  src_row += src_img->stride[p];
                   dst_row += cg->canvas->stride[p];
                 }
               } else {
@@ -2321,7 +2344,7 @@ static int main_loop(int argc, const char **argv_) {
                 for (unsigned int row = 0; row < ph; row++) {
                   convert_row(src_row, frame_bps, dst_row, canvas_bps, pw,
                               shift, max_val);
-                  src_row += img->stride[p];
+                  src_row += src_img->stride[p];
                   dst_row += cg->canvas->stride[p];
                 }
               }
@@ -2341,9 +2364,11 @@ static int main_loop(int argc, const char **argv_) {
                       "Warning: group %d [%s]: xlayer %d frame %ux%u at (%d,%d) "
                       "does not fit in the %ux%u canvas; the part outside the "
                       "canvas is not written.\n",
-                      gidx, cg->label, xlid, img->d_w, img->d_h, pos_x, pos_y,
+                      gidx, cg->label, xlid, src_img->d_w, src_img->d_h, pos_x, pos_y,
                       cg->canvas->d_w, cg->canvas->d_h);
             }
+
+            if (resampled) avm_img_free(resampled);
 
             // Output composite when all xlayers for this group are placed
             cg->layers_placed++;
