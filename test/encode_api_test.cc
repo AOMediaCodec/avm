@@ -11,6 +11,7 @@
  */
 
 #include <cstdlib>
+#include <string>
 #include <vector>
 
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
@@ -473,5 +474,61 @@ TEST(EncodeAPI, HighbdDeltaQReachesMaxQindex12Bit) {
       << "qp158 " << bytes_158 << " B, qp255 " << bytes_255 << " B";
 }
 #endif  // CONFIG_12BIT_PROFILE
+
+TEST(EncodeAPI, TuneMetricValidationAndVmafPath) {
+  avm_codec_iface_t *iface = avm_codec_av2_cx();
+  for (const unsigned int usage :
+       { AVM_USAGE_GOOD_QUALITY, AVM_USAGE_REALTIME }) {
+    avm_codec_enc_cfg_t cfg;
+    EXPECT_EQ(avm_codec_enc_config_default(iface, &cfg, usage), AVM_CODEC_OK);
+    cfg.g_w = 64;
+    cfg.g_h = 64;
+    avm_codec_ctx_t enc;
+    ASSERT_EQ(avm_codec_enc_init(&enc, iface, &cfg, 0), AVM_CODEC_OK);
+
+    // Out-of-range and reserved/removed tuning values must be rejected.
+    for (const int invalid_metric : { -1, 2, 3, 4, 5, 8 }) {
+      EXPECT_EQ(avm_codec_control(&enc, AVME_SET_TUNING, invalid_metric),
+                AVM_CODEC_INVALID_PARAM);
+    }
+
+    for (const int metric :
+         { AVM_TUNE_VMAF_MAX_GAIN, AVM_TUNE_VMAF_NEG_MAX_GAIN }) {
+#if CONFIG_TUNE_VMAF
+      EXPECT_EQ(avm_codec_control(&enc, AVME_SET_TUNING, metric), AVM_CODEC_OK);
+#else
+      EXPECT_EQ(avm_codec_control(&enc, AVME_SET_TUNING, metric),
+                AVM_CODEC_INVALID_PARAM);
+#endif
+    }
+
+    EXPECT_EQ(avm_codec_control(&enc, AV2E_SET_VMAF_MODEL_PATH,
+                                static_cast<const char *>(nullptr)),
+              AVM_CODEC_INVALID_PARAM);
+    {
+      std::string model_path = "/tmp/nonexistent_vmaf_model.json";
+      EXPECT_EQ(
+          avm_codec_control(&enc, AV2E_SET_VMAF_MODEL_PATH, model_path.c_str()),
+          AVM_CODEC_OK);
+      model_path.assign(model_path.size(), 'X');
+    }
+#if CONFIG_TUNE_VMAF
+    {
+      std::string model_path = "/tmp/another_vmaf_model.json";
+      EXPECT_EQ(
+          avm_codec_set_option(&enc, "vmaf-model-path", model_path.c_str()),
+          AVM_CODEC_OK);
+      model_path.assign(model_path.size(), 'Y');
+    }
+    EXPECT_EQ(avm_codec_set_option(&enc, "vmaf-model-path", nullptr),
+              AVM_CODEC_INVALID_PARAM);
+    EXPECT_EQ(avm_codec_set_option(&enc, "vmaf-model-path",
+                                   "/usr/local/share/model/vmaf_v0.6.1.json"),
+              AVM_CODEC_OK);
+#endif
+
+    EXPECT_EQ(avm_codec_destroy(&enc), AVM_CODEC_OK);
+  }
+}
 
 }  // namespace

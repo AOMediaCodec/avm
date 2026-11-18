@@ -1748,6 +1748,7 @@ static void initialize_encoder(struct stream_state *stream,
   if (stream->config.vmaf_model_path) {
     AVM_CODEC_CONTROL_TYPECHECKED(&stream->encoder, AV2E_SET_VMAF_MODEL_PATH,
                                   stream->config.vmaf_model_path);
+    ctx_exit_on_error(&stream->encoder, "Failed to set vmaf model path");
   }
 #endif
 
