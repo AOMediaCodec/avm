@@ -356,7 +356,7 @@ void av2_vmaf_neg_preprocessing(AV2_COMP *const cpi,
   const int layer_depth =
       AVMMIN(gf_group->layer_depth[gf_group->index], MAX_ARF_LAYERS - 1);
   const double best_frame_unsharp_amount =
-      get_layer_value(cpi->vmaf_info.best_unsharp_amount, layer_depth);
+      get_layer_value(cpi->vmaf_info.last_frame_unsharp_amount, layer_depth);
 
   if (best_frame_unsharp_amount <= 0.0) return;
 
@@ -494,8 +494,8 @@ void av2_vmaf_blk_preprocessing(AV2_COMP *const cpi,
 
 void av2_set_mb_vmaf_rdmult_scaling(AV2_COMP *cpi) {
   AV2_COMMON *cm = &cpi->common;
-  const int y_width = cpi->source->y_width;
-  const int y_height = cpi->source->y_height;
+  const int y_width = cpi->source->y_crop_width;
+  const int y_height = cpi->source->y_crop_height;
   const int resized_block_size = BLOCK_32X32;
   const int resize_factor = 2;
   const int bit_depth = cpi->td.mb.e_mbd.bd;
@@ -503,15 +503,18 @@ void av2_set_mb_vmaf_rdmult_scaling(AV2_COMP *cpi) {
   avm_clear_system_state();
   YV12_BUFFER_CONFIG resized_source;
   memset(&resized_source, 0, sizeof(resized_source));
-  avm_alloc_frame_buffer(&resized_source, y_width / resize_factor,
-                         y_height / resize_factor, cpi->source->subsampling_x,
-                         cpi->source->subsampling_y, cpi->oxcf.border_in_pixels,
+  const int resized_alloc_w = (y_width + resize_factor - 1) / resize_factor;
+  const int resized_alloc_h = (y_height + resize_factor - 1) / resize_factor;
+  avm_alloc_frame_buffer(&resized_source, resized_alloc_w, resized_alloc_h,
+                         cpi->source->subsampling_x, cpi->source->subsampling_y,
+                         cpi->oxcf.border_in_pixels,
                          cm->features.byte_alignment, false);
+  resized_source.monochrome = cpi->source->monochrome;
   av2_resize_and_extend_frame_nonnormative(cpi->source, &resized_source,
                                            bit_depth, av2_num_planes(cm));
 
-  const int resized_y_width = resized_source.y_width;
-  const int resized_y_height = resized_source.y_height;
+  const int resized_y_width = resized_source.y_crop_width;
+  const int resized_y_height = resized_source.y_crop_height;
   const int resized_block_w = mi_size_wide[resized_block_size] * 4;
   const int resized_block_h = mi_size_high[resized_block_size] * 4;
   const int num_cols =

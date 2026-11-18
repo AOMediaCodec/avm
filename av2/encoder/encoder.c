@@ -1836,19 +1836,10 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
 
 #if CONFIG_TUNE_VMAF
   {
-    const BLOCK_SIZE bsize = BLOCK_64X64;
-    const int w = mi_size_wide[bsize];
-    const int h = mi_size_high[bsize];
-    const int num_cols = (mi_params->mi_cols + w - 1) / w;
-    const int num_rows = (mi_params->mi_rows + h - 1) / h;
-    CHECK_MEM_ERROR(cm, cpi->vmaf_info.rdmult_scaling_factors,
-                    avm_calloc(num_rows * num_cols,
-                               sizeof(*cpi->vmaf_info.rdmult_scaling_factors)));
     for (int i = 0; i < MAX_ARF_LAYERS; i++) {
       cpi->vmaf_info.last_frame_unsharp_amount[i] = -1.0;
       cpi->vmaf_info.last_frame_ysse[i] = -1.0;
       cpi->vmaf_info.last_frame_vmaf[i] = -1.0;
-      cpi->vmaf_info.best_unsharp_amount[i] = -1.0;
     }
     cpi->vmaf_info.original_qindex = -1;
     cpi->vmaf_info.vmaf_model = NULL;
@@ -4116,6 +4107,12 @@ static int encode_without_recode(AV2_COMP *cpi) {
 
   av2_setup_frame(cpi);
 
+#if CONFIG_TUNE_VMAF
+  if (is_vmaf_tuning_mode(cpi->oxcf.tune_cfg.tuning)) {
+    av2_set_mb_vmaf_rdmult_scaling(cpi);
+  }
+#endif
+
   if (q_cfg->aq_mode == CYCLIC_REFRESH_AQ) {
     if (cpi->sf.rt_sf.rtc_enable_bru && cm->bru.enabled &&
         (cm->bru.frame_inactive_flag || cpi->rc.rtc_bru.dpb_sync_min_q > 0)) {
@@ -4328,6 +4325,11 @@ static int encode_with_recode_loop(AV2_COMP *cpi, size_t *size, uint8_t *dest) {
 
     if (loop_count == 0) {
       av2_setup_frame(cpi);
+#if CONFIG_TUNE_VMAF
+      if (is_vmaf_tuning_mode(oxcf->tune_cfg.tuning)) {
+        av2_set_mb_vmaf_rdmult_scaling(cpi);
+      }
+#endif
     } else if (get_primary_ref_frame_buf(cm, cm->features.primary_ref_frame) ==
                NULL) {
       // Base q-index may have changed, so we need to assign proper default coef
@@ -5569,11 +5571,6 @@ static int encode_frame_to_data_rate(AV2_COMP *cpi, size_t *size, uint8_t *dest,
 
   if (oxcf->tune_cfg.tuning == AVM_TUNE_SSIM)
     av2_set_mb_ssim_rdmult_scaling(cpi);
-#if CONFIG_TUNE_VMAF
-  else if (is_vmaf_tuning_mode(oxcf->tune_cfg.tuning)) {
-    av2_set_mb_vmaf_rdmult_scaling(cpi);
-  }
-#endif
 
   avm_clear_system_state();
 
