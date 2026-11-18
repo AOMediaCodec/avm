@@ -450,9 +450,7 @@ void setup_block_rdmult(const AV2_COMP *const cpi, MACROBLOCK *const x,
     av2_set_ssim_rdmult(cpi, &x->mv_costs, bsize, mi_row, mi_col, &x->rdmult);
   }
 #if CONFIG_TUNE_VMAF
-  if (cpi->oxcf.tune_cfg.tuning == AVM_TUNE_VMAF_WITHOUT_PREPROCESSING ||
-      cpi->oxcf.tune_cfg.tuning == AVM_TUNE_VMAF_MAX_GAIN ||
-      cpi->oxcf.tune_cfg.tuning == AVM_TUNE_VMAF_NEG_MAX_GAIN) {
+  else if (is_vmaf_tuning_mode(cpi->oxcf.tune_cfg.tuning)) {
     av2_set_vmaf_rdmult(cpi, x, bsize, mi_row, mi_col, &x->rdmult);
   }
 #endif

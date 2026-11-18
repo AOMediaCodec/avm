@@ -1068,8 +1068,7 @@ static avm_codec_err_t validate_config(avm_codec_alg_priv_t *ctx,
         "VBR mode.");
 
 #if !CONFIG_TUNE_VMAF
-  if (extra_cfg->tuning >= AVM_TUNE_VMAF_WITH_PREPROCESSING &&
-      extra_cfg->tuning <= AVM_TUNE_VMAF_NEG_MAX_GAIN) {
+  if (is_vmaf_tuning_mode(extra_cfg->tuning)) {
     ERROR(
         "This error may be related to the wrong configuration options: try to "
         "set -DCONFIG_TUNE_VMAF=1 at the time CMake is run.");
@@ -1078,6 +1077,9 @@ static avm_codec_err_t validate_config(avm_codec_alg_priv_t *ctx,
 
 #if CONFIG_TUNE_VMAF
   RANGE_CHECK(extra_cfg, tuning, AVM_TUNE_PSNR, AVM_TUNE_VMAF_NEG_MAX_GAIN);
+  if ((int)extra_cfg->tuning >= 2 && (int)extra_cfg->tuning <= 5) {
+    ERROR("Invalid tuning parameter.");
+  }
 #else
   RANGE_CHECK(extra_cfg, tuning, AVM_TUNE_PSNR, AVM_TUNE_SSIM);
 #endif
@@ -3559,8 +3561,7 @@ static avm_codec_err_t encoder_encode(avm_codec_alg_priv_t *ctx,
   }
 
 #if CONFIG_TUNE_VMAF
-  if (cpi->oxcf.tune_cfg.tuning >= AVM_TUNE_VMAF_WITH_PREPROCESSING &&
-      cpi->oxcf.tune_cfg.tuning <= AVM_TUNE_VMAF_NEG_MAX_GAIN) {
+  if (is_vmaf_tuning_mode(cpi->oxcf.tune_cfg.tuning)) {
     avm_init_vmaf_model(&cpi->vmaf_info.vmaf_model,
                         cpi->oxcf.tune_cfg.vmaf_model_path);
   }

@@ -3352,8 +3352,7 @@ void av2_twopass_postencode_update(AV2_COMP *cpi) {
       rc->active_best_quality[i] = cpi->common.quant_params.base_qindex;
 #if CONFIG_TUNE_VMAF
       if (cpi->vmaf_info.original_qindex != -1 &&
-          (cpi->oxcf.tune_cfg.tuning >= AVM_TUNE_VMAF_WITH_PREPROCESSING &&
-           cpi->oxcf.tune_cfg.tuning <= AVM_TUNE_VMAF_NEG_MAX_GAIN)) {
+          is_vmaf_tuning_mode(cpi->oxcf.tune_cfg.tuning)) {
         rc->active_best_quality[i] = cpi->vmaf_info.original_qindex;
       }
 #endif

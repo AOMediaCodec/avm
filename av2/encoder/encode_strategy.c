@@ -1770,8 +1770,7 @@ int av2_encode_strategy(AV2_COMP *const cpi, size_t *const size,
 
 #if CONFIG_TUNE_VMAF
   if (!is_stat_generation_stage(cpi) &&
-      (oxcf->tune_cfg.tuning >= AVM_TUNE_VMAF_WITH_PREPROCESSING &&
-       oxcf->tune_cfg.tuning <= AVM_TUNE_VMAF_NEG_MAX_GAIN)) {
+      is_vmaf_tuning_mode(oxcf->tune_cfg.tuning)) {
     av2_update_vmaf_curve(cpi);
   }
 #endif

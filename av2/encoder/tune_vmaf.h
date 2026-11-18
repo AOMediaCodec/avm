@@ -47,9 +47,6 @@ typedef struct {
 void av2_vmaf_blk_preprocessing(struct AV2_COMP *cpi,
                                 YV12_BUFFER_CONFIG *source);
 
-void av2_vmaf_frame_preprocessing(struct AV2_COMP *cpi,
-                                  YV12_BUFFER_CONFIG *source);
-
 void av2_vmaf_neg_preprocessing(struct AV2_COMP *cpi,
                                 YV12_BUFFER_CONFIG *source);
 

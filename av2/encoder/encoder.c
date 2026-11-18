@@ -4300,8 +4300,7 @@ static int encode_with_recode_loop(AV2_COMP *cpi, size_t *size, uint8_t *dest) {
       av2_scale_references(cpi, EIGHTTAP_REGULAR, 0, 0);
     }
 #if CONFIG_TUNE_VMAF
-    if (oxcf->tune_cfg.tuning >= AVM_TUNE_VMAF_WITH_PREPROCESSING &&
-        oxcf->tune_cfg.tuning <= AVM_TUNE_VMAF_NEG_MAX_GAIN) {
+    if (is_vmaf_tuning_mode(oxcf->tune_cfg.tuning)) {
       cpi->vmaf_info.original_qindex = q;
       q = av2_get_vmaf_base_qindex(cpi, q);
     }
@@ -4434,8 +4433,7 @@ static int encode_with_recode_loop(AV2_COMP *cpi, size_t *size, uint8_t *dest) {
     }
 
 #if CONFIG_TUNE_VMAF
-    if (oxcf->tune_cfg.tuning >= AVM_TUNE_VMAF_WITH_PREPROCESSING &&
-        oxcf->tune_cfg.tuning <= AVM_TUNE_VMAF_NEG_MAX_GAIN) {
+    if (is_vmaf_tuning_mode(oxcf->tune_cfg.tuning)) {
       q = cpi->vmaf_info.original_qindex;
     }
 #endif
@@ -5571,11 +5569,8 @@ static int encode_frame_to_data_rate(AV2_COMP *cpi, size_t *size, uint8_t *dest,
 
   if (oxcf->tune_cfg.tuning == AVM_TUNE_SSIM)
     av2_set_mb_ssim_rdmult_scaling(cpi);
-
 #if CONFIG_TUNE_VMAF
-  if (oxcf->tune_cfg.tuning == AVM_TUNE_VMAF_WITHOUT_PREPROCESSING ||
-      oxcf->tune_cfg.tuning == AVM_TUNE_VMAF_MAX_GAIN ||
-      oxcf->tune_cfg.tuning == AVM_TUNE_VMAF_NEG_MAX_GAIN) {
+  else if (is_vmaf_tuning_mode(oxcf->tune_cfg.tuning)) {
     av2_set_mb_vmaf_rdmult_scaling(cpi);
   }
 #endif
@@ -6052,10 +6047,6 @@ int av2_receive_raw_frame(AV2_COMP *cpi, avm_enc_frame_flags_t frame_flags,
   int res = 0;
 
 #if CONFIG_TUNE_VMAF
-  if (!is_stat_generation_stage(cpi) &&
-      cpi->oxcf.tune_cfg.tuning == AVM_TUNE_VMAF_WITH_PREPROCESSING) {
-    av2_vmaf_frame_preprocessing(cpi, sd);
-  }
   if (!is_stat_generation_stage(cpi) &&
       cpi->oxcf.tune_cfg.tuning == AVM_TUNE_VMAF_MAX_GAIN) {
     av2_vmaf_blk_preprocessing(cpi, sd);
