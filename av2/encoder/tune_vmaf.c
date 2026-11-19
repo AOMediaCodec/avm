@@ -12,6 +12,7 @@
 
 #include "av2/encoder/tune_vmaf.h"
 
+#include "avm_dsp/avm_dsp_common.h"
 #include "avm_dsp/psnr.h"
 #include "avm_ports/system_state.h"
 #include "av2/encoder/extend.h"
@@ -156,9 +157,10 @@ static double residual_frame_average_variance(AV2_COMP *cpi,
 
   bool do_motion_search = false;
   if (mvs == NULL) {
+    AV2_COMMON *const cm = &cpi->common;
     do_motion_search = true;
-    mvs = (FULLPEL_MV *)avm_malloc(sizeof(*mvs) * mb_rows * mb_cols);
-    memset(mvs, 0, sizeof(*mvs) * mb_rows * mb_cols);
+    CHECK_MEM_ERROR(cm, mvs,
+                    (FULLPEL_MV *)avm_calloc(mb_rows * mb_cols, sizeof(*mvs)));
   }
 
   unsigned int variance = 0;
@@ -295,7 +297,7 @@ static double find_best_frame_unsharp_amount_loop(
   } while (approx_vmaf > best_vmaf && loop_count < max_loop_count);
   unsharp_amount =
       approx_vmaf > best_vmaf ? unsharp_amount : unsharp_amount - step_size;
-  return AVMMIN(max_amount, AVMMAX(unsharp_amount, min_amount));
+  return fclamp(unsharp_amount, min_amount, max_amount);
 }
 
 static double find_best_frame_unsharp_amount(const AV2_COMP *const cpi,
@@ -375,7 +377,7 @@ void av2_vmaf_neg_preprocessing(AV2_COMP *const cpi,
 void av2_vmaf_blk_preprocessing(AV2_COMP *const cpi,
                                 YV12_BUFFER_CONFIG *const source) {
   avm_clear_system_state();
-  const AV2_COMMON *const cm = &cpi->common;
+  AV2_COMMON *const cm = &cpi->common;
   const int width = source->y_width;
   const int height = source->y_height;
   const int bit_depth = cpi->td.mb.e_mbd.bd;
@@ -412,9 +414,11 @@ void av2_vmaf_blk_preprocessing(AV2_COMP *const cpi,
   const int num_cols = (source->y_width + block_w - 1) / block_w;
   const int num_rows = (source->y_height + block_h - 1) / block_h;
   double *best_unsharp_amounts =
-      avm_malloc(sizeof(*best_unsharp_amounts) * num_cols * num_rows);
-  memset(best_unsharp_amounts, 0,
-         sizeof(*best_unsharp_amounts) * num_cols * num_rows);
+      avm_calloc(num_cols * num_rows, sizeof(*best_unsharp_amounts));
+  if (!best_unsharp_amounts) {
+    avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
+                       "Error allocating vmaf data");
+  }
 
   YV12_BUFFER_CONFIG source_block, blurred_block;
   memset(&source_block, 0, sizeof(source_block));
@@ -542,8 +546,11 @@ void av2_set_mb_vmaf_rdmult_scaling(AV2_COMP *cpi) {
   const bool cal_vmaf_neg =
       cpi->oxcf.tune_cfg.tuning == AVM_TUNE_VMAF_NEG_MAX_GAIN;
   avm_init_vmaf_context(&vmaf_context, cpi->vmaf_info.vmaf_model, cal_vmaf_neg);
-  unsigned int *sses = avm_malloc(sizeof(*sses) * (num_rows * num_cols));
-  memset(sses, 0, sizeof(*sses) * (num_rows * num_cols));
+  unsigned int *sses = avm_calloc(num_rows * num_cols, sizeof(*sses));
+  if (!sses) {
+    avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
+                       "Error allocating vmaf data");
+  }
 
   // Loop through each 'block_size' block.
   for (int row = 0; row < num_rows; ++row) {
@@ -772,12 +779,13 @@ int av2_get_vmaf_base_qindex(const AV2_COMP *const cpi, int current_qindex) {
   const double dvmaf = 26.11 * (1.0 - exp(-0.06 * motion));
   const double dsse = dvmaf * approx_sse / approx_dvmaf;
 
-  const double beta = approx_sse / (dsse + approx_sse);
+  // Clamping beta to address VQ issue (aomedia:3170).
+  const double beta = AVMMAX(approx_sse / (dsse + approx_sse), 0.5);
   const int offset = av2_get_deltaq_offset(cpi, current_qindex, beta);
   int qindex = current_qindex + offset;
 
-  qindex = AVMMIN(qindex, MAXQ);
-  qindex = AVMMAX(qindex, MINQ);
+  const int max_qindex = MAXQ_FOR_GIVEN_BIT_DEPTH(cm->seq_params.bit_depth);
+  qindex = clamp(qindex, MINQ, max_qindex);
 
   avm_clear_system_state();
   return qindex;
@@ -826,7 +834,7 @@ static double find_best_frame_unsharp_amount_loop_neg(
   unsharp_amount =
       approx_score > best_score ? unsharp_amount : unsharp_amount - step_size;
 
-  return AVMMIN(max_amount, AVMMAX(unsharp_amount, min_amount));
+  return fclamp(unsharp_amount, min_amount, max_amount);
 }
 
 static double find_best_frame_unsharp_amount_neg(
