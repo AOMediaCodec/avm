@@ -34,9 +34,9 @@ static void motion_search(AV2_COMP *cpi, const YV12_BUFFER_CONFIG *src,
   // Block information (ONLY Y-plane is used for motion search).
   const int mb_height = block_size_high[block_size];
   const int mb_width = block_size_wide[block_size];
-  const int y_stride = src->y_stride;
-  assert(y_stride == ref->y_stride);
-  const int y_offset = mb_row * mb_height * y_stride + mb_col * mb_width;
+  const int y_offset = mb_row * mb_height * src->y_stride + mb_col * mb_width;
+  const int ref_y_offset =
+      mb_row * mb_height * ref->y_stride + mb_col * mb_width;
 
   // Save input state.
   MACROBLOCK *const mb = &cpi->td.mb;
@@ -58,9 +58,9 @@ static void motion_search(AV2_COMP *cpi, const YV12_BUFFER_CONFIG *src,
 
   // Setup.
   mb->plane[0].src.buf = src->y_buffer + y_offset;
-  mb->plane[0].src.stride = y_stride;
-  mbd->plane[0].pre[0].buf = ref->y_buffer + y_offset;
-  mbd->plane[0].pre[0].stride = y_stride;
+  mb->plane[0].src.stride = src->y_stride;
+  mbd->plane[0].pre[0].buf = ref->y_buffer + ref_y_offset;
+  mbd->plane[0].pre[0].stride = ref->y_stride;
 
   // Unused intermediate results for motion search.
   int cost_list[5];
@@ -90,13 +90,14 @@ static unsigned int residual_variance(const AV2_COMP *cpi,
                                       FULLPEL_MV ref_mv, unsigned int *sse) {
   const int mb_height = block_size_high[block_size];
   const int mb_width = block_size_wide[block_size];
-  const int y_stride = src->y_stride;
-  assert(y_stride == ref->y_stride);
-  const int y_offset = mb_row * mb_height * y_stride + mb_col * mb_width;
-  const int mv_offset = ref_mv.row * y_stride + ref_mv.col;
-  const unsigned int var =
-      cpi->fn_ptr[block_size].vf(ref->y_buffer + y_offset + mv_offset, y_stride,
-                                 src->y_buffer + y_offset, y_stride, sse);
+  const int src_stride = src->y_stride;
+  const int ref_stride = ref->y_stride;
+  const int src_offset = mb_row * mb_height * src_stride + mb_col * mb_width;
+  const int ref_offset = mb_row * mb_height * ref_stride + mb_col * mb_width;
+  const int mv_offset = ref_mv.row * ref_stride + ref_mv.col;
+  const unsigned int var = cpi->fn_ptr[block_size].vf(
+      ref->y_buffer + ref_offset + mv_offset, ref_stride,
+      src->y_buffer + src_offset, src_stride, sse);
   return var;
 }
 
@@ -104,6 +105,8 @@ static double frame_average_variance(const AV2_COMP *const cpi,
                                      const YV12_BUFFER_CONFIG *const frame) {
   const uint16_t *const y_buffer = frame->y_buffer;
   const int y_stride = frame->y_stride;
+  const int width = frame->y_crop_width;
+  const int height = frame->y_crop_height;
   const BLOCK_SIZE block_size = BLOCK_64X64;
 
   const int block_w = mi_size_wide[block_size] * 4;
@@ -113,8 +116,8 @@ static double frame_average_variance(const AV2_COMP *const cpi,
   double var = 0.0, var_count = 0.0;
 
   // Loop through each block.
-  for (row = 0; row < frame->y_height / block_h; ++row) {
-    for (col = 0; col < frame->y_width / block_w; ++col) {
+  for (row = 0; row < height / block_h; ++row) {
+    for (col = 0; col < width / block_w; ++col) {
       struct buf_2d buf;
       const int row_offset_y = row * block_h;
       const int col_offset_y = col * block_w;
@@ -136,8 +139,8 @@ static double residual_frame_average_variance(AV2_COMP *cpi,
                                               FULLPEL_MV *mvs) {
   if (ref == NULL) return frame_average_variance(cpi, src);
   const BLOCK_SIZE block_size = BLOCK_16X16;
-  const int frame_height = src->y_height;
-  const int frame_width = src->y_width;
+  const int frame_height = src->y_crop_height;
+  const int frame_width = src->y_crop_width;
   const int mb_height = block_size_high[block_size];
   const int mb_width = block_size_wide[block_size];
   const int mb_rows = (frame_height + mb_height - 1) / mb_height;
@@ -174,7 +177,7 @@ static double residual_frame_average_variance(AV2_COMP *cpi,
   ref_mi_params.mi_rows = (frame_height + MI_SIZE - 1) >> MI_SIZE_LOG2;
   ref_mi_params.mi_cols = (frame_width + MI_SIZE - 1) >> MI_SIZE_LOG2;
 
-  unsigned int variance = 0;
+  uint64_t variance = 0;
   // Perform temporal filtering block by block.
   for (int mb_row = 0; mb_row < mb_rows; mb_row++) {
     av2_set_mv_row_limits(&ref_mi_params, &mb->mv_limits, (mb_row << mi_h),
@@ -229,9 +232,24 @@ static AVM_INLINE void unsharp(const AV2_COMP *const cpi,
                                const YV12_BUFFER_CONFIG *blurred,
                                const YV12_BUFFER_CONFIG *dst, double amount) {
   const int bit_depth = cpi->td.mb.e_mbd.bd;
+  assert(dst->y_crop_width == source->y_crop_width &&
+         dst->y_crop_height == source->y_crop_height);
   highbd_unsharp_rect(source->y_buffer, source->y_stride, blurred->y_buffer,
                       blurred->y_stride, dst->y_buffer, dst->y_stride,
-                      source->y_width, source->y_height, amount, bit_depth);
+                      source->y_crop_width, source->y_crop_height, amount,
+                      bit_depth);
+}
+
+static AVM_INLINE void extend_y_plane_from_crop(YV12_BUFFER_CONFIG *buf) {
+  const int er_y =
+      AVMMAX(buf->y_width + buf->border, ALIGN_POWER_OF_TWO(buf->y_width, 6)) -
+      buf->y_crop_width;
+  const int eb_y = AVMMAX(buf->y_height + buf->border,
+                          ALIGN_POWER_OF_TWO(buf->y_height, 6)) -
+                   buf->y_crop_height;
+  avm_extend_plane_high(buf->y_buffer, buf->y_stride, buf->y_crop_width,
+                        buf->y_crop_height, buf->border, buf->border, eb_y,
+                        er_y);
 }
 
 // 8-tap Gaussian convolution filter with sigma = 1.0, sums to 128,
@@ -246,8 +264,10 @@ static AVM_INLINE void gaussian_blur(const int bit_depth,
   const int block_size = BLOCK_128X128;
   const int block_w = mi_size_wide[block_size] * 4;
   const int block_h = mi_size_high[block_size] * 4;
-  const int num_cols = (source->y_width + block_w - 1) / block_w;
-  const int num_rows = (source->y_height + block_h - 1) / block_h;
+  assert(dst->y_crop_width == source->y_crop_width &&
+         dst->y_crop_height == source->y_crop_height);
+  const int num_cols = (dst->y_width + block_w - 1) / block_w;
+  const int num_rows = (dst->y_height + block_h - 1) / block_h;
   int row, col;
 
   ConvolveParams conv_params = get_conv_params(0, 0, bit_depth);
@@ -320,8 +340,8 @@ static double find_best_frame_unsharp_amount(const AV2_COMP *const cpi,
                                              const int max_loop_count,
                                              const double max_filter_amount) {
   const AV2_COMMON *const cm = &cpi->common;
-  const int width = source->y_width;
-  const int height = source->y_height;
+  const int width = source->y_crop_width;
+  const int height = source->y_crop_height;
   YV12_BUFFER_CONFIG sharpened;
   memset(&sharpened, 0, sizeof(sharpened));
   avm_alloc_frame_buffer(&sharpened, width, height, source->subsampling_x,
@@ -363,8 +383,8 @@ void av2_vmaf_neg_preprocessing(AV2_COMP *const cpi,
   avm_clear_system_state();
   const AV2_COMMON *const cm = &cpi->common;
   const int bit_depth = cpi->td.mb.e_mbd.bd;
-  const int width = source->y_width;
-  const int height = source->y_height;
+  const int width = source->y_crop_width;
+  const int height = source->y_crop_height;
 
   const GF_GROUP *const gf_group = &cpi->gf_group;
   const int layer_depth =
@@ -390,8 +410,8 @@ void av2_vmaf_blk_preprocessing(AV2_COMP *const cpi,
                                 YV12_BUFFER_CONFIG *const source) {
   avm_clear_system_state();
   AV2_COMMON *const cm = &cpi->common;
-  const int width = source->y_width;
-  const int height = source->y_height;
+  const int width = source->y_crop_width;
+  const int height = source->y_crop_height;
   const int bit_depth = cpi->td.mb.e_mbd.bd;
 
   YV12_BUFFER_CONFIG source_extended, blurred;
@@ -423,8 +443,8 @@ void av2_vmaf_blk_preprocessing(AV2_COMP *const cpi,
   const int block_size = BLOCK_64X64;
   const int block_w = mi_size_wide[block_size] * 4;
   const int block_h = mi_size_high[block_size] * 4;
-  const int num_cols = (source->y_width + block_w - 1) / block_w;
-  const int num_rows = (source->y_height + block_h - 1) / block_h;
+  const int num_cols = (width + block_w - 1) / block_w;
+  const int num_rows = (height + block_h - 1) / block_h;
   double *best_unsharp_amounts =
       avm_calloc(num_cols * num_rows, sizeof(*best_unsharp_amounts));
   if (!best_unsharp_amounts) {
@@ -486,8 +506,8 @@ void av2_vmaf_blk_preprocessing(AV2_COMP *const cpi,
     for (int col = 0; col < num_cols; ++col) {
       const int row_offset_y = row * block_h;
       const int col_offset_y = col * block_w;
-      const int block_width = AVMMIN(source->y_width - col_offset_y, block_w);
-      const int block_height = AVMMIN(source->y_height - row_offset_y, block_h);
+      const int block_width = AVMMIN(width - col_offset_y, block_w);
+      const int block_height = AVMMIN(height - row_offset_y, block_h);
       const int index = col + row * num_cols;
 
       uint16_t *src_buf =
@@ -570,6 +590,10 @@ void av2_set_mb_vmaf_rdmult_scaling(AV2_COMP *cpi) {
       const int index = row * num_cols + col;
       const int row_offset_y = row * resized_block_h;
       const int col_offset_y = col * resized_block_w;
+      const int block_w =
+          AVMMIN(resized_y_width - col_offset_y, resized_block_w);
+      const int block_h =
+          AVMMIN(resized_y_height - row_offset_y, resized_block_h);
 
       uint16_t *const orig_buf = resized_source.y_buffer +
                                  row_offset_y * resized_source.y_stride +
@@ -585,8 +609,8 @@ void av2_set_mb_vmaf_rdmult_scaling(AV2_COMP *cpi) {
           recon.y_buffer + row_offset_y * recon.y_stride + col_offset_y;
       // Set recon buf
       highbd_unsharp_rect(blurred_buf, blurred.y_stride, blurred_buf,
-                          blurred.y_stride, recon_buf, recon.y_stride,
-                          resized_block_w, resized_block_h, 0.0, bit_depth);
+                          blurred.y_stride, recon_buf, recon.y_stride, block_w,
+                          block_h, 0.0, bit_depth);
 
       avm_read_vmaf_image(vmaf_context, &resized_source, &recon, bit_depth,
                           index);
@@ -594,7 +618,7 @@ void av2_set_mb_vmaf_rdmult_scaling(AV2_COMP *cpi) {
       // Restore recon buf
       highbd_unsharp_rect(orig_buf, resized_source.y_stride, orig_buf,
                           resized_source.y_stride, recon_buf, recon.y_stride,
-                          resized_block_w, resized_block_h, 0.0, bit_depth);
+                          block_w, block_h, 0.0, bit_depth);
     }
   }
   avm_flush_vmaf_context(vmaf_context);
@@ -686,8 +710,8 @@ static double calc_vmaf_motion_score(const AV2_COMP *const cpi,
                                      const YV12_BUFFER_CONFIG *const cur,
                                      const YV12_BUFFER_CONFIG *const last,
                                      const YV12_BUFFER_CONFIG *const next) {
-  const int y_width = cur->y_width;
-  const int y_height = cur->y_height;
+  const int y_width = cur->y_crop_width;
+  const int y_height = cur->y_crop_height;
   YV12_BUFFER_CONFIG blurred_cur, blurred_last, blurred_next;
   const int bit_depth = cpi->td.mb.e_mbd.bd;
 
@@ -789,7 +813,7 @@ int av2_get_vmaf_base_qindex(const AV2_COMP *const cpi, int current_qindex) {
                                                        (1 << (bit_depth - 8)));
   const double approx_dvmaf = kBaselineVmaf - last_frame_vmaf;
   const double sse_threshold =
-      0.01 * cpi->source->y_width * cpi->source->y_height;
+      0.01 * cpi->source->y_crop_width * cpi->source->y_crop_height;
   const double vmaf_threshold = 0.01;
   if (approx_sse < sse_threshold || approx_dvmaf < vmaf_threshold) {
     return current_qindex;
@@ -859,6 +883,7 @@ static double find_best_frame_unsharp_amount_loop_neg(
     if (unsharp_amount > max_amount || unsharp_amount < min_amount) break;
     unsharp(cpi, recon, recon_blurred, recon_sharpened, unsharp_amount);
     unsharp(cpi, src, src_blurred, src_sharpened, unsharp_amount);
+    extend_y_plane_from_crop(src_sharpened);
     const double new_variance =
         residual_frame_average_variance(cpi, src_sharpened, ref, mvs);
     approx_score = cal_approx_score(cpi, src_variance, new_variance, base_score,
@@ -883,8 +908,8 @@ static double find_best_frame_unsharp_amount_neg(
       residual_frame_average_variance(cpi, src, ref, mvs);
 
   const AV2_COMMON *const cm = &cpi->common;
-  const int width = recon->y_width;
-  const int height = recon->y_height;
+  const int width = recon->y_crop_width;
+  const int height = recon->y_crop_height;
   const int bit_depth = cpi->td.mb.e_mbd.bd;
   YV12_BUFFER_CONFIG src_blurred, recon_blurred, src_sharpened, recon_sharpened;
   memset(&recon_sharpened, 0, sizeof(recon_sharpened));
@@ -909,6 +934,7 @@ static double find_best_frame_unsharp_amount_neg(
 
   unsharp(cpi, recon, &recon_blurred, &recon_sharpened, unsharp_amount_start);
   unsharp(cpi, src, &src_blurred, &src_sharpened, unsharp_amount_start);
+  extend_y_plane_from_crop(&src_sharpened);
   const double variance_start =
       residual_frame_average_variance(cpi, &src_sharpened, ref, mvs);
   const double score_start = cal_approx_score(
@@ -917,6 +943,7 @@ static double find_best_frame_unsharp_amount_neg(
   const double unsharp_amount_next = unsharp_amount_start + step_size;
   unsharp(cpi, recon, &recon_blurred, &recon_sharpened, unsharp_amount_next);
   unsharp(cpi, src, &src_blurred, &src_sharpened, unsharp_amount_next);
+  extend_y_plane_from_crop(&src_sharpened);
   const double variance_next =
       residual_frame_average_variance(cpi, &src_sharpened, ref, mvs);
   const double score_next = cal_approx_score(cpi, src_variance, variance_next,

@@ -33,23 +33,39 @@ static void vmaf_fatal_error(const char *message) {
 
 void avm_init_vmaf_model(VmafModel **vmaf_model, const char *model_path) {
   if (*vmaf_model != NULL) return;
-  VmafModelConfig model_cfg;
+  if (model_path == NULL) {
+    vmaf_fatal_error("VMAF model path is NULL.");
+  }
+  VmafModelConfig model_cfg = { 0 };
   model_cfg.flags = VMAF_MODEL_FLAG_DISABLE_CLIP;
   model_cfg.name = "vmaf";
 
-  if (vmaf_model_load_from_path(vmaf_model, &model_cfg, model_path)) {
+  int err = -1;
+  FILE *f = fopen(model_path, "rb");
+  if (f != NULL) {
+    fclose(f);
+    err = vmaf_model_load_from_path(vmaf_model, &model_cfg, model_path);
+  } else if (strcmp(model_path, "/usr/local/share/model/vmaf_v0.6.1.json") ==
+             0) {
+    err = vmaf_model_load(vmaf_model, &model_cfg, "vmaf_v0.6.1");
+  } else if (strchr(model_path, '/') == NULL &&
+             strchr(model_path, '\\') == NULL) {
+    err = vmaf_model_load(vmaf_model, &model_cfg, model_path);
+  }
+  if (err != 0) {
     vmaf_fatal_error("Failed to load VMAF model.");
   }
 }
 
 void avm_close_vmaf_model(VmafModel *vmaf_model) {
-  vmaf_model_destroy(vmaf_model);
+  if (vmaf_model != NULL) vmaf_model_destroy(vmaf_model);
 }
 
 static void copy_picture(const int bit_depth, const YV12_BUFFER_CONFIG *src,
                          VmafPicture *dst) {
-  const int width = src->y_width;
-  const int height = src->y_height;
+  const int width = (int)dst->w[0];
+  const int height = (int)dst->h[0];
+  assert(width <= src->y_width && height <= src->y_height);
 
   uint16_t *src_ptr = src->y_buffer;
 
@@ -74,48 +90,42 @@ static void copy_picture(const int bit_depth, const YV12_BUFFER_CONFIG *src,
   }
 }
 
+static void overload_model_feature(VmafModel *vmaf_model,
+                                   const char *feature_name, const char *key,
+                                   const char *val) {
+  VmafFeatureDictionary *dict = NULL;
+  if (vmaf_feature_dictionary_set(&dict, key, val)) {
+    vmaf_fatal_error("Failed to set VMAF feature dictionary.");
+  }
+  // Note: vmaf_model_feature_overload() frees |dict| internally and is a no-op
+  // (returning 0) if |feature_name| is not used by |vmaf_model|.
+  if (vmaf_model_feature_overload(vmaf_model, feature_name, dict)) {
+    vmaf_fatal_error("Failed to overload VMAF model feature.");
+  }
+}
+
 void avm_init_vmaf_context(VmafContext **vmaf_context, VmafModel *vmaf_model,
                            bool cal_vmaf_neg) {
   // TODO(sdeng): make them CLI arguments.
-  VmafConfiguration cfg;
+  VmafConfiguration cfg = { 0 };
   cfg.log_level = VMAF_LOG_LEVEL_NONE;
-  cfg.n_threads = 0;
-  cfg.n_subsample = 0;
-  cfg.cpumask = 0;
 
   if (vmaf_init(vmaf_context, cfg)) {
     vmaf_fatal_error("Failed to init VMAF context.");
   }
 
   if (cal_vmaf_neg) {
-    VmafFeatureDictionary *vif_feature = NULL;
-    if (vmaf_feature_dictionary_set(&vif_feature, "vif_enhn_gain_limit",
-                                    "1.0")) {
-      vmaf_fatal_error("Failed to set vif_enhn_gain_limit.");
-    }
-    if (vmaf_model_feature_overload(vmaf_model, "float_vif", vif_feature)) {
-      vmaf_fatal_error("Failed to use feature float_vif.");
-    }
-
-    VmafFeatureDictionary *adm_feature = NULL;
-    if (vmaf_feature_dictionary_set(&adm_feature, "adm_enhn_gain_limit",
-                                    "1.0")) {
-      vmaf_fatal_error("Failed to set adm_enhn_gain_limit.");
-    }
-    if (vmaf_model_feature_overload(vmaf_model, "adm", adm_feature)) {
-      vmaf_fatal_error("Failed to use feature float_adm.");
-    }
+    overload_model_feature(vmaf_model, "vif", "vif_enhn_gain_limit", "1.0");
+    overload_model_feature(vmaf_model, "float_vif", "vif_enhn_gain_limit",
+                           "1.0");
+    overload_model_feature(vmaf_model, "adm", "adm_enhn_gain_limit", "1.0");
+    overload_model_feature(vmaf_model, "float_adm", "adm_enhn_gain_limit",
+                           "1.0");
   }
 
-  VmafFeatureDictionary *motion_force_zero = NULL;
-  if (vmaf_feature_dictionary_set(&motion_force_zero, "motion_force_zero",
-                                  "1")) {
-    vmaf_fatal_error("Failed to set motion_force_zero.");
-  }
-  if (vmaf_model_feature_overload(vmaf_model, "float_motion",
-                                  motion_force_zero)) {
-    vmaf_fatal_error("Failed to use feature float_motion.");
-  }
+  overload_model_feature(vmaf_model, "motion", "motion_force_zero", "true");
+  overload_model_feature(vmaf_model, "float_motion", "motion_force_zero",
+                         "true");
 
   if (vmaf_use_features_from_model(*vmaf_context, vmaf_model)) {
     vmaf_fatal_error("Failed to load feature extractors from VMAF model.");
@@ -131,14 +141,23 @@ void avm_close_vmaf_context(VmafContext *vmaf_context) {
 void avm_calc_vmaf(VmafModel *vmaf_model, const YV12_BUFFER_CONFIG *source,
                    const YV12_BUFFER_CONFIG *distorted, int bit_depth,
                    bool cal_vmaf_neg, double *vmaf) {
+  const int width = source->y_crop_width;
+  const int height = source->y_crop_height;
+  assert(distorted->y_crop_width == width &&
+         distorted->y_crop_height == height);
+  if (!avm_is_vmaf_size_supported(width, height)) {
+    *vmaf = 0.0;
+    return;
+  }
+
   VmafContext *vmaf_context;
   avm_init_vmaf_context(&vmaf_context, vmaf_model, cal_vmaf_neg);
   const int frame_index = 0;
   VmafPicture ref, dist;
-  if (vmaf_picture_alloc(&ref, VMAF_PIX_FMT_YUV420P, bit_depth, source->y_width,
-                         source->y_height) ||
-      vmaf_picture_alloc(&dist, VMAF_PIX_FMT_YUV420P, bit_depth,
-                         source->y_width, source->y_height)) {
+  if (vmaf_picture_alloc(&ref, VMAF_PIX_FMT_YUV420P, bit_depth, width,
+                         height) ||
+      vmaf_picture_alloc(&dist, VMAF_PIX_FMT_YUV420P, bit_depth, width,
+                         height)) {
     vmaf_fatal_error("Failed to alloc VMAF pictures.");
   }
   copy_picture(bit_depth, source, &ref);
@@ -155,7 +174,9 @@ void avm_calc_vmaf(VmafModel *vmaf_model, const YV12_BUFFER_CONFIG *source,
   vmaf_picture_unref(&ref);
   vmaf_picture_unref(&dist);
 
-  vmaf_score_at_index(vmaf_context, vmaf_model, vmaf, frame_index);
+  if (vmaf_score_at_index(vmaf_context, vmaf_model, vmaf, frame_index)) {
+    vmaf_fatal_error("Failed to calc VMAF scores.");
+  }
   avm_close_vmaf_context(vmaf_context);
 }
 
@@ -163,11 +184,15 @@ void avm_read_vmaf_image(VmafContext *vmaf_context,
                          const YV12_BUFFER_CONFIG *source,
                          const YV12_BUFFER_CONFIG *distorted, int bit_depth,
                          int frame_index) {
+  const int width = source->y_crop_width;
+  const int height = source->y_crop_height;
+  assert(distorted->y_crop_width == width &&
+         distorted->y_crop_height == height);
   VmafPicture ref, dist;
-  if (vmaf_picture_alloc(&ref, VMAF_PIX_FMT_YUV420P, bit_depth, source->y_width,
-                         source->y_height) ||
-      vmaf_picture_alloc(&dist, VMAF_PIX_FMT_YUV420P, bit_depth,
-                         source->y_width, source->y_height)) {
+  if (vmaf_picture_alloc(&ref, VMAF_PIX_FMT_YUV420P, bit_depth, width,
+                         height) ||
+      vmaf_picture_alloc(&dist, VMAF_PIX_FMT_YUV420P, bit_depth, width,
+                         height)) {
     vmaf_fatal_error("Failed to alloc VMAF pictures.");
   }
   copy_picture(bit_depth, source, &ref);
