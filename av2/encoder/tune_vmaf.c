@@ -378,10 +378,40 @@ static double find_best_frame_unsharp_amount(const AV2_COMP *const cpi,
   return unsharp_amount;
 }
 
-void av2_vmaf_neg_preprocessing(AV2_COMP *const cpi,
-                                YV12_BUFFER_CONFIG *const source) {
+int av2_vmaf_copy_source_frame(const AV2_COMP *cpi,
+                               const YV12_BUFFER_CONFIG *src,
+                               YV12_BUFFER_CONFIG *dst, bool alloc_pyramid) {
+  if (avm_realloc_frame_buffer(dst, src->y_crop_width, src->y_crop_height,
+                               src->subsampling_x, src->subsampling_y,
+                               cpi->oxcf.border_in_pixels,
+                               cpi->common.features.byte_alignment, NULL, NULL,
+                               NULL, alloc_pyramid)) {
+    return -1;
+  }
+  dst->bit_depth = src->bit_depth;
+  dst->color_primaries = src->color_primaries;
+  dst->transfer_characteristics = src->transfer_characteristics;
+  dst->matrix_coefficients = src->matrix_coefficients;
+  dst->monochrome = src->monochrome;
+  dst->chroma_sample_position = src->chroma_sample_position;
+  dst->color_range = src->color_range;
+  dst->render_width = src->render_width;
+  dst->render_height = src->render_height;
+  dst->flags = src->flags;
+  av2_copy_and_extend_frame(src, dst);
+  avm_remove_metadata_from_frame_buffer(dst);
+  if (src->metadata != NULL && src->metadata->metadata_array != NULL &&
+      avm_copy_metadata_to_frame_buffer(dst, src->metadata)) {
+    avm_free_frame_buffer(dst);
+    return -1;
+  }
+  return 0;
+}
+
+YV12_BUFFER_CONFIG *av2_vmaf_neg_preprocessing(
+    AV2_COMP *const cpi, YV12_BUFFER_CONFIG *const source) {
   avm_clear_system_state();
-  const AV2_COMMON *const cm = &cpi->common;
+  AV2_COMMON *const cm = &cpi->common;
   const int bit_depth = cpi->td.mb.e_mbd.bd;
   const int width = source->y_crop_width;
   const int height = source->y_crop_height;
@@ -392,7 +422,13 @@ void av2_vmaf_neg_preprocessing(AV2_COMP *const cpi,
   const double best_frame_unsharp_amount =
       get_layer_value(cpi->vmaf_info.last_frame_unsharp_amount, layer_depth);
 
-  if (best_frame_unsharp_amount <= 0.0) return;
+  if (best_frame_unsharp_amount <= 0.0) return source;
+
+  YV12_BUFFER_CONFIG *const dst = &cpi->vmaf_info.neg_preprocessed_source;
+  if (av2_vmaf_copy_source_frame(cpi, source, dst, cpi->alloc_pyramid)) {
+    avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
+                       "Error allocating vmaf data");
+  }
 
   YV12_BUFFER_CONFIG blurred;
   memset(&blurred, 0, sizeof(blurred));
@@ -400,10 +436,14 @@ void av2_vmaf_neg_preprocessing(AV2_COMP *const cpi,
                          source->subsampling_y, cpi->oxcf.border_in_pixels,
                          cm->features.byte_alignment, false);
 
-  gaussian_blur(bit_depth, source, &blurred);
-  unsharp(cpi, source, &blurred, source, best_frame_unsharp_amount);
+  gaussian_blur(bit_depth, dst, &blurred);
+  unsharp(cpi, dst, &blurred, dst, best_frame_unsharp_amount);
+  extend_y_plane_from_crop(dst);
   avm_free_frame_buffer(&blurred);
+  if (dst->y_pyramid) avm_invalidate_pyramid(dst->y_pyramid);
+  if (dst->corners) av2_invalidate_corner_list(dst->corners);
   avm_clear_system_state();
+  return dst;
 }
 
 void av2_vmaf_blk_preprocessing(AV2_COMP *const cpi,
@@ -520,6 +560,8 @@ void av2_vmaf_blk_preprocessing(AV2_COMP *const cpi,
                           best_unsharp_amounts[index], bit_depth);
     }
   }
+
+  extend_y_plane_from_crop(source);
 
   avm_free_frame_buffer(&source_block);
   avm_free_frame_buffer(&blurred_block);

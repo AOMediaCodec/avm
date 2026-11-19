@@ -212,6 +212,7 @@ static AVM_INLINE void dealloc_compressor_data(AV2_COMP *cpi) {
 #if CONFIG_TUNE_VMAF
   avm_free(cpi->vmaf_info.rdmult_scaling_factors);
   cpi->vmaf_info.rdmult_scaling_factors = NULL;
+  avm_free_frame_buffer(&cpi->vmaf_info.neg_preprocessed_source);
   avm_close_vmaf_model(cpi->vmaf_info.vmaf_model);
   cpi->vmaf_info.vmaf_model = NULL;
 #endif

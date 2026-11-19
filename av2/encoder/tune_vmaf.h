@@ -39,13 +39,21 @@ typedef struct {
 
   // VMAF model used in VMAF caculations.
   VmafModel *vmaf_model;
+
+  // Scratch buffer holding preprocessed source for VMAF-NEG so lookahead and
+  // caller buffers are never modified in-place.
+  YV12_BUFFER_CONFIG neg_preprocessed_source;
 } TuneVMAFInfo;
+
+int av2_vmaf_copy_source_frame(const struct AV2_COMP *cpi,
+                               const YV12_BUFFER_CONFIG *src,
+                               YV12_BUFFER_CONFIG *dst, bool alloc_pyramid);
 
 void av2_vmaf_blk_preprocessing(struct AV2_COMP *cpi,
                                 YV12_BUFFER_CONFIG *source);
 
-void av2_vmaf_neg_preprocessing(struct AV2_COMP *cpi,
-                                YV12_BUFFER_CONFIG *source);
+YV12_BUFFER_CONFIG *av2_vmaf_neg_preprocessing(struct AV2_COMP *cpi,
+                                               YV12_BUFFER_CONFIG *source);
 
 void av2_set_mb_vmaf_rdmult_scaling(struct AV2_COMP *cpi);
 
