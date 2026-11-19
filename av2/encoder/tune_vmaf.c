@@ -136,7 +136,7 @@ static double frame_average_variance(const AV2_COMP *const cpi,
 static double residual_frame_average_variance(AV2_COMP *cpi,
                                               const YV12_BUFFER_CONFIG *src,
                                               const YV12_BUFFER_CONFIG *ref,
-                                              FULLPEL_MV *mvs) {
+                                              FULLPEL_MV **mvs) {
   if (ref == NULL) return frame_average_variance(cpi, src);
   const BLOCK_SIZE block_size = BLOCK_16X16;
   const int frame_height = src->y_crop_height;
@@ -151,11 +151,11 @@ static double residual_frame_average_variance(AV2_COMP *cpi,
   assert(num_planes >= 1 && num_planes <= MAX_MB_PLANE);
 
   bool do_motion_search = false;
-  if (mvs == NULL) {
+  if (*mvs == NULL) {
     AV2_COMMON *const cm = &cpi->common;
     do_motion_search = true;
-    CHECK_MEM_ERROR(cm, mvs,
-                    (FULLPEL_MV *)avm_calloc(mb_rows * mb_cols, sizeof(*mvs)));
+    CHECK_MEM_ERROR(cm, *mvs,
+                    (FULLPEL_MV *)avm_calloc(mb_rows * mb_cols, sizeof(**mvs)));
   }
 
   // Save input state.
@@ -187,7 +187,7 @@ static double residual_frame_average_variance(AV2_COMP *cpi,
       av2_set_mv_col_limits(&ref_mi_params, &mb->mv_limits, (mb_col << mi_w),
                             (mb_width >> MI_SIZE_LOG2),
                             cpi->oxcf.border_in_pixels);
-      FULLPEL_MV *ref_mv = &mvs[mb_col + mb_row * mb_cols];
+      FULLPEL_MV *ref_mv = &(*mvs)[mb_col + mb_row * mb_cols];
       if (do_motion_search) {
         motion_search(cpi, src, ref, block_size, mb_row, mb_col, ref_mv);
       }
@@ -647,6 +647,7 @@ void av2_set_mb_vmaf_rdmult_scaling(AV2_COMP *cpi) {
 
   avm_free_frame_buffer(&resized_source);
   avm_free_frame_buffer(&blurred);
+  avm_free_frame_buffer(&recon);
   avm_close_vmaf_context(vmaf_context);
   avm_free(sses);
   avm_clear_system_state();
@@ -869,7 +870,7 @@ static double find_best_frame_unsharp_amount_loop_neg(
     YV12_BUFFER_CONFIG *const ref, YV12_BUFFER_CONFIG *const src_blurred,
     YV12_BUFFER_CONFIG *const recon_blurred,
     YV12_BUFFER_CONFIG *const src_sharpened,
-    YV12_BUFFER_CONFIG *const recon_sharpened, FULLPEL_MV *mvs,
+    YV12_BUFFER_CONFIG *const recon_sharpened, FULLPEL_MV **mvs,
     double best_score, const double unsharp_amount_start,
     const double step_size, const int max_loop_count, const double max_amount) {
   const double min_amount = 0.0;
@@ -905,7 +906,7 @@ static double find_best_frame_unsharp_amount_neg(
     const double max_filter_amount) {
   FULLPEL_MV *mvs = NULL;
   const double src_variance =
-      residual_frame_average_variance(cpi, src, ref, mvs);
+      residual_frame_average_variance(cpi, src, ref, &mvs);
 
   const AV2_COMMON *const cm = &cpi->common;
   const int width = recon->y_crop_width;
@@ -936,7 +937,7 @@ static double find_best_frame_unsharp_amount_neg(
   unsharp(cpi, src, &src_blurred, &src_sharpened, unsharp_amount_start);
   extend_y_plane_from_crop(&src_sharpened);
   const double variance_start =
-      residual_frame_average_variance(cpi, &src_sharpened, ref, mvs);
+      residual_frame_average_variance(cpi, &src_sharpened, ref, &mvs);
   const double score_start = cal_approx_score(
       cpi, src_variance, variance_start, base_score, src, &recon_sharpened);
 
@@ -945,7 +946,7 @@ static double find_best_frame_unsharp_amount_neg(
   unsharp(cpi, src, &src_blurred, &src_sharpened, unsharp_amount_next);
   extend_y_plane_from_crop(&src_sharpened);
   const double variance_next =
-      residual_frame_average_variance(cpi, &src_sharpened, ref, mvs);
+      residual_frame_average_variance(cpi, &src_sharpened, ref, &mvs);
   const double score_next = cal_approx_score(cpi, src_variance, variance_next,
                                              base_score, src, &recon_sharpened);
 
@@ -953,12 +954,12 @@ static double find_best_frame_unsharp_amount_neg(
   if (score_next > score_start) {
     unsharp_amount = find_best_frame_unsharp_amount_loop_neg(
         cpi, src_variance, base_score, src, recon, ref, &src_blurred,
-        &recon_blurred, &src_sharpened, &recon_sharpened, mvs, score_next,
+        &recon_blurred, &src_sharpened, &recon_sharpened, &mvs, score_next,
         unsharp_amount_next, step_size, max_loop_count, max_filter_amount);
   } else {
     unsharp_amount = find_best_frame_unsharp_amount_loop_neg(
         cpi, src_variance, base_score, src, recon, ref, &src_blurred,
-        &recon_blurred, &src_sharpened, &recon_sharpened, mvs, score_start,
+        &recon_blurred, &src_sharpened, &recon_sharpened, &mvs, score_start,
         unsharp_amount_start, -step_size, max_loop_count, max_filter_amount);
   }
 
