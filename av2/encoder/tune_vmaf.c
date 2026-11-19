@@ -15,6 +15,7 @@
 #include "avm_dsp/avm_dsp_common.h"
 #include "avm_dsp/psnr.h"
 #include "avm_ports/system_state.h"
+#include "av2/common/resize.h"
 #include "av2/encoder/extend.h"
 #include "av2/encoder/lookahead.h"
 #include "av2/encoder/rdopt.h"
@@ -30,7 +31,9 @@ static double get_layer_value(const double *array, int layer) {
 static void motion_search(AV2_COMP *cpi, const YV12_BUFFER_CONFIG *src,
                           const YV12_BUFFER_CONFIG *ref,
                           const BLOCK_SIZE block_size, const int mb_row,
-                          const int mb_col, FULLPEL_MV *ref_mv) {
+                          const int mb_col,
+                          const search_site_config *search_site_cfg,
+                          FULLPEL_MV *ref_mv) {
   // Block information (ONLY Y-plane is used for motion search).
   const int mb_height = block_size_high[block_size];
   const int mb_width = block_size_wide[block_size];
@@ -47,8 +50,6 @@ static void motion_search(AV2_COMP *cpi, const YV12_BUFFER_CONFIG *src,
   // Parameters used for motion search.
   FULLPEL_MOTION_SEARCH_PARAMS full_ms_params;
   const SEARCH_METHODS search_method = NSTEP;
-  const search_site_config *search_site_cfg =
-      cpi->mv_search_params.search_site_cfg[SS_CFG_FPF];
   const int step_param =
       av2_init_search_range(AVMMAX(src->y_crop_width, src->y_crop_height),
                             cpi->oxcf.tool_cfg.enable_high_motion);
@@ -69,11 +70,9 @@ static void motion_search(AV2_COMP *cpi, const YV12_BUFFER_CONFIG *src,
   // Only do full search on the entire block.
   av2_make_default_fullpel_ms_params(&full_ms_params, cpi, mb, block_size,
                                      &baseline_mv, MV_PRECISION_ONE_EIGHTH_PEL,
-                                     0,
-
-                                     search_site_cfg,
-                                     /*fine_search_interval=*/0);
-  av2_set_mv_search_method(&full_ms_params, search_site_cfg, search_method);
+                                     0, NULL, /*fine_search_interval=*/0);
+  full_ms_params.search_method = search_method;
+  full_ms_params.search_sites = search_site_cfg;
   av2_full_pixel_search(*ref_mv, &full_ms_params, step_param,
                         cond_cost_list(cpi, cost_list), ref_mv, NULL);
 
@@ -194,6 +193,15 @@ static double residual_frame_average_variance(AV2_COMP *cpi,
   ref_mi_params.mi_rows = (frame_height + MI_SIZE - 1) >> MI_SIZE_LOG2;
   ref_mi_params.mi_cols = (frame_width + MI_SIZE - 1) >> MI_SIZE_LOG2;
 
+  const search_site_config *search_site_cfg =
+      &cpi->mv_search_params.search_site_cfg[SS_CFG_FPF][NSTEP];
+  search_site_config local_search_site_cfg;
+  if (do_motion_search && search_site_cfg->stride != ref->y_stride) {
+    av2_init_motion_fpf(&local_search_site_cfg,
+                        cpi->oxcf.tool_cfg.enable_high_motion, ref->y_stride);
+    search_site_cfg = &local_search_site_cfg;
+  }
+
   uint64_t variance = 0;
   // Perform temporal filtering block by block.
   for (int mb_row = 0; mb_row < mb_rows; mb_row++) {
@@ -206,7 +214,8 @@ static double residual_frame_average_variance(AV2_COMP *cpi,
                             cpi->oxcf.border_in_pixels);
       FULLPEL_MV *ref_mv = &(*mvs)[mb_col + mb_row * mb_cols];
       if (do_motion_search) {
-        motion_search(cpi, src, ref, block_size, mb_row, mb_col, ref_mv);
+        motion_search(cpi, src, ref, block_size, mb_row, mb_col,
+                      search_site_cfg, ref_mv);
       }
       unsigned int mv_sse;
       const unsigned int blk_var = residual_variance(
@@ -636,6 +645,8 @@ void av2_set_mb_vmaf_rdmult_scaling(AV2_COMP *cpi) {
       (resized_y_width + resized_block_w - 1) / resized_block_w;
   const int num_rows =
       (resized_y_height + resized_block_h - 1) / resized_block_h;
+  assert(num_cols == (cm->mi_params.mi_cols + 15) / 16 &&
+         num_rows == (cm->mi_params.mi_rows + 15) / 16);
 
   YV12_BUFFER_CONFIG blurred;
   memset(&blurred, 0, sizeof(blurred));
@@ -785,6 +796,33 @@ static AVM_INLINE double highbd_image_sad_c(const uint16_t *src, int src_stride,
   return accum / (double)(h * w);
 }
 
+static int scale_frame_if_needed(const AV2_COMP *const cpi,
+                                 const YV12_BUFFER_CONFIG *const src,
+                                 int target_w, int target_h,
+                                 YV12_BUFFER_CONFIG *const scaled_buf,
+                                 const YV12_BUFFER_CONFIG **const out_ptr) {
+  if (src == NULL) {
+    *out_ptr = NULL;
+    return 0;
+  }
+  if (src->y_crop_width == target_w && src->y_crop_height == target_h) {
+    *out_ptr = src;
+    return 0;
+  }
+  const AV2_COMMON *const cm = &cpi->common;
+  const int bit_depth = cpi->td.mb.e_mbd.bd;
+  if (avm_alloc_frame_buffer(scaled_buf, target_w, target_h, src->subsampling_x,
+                             src->subsampling_y, cpi->oxcf.border_in_pixels,
+                             cm->features.byte_alignment, false)) {
+    return -1;
+  }
+  scaled_buf->monochrome = src->monochrome;
+  av2_resize_and_extend_frame_nonnormative(src, scaled_buf, bit_depth,
+                                           av2_num_planes(cm));
+  *out_ptr = scaled_buf;
+  return 0;
+}
+
 static double calc_vmaf_motion_score(const AV2_COMP *const cpi,
                                      const AV2_COMMON *const cm,
                                      const YV12_BUFFER_CONFIG *const cur,
@@ -794,11 +832,21 @@ static double calc_vmaf_motion_score(const AV2_COMP *const cpi,
   const int y_width = cur->y_crop_width;
   const int y_height = cur->y_crop_height;
   YV12_BUFFER_CONFIG blurred_cur, blurred_last, blurred_next;
+  YV12_BUFFER_CONFIG scaled_last, scaled_next;
+  const YV12_BUFFER_CONFIG *last_scaled = NULL;
+  const YV12_BUFFER_CONFIG *next_scaled = NULL;
   const int bit_depth = cpi->td.mb.e_mbd.bd;
 
   memset(&blurred_cur, 0, sizeof(blurred_cur));
   memset(&blurred_last, 0, sizeof(blurred_last));
   memset(&blurred_next, 0, sizeof(blurred_next));
+  memset(&scaled_last, 0, sizeof(scaled_last));
+  memset(&scaled_next, 0, sizeof(scaled_next));
+
+  scale_frame_if_needed(cpi, last, y_width, y_height, &scaled_last,
+                        &last_scaled);
+  scale_frame_if_needed(cpi, next, y_width, y_height, &scaled_next,
+                        &next_scaled);
 
   avm_alloc_frame_buffer(&blurred_cur, y_width, y_height, cur->subsampling_x,
                          cur->subsampling_y, cpi->oxcf.border_in_pixels,
@@ -807,21 +855,21 @@ static double calc_vmaf_motion_score(const AV2_COMP *const cpi,
 
   double motion1 = 65536.0, motion2 = 65536.0;
   const float scale_factor = 1.0f / (float)(1 << (bit_depth - 8));
-  if (last != NULL) {
+  if (last_scaled != NULL) {
     avm_alloc_frame_buffer(&blurred_last, y_width, y_height, cur->subsampling_x,
                            cur->subsampling_y, cpi->oxcf.border_in_pixels,
                            cm->features.byte_alignment, false);
-    gaussian_blur(bit_depth, last, &blurred_last);
+    gaussian_blur(bit_depth, last_scaled, &blurred_last);
     motion1 = highbd_image_sad_c(blurred_cur.y_buffer, blurred_cur.y_stride,
                                  blurred_last.y_buffer, blurred_last.y_stride,
                                  y_width, y_height) *
               scale_factor;
   }
-  if (next != NULL) {
+  if (next_scaled != NULL) {
     avm_alloc_frame_buffer(&blurred_next, y_width, y_height, cur->subsampling_x,
                            cur->subsampling_y, cpi->oxcf.border_in_pixels,
                            cm->features.byte_alignment, false);
-    gaussian_blur(bit_depth, next, &blurred_next);
+    gaussian_blur(bit_depth, next_scaled, &blurred_next);
     motion2 = highbd_image_sad_c(blurred_cur.y_buffer, blurred_cur.y_stride,
                                  blurred_next.y_buffer, blurred_next.y_stride,
                                  y_width, y_height) *
@@ -831,6 +879,8 @@ static double calc_vmaf_motion_score(const AV2_COMP *const cpi,
   avm_free_frame_buffer(&blurred_cur);
   avm_free_frame_buffer(&blurred_last);
   avm_free_frame_buffer(&blurred_next);
+  avm_free_frame_buffer(&scaled_last);
+  avm_free_frame_buffer(&scaled_next);
 
   return AVMMIN(motion1, motion2);
 }
@@ -942,8 +992,12 @@ int av2_get_vmaf_base_qindex(const AV2_COMP *const cpi, int current_qindex) {
   const int offset = av2_get_deltaq_offset(cpi, current_qindex, beta);
   int qindex = current_qindex + offset;
 
-  const int max_qindex = MAXQ_FOR_GIVEN_BIT_DEPTH(cm->seq_params.bit_depth);
-  qindex = clamp(qindex, MINQ, max_qindex);
+  const int min_qindex =
+      AVMMAX(MINQ, AVMMIN(cpi->rc.best_quality, current_qindex));
+  const int max_qindex =
+      AVMMIN(MAXQ_FOR_GIVEN_BIT_DEPTH(cm->seq_params.bit_depth),
+             AVMMAX(cpi->rc.worst_quality, current_qindex));
+  qindex = clamp(qindex, min_qindex, max_qindex);
 
   avm_clear_system_state();
   return qindex;
@@ -951,8 +1005,8 @@ int av2_get_vmaf_base_qindex(const AV2_COMP *const cpi, int current_qindex) {
 
 static AVM_INLINE double cal_approx_score(
     AV2_COMP *const cpi, double src_variance, double new_variance,
-    double src_score, YV12_BUFFER_CONFIG *const src,
-    YV12_BUFFER_CONFIG *const recon_sharpened) {
+    double src_score, const YV12_BUFFER_CONFIG *const src,
+    const YV12_BUFFER_CONFIG *const recon_sharpened) {
   if (src_variance <= 0.0 || new_variance <= 0.0) return 0.0;
   double score;
   const uint32_t bit_depth = cpi->td.mb.e_mbd.bd;
@@ -965,8 +1019,8 @@ static AVM_INLINE double cal_approx_score(
 
 static double find_best_frame_unsharp_amount_loop_neg(
     AV2_COMP *const cpi, double src_variance, double base_score,
-    YV12_BUFFER_CONFIG *const src, YV12_BUFFER_CONFIG *const recon,
-    YV12_BUFFER_CONFIG *const ref, YV12_BUFFER_CONFIG *const src_blurred,
+    const YV12_BUFFER_CONFIG *const src, const YV12_BUFFER_CONFIG *const recon,
+    const YV12_BUFFER_CONFIG *const ref, YV12_BUFFER_CONFIG *const src_blurred,
     YV12_BUFFER_CONFIG *const recon_blurred,
     YV12_BUFFER_CONFIG *const src_sharpened,
     YV12_BUFFER_CONFIG *const recon_sharpened, FULLPEL_MV **mvs,
@@ -998,8 +1052,8 @@ static double find_best_frame_unsharp_amount_loop_neg(
 }
 
 static double find_best_frame_unsharp_amount_neg(
-    AV2_COMP *const cpi, YV12_BUFFER_CONFIG *const src,
-    YV12_BUFFER_CONFIG *const recon, YV12_BUFFER_CONFIG *const ref,
+    AV2_COMP *const cpi, const YV12_BUFFER_CONFIG *const src,
+    const YV12_BUFFER_CONFIG *const recon, const YV12_BUFFER_CONFIG *const ref,
     double base_score, const double unsharp_amount_start,
     const double step_size, const int max_loop_count,
     const double max_filter_amount) {
@@ -1072,16 +1126,23 @@ static double find_best_frame_unsharp_amount_neg(
 
 void av2_update_vmaf_curve(AV2_COMP *cpi) {
   avm_clear_system_state();
-  YV12_BUFFER_CONFIG *source = cpi->source;
-  YV12_BUFFER_CONFIG *recon =
+  const YV12_BUFFER_CONFIG *source = cpi->source;
+  const YV12_BUFFER_CONFIG *recon =
       cpi->common.cur_frame != NULL ? &cpi->common.cur_frame->buf : NULL;
   if (source == NULL || recon == NULL ||
-      !avm_is_vmaf_size_supported(source->y_crop_width,
-                                  source->y_crop_height) ||
       !avm_is_vmaf_size_supported(recon->y_crop_width, recon->y_crop_height)) {
     avm_clear_system_state();
     return;
   }
+  const int recon_w = recon->y_crop_width;
+  const int recon_h = recon->y_crop_height;
+  YV12_BUFFER_CONFIG scaled_source, scaled_last;
+  memset(&scaled_source, 0, sizeof(scaled_source));
+  memset(&scaled_last, 0, sizeof(scaled_last));
+  const YV12_BUFFER_CONFIG *source_scaled = NULL;
+  scale_frame_if_needed(cpi, source, recon_w, recon_h, &scaled_source,
+                        &source_scaled);
+
   const int bit_depth = cpi->td.mb.e_mbd.bd;
   const GF_GROUP *const gf_group = &cpi->gf_group;
   const int layer_depth =
@@ -1089,22 +1150,27 @@ void av2_update_vmaf_curve(AV2_COMP *cpi) {
   double base_score;
   const bool cal_vmaf_neg =
       cpi->oxcf.tune_cfg.tuning == AVM_TUNE_VMAF_NEG_MAX_GAIN;
-  avm_calc_vmaf(cpi->vmaf_info.vmaf_model, source, recon, bit_depth,
+  avm_calc_vmaf(cpi->vmaf_info.vmaf_model, source_scaled, recon, bit_depth,
                 cal_vmaf_neg, &base_score);
   cpi->vmaf_info.last_frame_vmaf[layer_depth] = base_score;
   cpi->vmaf_info.last_frame_ysse[layer_depth] =
-      (double)avm_highbd_get_y_sse(source, recon);
+      (double)avm_highbd_get_y_sse(source_scaled, recon);
 
   if (cpi->oxcf.tune_cfg.tuning == AVM_TUNE_VMAF_NEG_MAX_GAIN) {
     YV12_BUFFER_CONFIG *last, *next;
     get_neighbor_frames(cpi, &last, &next);
+    const YV12_BUFFER_CONFIG *last_scaled = NULL;
+    scale_frame_if_needed(cpi, last, recon_w, recon_h, &scaled_last,
+                          &last_scaled);
     double best_unsharp_amount_start =
         get_layer_value(cpi->vmaf_info.last_frame_unsharp_amount, layer_depth);
     const int max_loop_count = 5;
     cpi->vmaf_info.last_frame_unsharp_amount[layer_depth] =
-        find_best_frame_unsharp_amount_neg(cpi, source, recon, last, base_score,
-                                           best_unsharp_amount_start, 0.025,
-                                           max_loop_count, 1.01);
+        find_best_frame_unsharp_amount_neg(
+            cpi, source_scaled, recon, last_scaled, base_score,
+            best_unsharp_amount_start, 0.025, max_loop_count, 1.01);
   }
+  avm_free_frame_buffer(&scaled_source);
+  avm_free_frame_buffer(&scaled_last);
   avm_clear_system_state();
 }

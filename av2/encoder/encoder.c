@@ -4107,6 +4107,13 @@ static int encode_without_recode(AV2_COMP *cpi) {
   if (!frame_is_intra_only(cm))
     av2_scale_references(cpi, filter_scaler, phase_scaler, 1);
 
+#if CONFIG_TUNE_VMAF
+  if (is_vmaf_tuning_mode(cpi->oxcf.tune_cfg.tuning)) {
+    cpi->vmaf_info.original_qindex = q;
+    q = av2_get_vmaf_base_qindex(cpi, q);
+  }
+#endif
+
   // Check if this high_source_sad (scene/slide change) frame should be
   // encoded at high/max QP, and if so, set the q and adjust some rate
   // control parameters.
