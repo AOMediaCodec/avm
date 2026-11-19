@@ -16,6 +16,7 @@
 #include "avm_dsp/psnr.h"
 #include "avm_ports/system_state.h"
 #include "av2/encoder/extend.h"
+#include "av2/encoder/lookahead.h"
 #include "av2/encoder/rdopt.h"
 #include "config/avm_scale_rtcd.h"
 
@@ -146,15 +147,6 @@ static double residual_frame_average_variance(AV2_COMP *cpi,
   const int mi_w = mi_size_wide_log2[block_size];
   assert(num_planes >= 1 && num_planes <= MAX_MB_PLANE);
 
-  // Save input state.
-  MACROBLOCK *const mb = &cpi->td.mb;
-  MACROBLOCKD *const mbd = &mb->e_mbd;
-  uint16_t *input_buffer[MAX_MB_PLANE];
-  for (int i = 0; i < num_planes; i++) {
-    input_buffer[i] = mbd->plane[i].pre[0].buf;
-  }
-  MB_MODE_INFO **input_mb_mode_info = mbd->mi;
-
   bool do_motion_search = false;
   if (mvs == NULL) {
     AV2_COMMON *const cm = &cpi->common;
@@ -163,15 +155,34 @@ static double residual_frame_average_variance(AV2_COMP *cpi,
                     (FULLPEL_MV *)avm_calloc(mb_rows * mb_cols, sizeof(*mvs)));
   }
 
+  // Save input state.
+  MACROBLOCK *const mb = &cpi->td.mb;
+  MACROBLOCKD *const mbd = &mb->e_mbd;
+  uint16_t *input_buffer[MAX_MB_PLANE];
+  for (int i = 0; i < num_planes; i++) {
+    input_buffer[i] = mbd->plane[i].pre[0].buf;
+  }
+  MB_MODE_INFO **input_mb_mode_info = mbd->mi;
+  const FullMvLimits ori_mv_limits = mb->mv_limits;
+  MB_MODE_INFO tmp_mbmi;
+  memset(&tmp_mbmi, 0, sizeof(tmp_mbmi));
+  tmp_mbmi.motion_mode = SIMPLE_TRANSLATION;
+  MB_MODE_INFO *tmp_mbmi_ptr = &tmp_mbmi;
+  mbd->mi = &tmp_mbmi_ptr;
+
+  CommonModeInfoParams ref_mi_params = cpi->common.mi_params;
+  ref_mi_params.mi_rows = (frame_height + MI_SIZE - 1) >> MI_SIZE_LOG2;
+  ref_mi_params.mi_cols = (frame_width + MI_SIZE - 1) >> MI_SIZE_LOG2;
+
   unsigned int variance = 0;
   // Perform temporal filtering block by block.
   for (int mb_row = 0; mb_row < mb_rows; mb_row++) {
-    av2_set_mv_row_limits(&cpi->common.mi_params, &mb->mv_limits,
-                          (mb_row << mi_h), (mb_height >> MI_SIZE_LOG2),
+    av2_set_mv_row_limits(&ref_mi_params, &mb->mv_limits, (mb_row << mi_h),
+                          (mb_height >> MI_SIZE_LOG2),
                           cpi->oxcf.border_in_pixels);
     for (int mb_col = 0; mb_col < mb_cols; mb_col++) {
-      av2_set_mv_col_limits(&cpi->common.mi_params, &mb->mv_limits,
-                            (mb_col << mi_w), (mb_width >> MI_SIZE_LOG2),
+      av2_set_mv_col_limits(&ref_mi_params, &mb->mv_limits, (mb_col << mi_w),
+                            (mb_width >> MI_SIZE_LOG2),
                             cpi->oxcf.border_in_pixels);
       FULLPEL_MV *ref_mv = &mvs[mb_col + mb_row * mb_cols];
       if (do_motion_search) {
@@ -189,6 +200,7 @@ static double residual_frame_average_variance(AV2_COMP *cpi,
     mbd->plane[i].pre[0].buf = input_buffer[i];
   }
   mbd->mi = input_mb_mode_info;
+  mb->mv_limits = ori_mv_limits;
   return (double)variance / (double)(mb_rows * mb_cols);
 }
 
@@ -722,15 +734,38 @@ static AVM_INLINE void get_neighbor_frames(const AV2_COMP *const cpi,
                                            YV12_BUFFER_CONFIG **next) {
   const AV2_COMMON *const cm = &cpi->common;
   const GF_GROUP *gf_group = &cpi->gf_group;
-  const int src_index = cm->immediate_output_picture != 0
-                            ? 0
-                            : gf_group->arf_src_offset[gf_group->index];
-  struct lookahead_entry *last_entry =
-      av2_lookahead_peek(cpi->lookahead, src_index - 1, cpi->compressor_stage);
-  struct lookahead_entry *next_entry =
-      av2_lookahead_peek(cpi->lookahead, src_index + 1, cpi->compressor_stage);
-  *next = &next_entry->img;
-  *last = cm->immediate_output_picture ? cpi->last_source : &last_entry->img;
+  const int la_depth =
+      cpi->lookahead != NULL
+          ? av2_lookahead_depth(cpi->lookahead, cpi->compressor_stage)
+          : 0;
+  if (cm->immediate_output_picture != 0) {
+    struct lookahead_entry *next_entry =
+        la_depth > 0
+            ? av2_lookahead_peek(cpi->lookahead, 0, cpi->compressor_stage)
+            : NULL;
+    *next = next_entry != NULL ? &next_entry->img : NULL;
+    *last = cpi->last_source;
+  } else {
+    const int src_index = gf_group->arf_src_offset[gf_group->index];
+    struct lookahead_entry *next_entry =
+        (src_index + 1 >= 0 && src_index + 1 < la_depth)
+            ? av2_lookahead_peek(cpi->lookahead, src_index + 1,
+                                 cpi->compressor_stage)
+            : NULL;
+    *next = next_entry != NULL ? &next_entry->img : NULL;
+    if (src_index - 1 < 0 && cm->current_frame.frame_number == 0) {
+      // Before any frame has been popped from lookahead (e.g. KFFLT_UPDATE on
+      // frame 0), index -1 is an unpopulated ring-buffer slot.
+      *last = NULL;
+    } else {
+      struct lookahead_entry *last_entry =
+          (src_index - 1 < la_depth)
+              ? av2_lookahead_peek(cpi->lookahead, src_index - 1,
+                                   cpi->compressor_stage)
+              : NULL;
+      *last = last_entry != NULL ? &last_entry->img : NULL;
+    }
+  }
 }
 
 // Calculates the new qindex from the VMAF motion score. This is based on the
