@@ -3667,6 +3667,7 @@ static avm_codec_err_t encoder_encode(avm_codec_alg_priv_t *ctx,
           timebase_units_to_ticks(timestamp_ratio, ptsvol + duration);
 
       YV12_BUFFER_CONFIG sd;
+      memset(&sd, 0, sizeof(sd));
       avm_image_t *hbd_img = NULL;
       // May need to allocate larger buffer to use hbd internal.
       if (!(img->fmt & AVM_IMG_FMT_HIGHBITDEPTH)) {

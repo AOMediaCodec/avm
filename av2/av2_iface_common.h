@@ -179,11 +179,15 @@ static avm_codec_err_t image2yuvconfig(const avm_image_t *img,
       img->x_chroma_shift == 1 ? (1 + yv12->y_width) / 2 : yv12->y_width;
   yv12->uv_height =
       img->y_chroma_shift == 1 ? (1 + yv12->y_height) / 2 : yv12->y_height;
-  yv12->uv_crop_width = yv12->uv_width;
-  yv12->uv_crop_height = yv12->uv_height;
+  yv12->uv_crop_width =
+      (yv12->y_crop_width + img->x_chroma_shift) >> img->x_chroma_shift;
+  yv12->uv_crop_height =
+      (yv12->y_crop_height + img->y_chroma_shift) >> img->y_chroma_shift;
 
   yv12->y_stride = img->stride[AVM_PLANE_Y];
   yv12->uv_stride = img->stride[AVM_PLANE_U];
+  yv12->bit_depth = img->bit_depth;
+  yv12->flags = 0;
   yv12->color_primaries = img->cp;
   yv12->transfer_characteristics = img->tc;
   yv12->matrix_coefficients = img->mc;
@@ -220,6 +224,7 @@ static void image2yuvconfig_upshift(avm_image_t *hbd_img,
                                     YV12_BUFFER_CONFIG *yv12) {
   avm_img_upshift(hbd_img, img, 0);
   // Copy some properties avm_img_upshift() ignores
+  hbd_img->bit_depth = img->bit_depth;
   hbd_img->cp = img->cp;
   hbd_img->tc = img->tc;
   hbd_img->mc = img->mc;
