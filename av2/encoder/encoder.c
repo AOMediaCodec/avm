@@ -6093,11 +6093,12 @@ int av2_receive_raw_frame(AV2_COMP *cpi, avm_enc_frame_flags_t frame_flags,
   memset(&vmaf_sd, 0, sizeof(vmaf_sd));
   if (!is_stat_generation_stage(cpi) &&
       cpi->oxcf.tune_cfg.tuning == AVM_TUNE_VMAF_MAX_GAIN) {
-    if (av2_vmaf_copy_source_frame(cpi, sd, &vmaf_sd, false) != 0) {
+    if (av2_vmaf_copy_source_frame(cpi, sd, &vmaf_sd, false) != 0 ||
+        av2_vmaf_blk_preprocessing(cpi, &vmaf_sd) != 0) {
+      avm_free_frame_buffer(&vmaf_sd);
       avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
                          "Failed to allocate VMAF preprocessing buffer");
     }
-    av2_vmaf_blk_preprocessing(cpi, &vmaf_sd);
     sd = &vmaf_sd;
   }
 #endif

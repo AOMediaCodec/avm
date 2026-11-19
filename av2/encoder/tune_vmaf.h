@@ -49,8 +49,8 @@ int av2_vmaf_copy_source_frame(const struct AV2_COMP *cpi,
                                const YV12_BUFFER_CONFIG *src,
                                YV12_BUFFER_CONFIG *dst, bool alloc_pyramid);
 
-void av2_vmaf_blk_preprocessing(struct AV2_COMP *cpi,
-                                YV12_BUFFER_CONFIG *source);
+int av2_vmaf_blk_preprocessing(struct AV2_COMP *cpi,
+                               YV12_BUFFER_CONFIG *source);
 
 YV12_BUFFER_CONFIG *av2_vmaf_neg_preprocessing(struct AV2_COMP *cpi,
                                                YV12_BUFFER_CONFIG *source);
@@ -60,7 +60,7 @@ void av2_set_mb_vmaf_rdmult_scaling(struct AV2_COMP *cpi);
 void av2_set_vmaf_rdmult(const struct AV2_COMP *cpi, MACROBLOCK *x,
                          BLOCK_SIZE bsize, int mi_row, int mi_col, int *rdmult);
 
-int av2_get_vmaf_base_qindex(const struct AV2_COMP *cpi, int current_qindex);
+int av2_get_vmaf_base_qindex(struct AV2_COMP *cpi, int current_qindex);
 
 void av2_update_vmaf_curve(struct AV2_COMP *cpi);
 
