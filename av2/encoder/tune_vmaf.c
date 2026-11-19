@@ -129,6 +129,23 @@ static double frame_average_variance(const AV2_COMP *const cpi,
       var_count += 1.0;
     }
   }
+  if (var_count == 0.0) {
+    if (width <= 0 || height <= 0) return 0.0;
+    double sum = 0.0;
+    double sum_sq = 0.0;
+    const double n = (double)width * (double)height;
+    for (row = 0; row < height; ++row) {
+      const uint16_t *const row_ptr = y_buffer + row * y_stride;
+      for (col = 0; col < width; ++col) {
+        const double px = (double)row_ptr[col];
+        sum += px;
+        sum_sq += px * px;
+      }
+    }
+    const double mean = sum / n;
+    const double scale = (double)(1 << (2 * (bit_depth - 8)));
+    return AVMMAX(sum_sq / n - mean * mean, 0.0) / scale;
+  }
   var /= var_count;
   return var;
 }
@@ -296,6 +313,7 @@ static AVM_INLINE double cal_approx_vmaf(const AV2_COMP *const cpi,
                                          double source_variance,
                                          YV12_BUFFER_CONFIG *const source,
                                          YV12_BUFFER_CONFIG *const sharpened) {
+  if (source_variance <= 0.0) return 0.0;
   const int bit_depth = cpi->td.mb.e_mbd.bd;
   const bool cal_vmaf_neg =
       cpi->oxcf.tune_cfg.tuning == AVM_TUNE_VMAF_NEG_MAX_GAIN;
@@ -305,6 +323,7 @@ static AVM_INLINE double cal_approx_vmaf(const AV2_COMP *const cpi,
                 cal_vmaf_neg, &new_vmaf);
 
   const double sharpened_var = frame_average_variance(cpi, sharpened);
+  if (sharpened_var <= 0.0) return 0.0;
   return source_variance / sharpened_var * (new_vmaf - kBaselineVmaf);
 }
 
@@ -415,6 +434,7 @@ YV12_BUFFER_CONFIG *av2_vmaf_neg_preprocessing(
   const int bit_depth = cpi->td.mb.e_mbd.bd;
   const int width = source->y_crop_width;
   const int height = source->y_crop_height;
+  if (!avm_is_vmaf_size_supported(width, height)) return source;
 
   const GF_GROUP *const gf_group = &cpi->gf_group;
   const int layer_depth =
@@ -452,6 +472,7 @@ void av2_vmaf_blk_preprocessing(AV2_COMP *const cpi,
   AV2_COMMON *const cm = &cpi->common;
   const int width = source->y_crop_width;
   const int height = source->y_crop_height;
+  if (!avm_is_vmaf_size_supported(width, height)) return;
   const int bit_depth = cpi->td.mb.e_mbd.bd;
 
   YV12_BUFFER_CONFIG source_extended, blurred;
@@ -574,8 +595,20 @@ void av2_set_mb_vmaf_rdmult_scaling(AV2_COMP *cpi) {
   AV2_COMMON *cm = &cpi->common;
   const int y_width = cpi->source->y_crop_width;
   const int y_height = cpi->source->y_crop_height;
-  const int resized_block_size = BLOCK_32X32;
-  const int resize_factor = 2;
+  const int num_mi_w = mi_size_wide[BLOCK_64X64];
+  const int num_mi_h = mi_size_high[BLOCK_64X64];
+  const int num_sbs = ((cm->mi_params.mi_rows + num_mi_h - 1) / num_mi_h) *
+                      ((cm->mi_params.mi_cols + num_mi_w - 1) / num_mi_w);
+  if (!avm_is_vmaf_size_supported(y_width, y_height)) {
+    for (int i = 0; i < num_sbs; ++i) {
+      cpi->vmaf_info.rdmult_scaling_factors[i] = 1.0;
+    }
+    return;
+  }
+  const bool can_downsample =
+      avm_is_vmaf_size_supported((y_width + 1) / 2, (y_height + 1) / 2);
+  const int resize_factor = can_downsample ? 2 : 1;
+  const int resized_block_size = can_downsample ? BLOCK_32X32 : BLOCK_64X64;
   const int bit_depth = cpi->td.mb.e_mbd.bd;
 
   avm_clear_system_state();
@@ -588,8 +621,12 @@ void av2_set_mb_vmaf_rdmult_scaling(AV2_COMP *cpi) {
                          cpi->oxcf.border_in_pixels,
                          cm->features.byte_alignment, false);
   resized_source.monochrome = cpi->source->monochrome;
-  av2_resize_and_extend_frame_nonnormative(cpi->source, &resized_source,
-                                           bit_depth, av2_num_planes(cm));
+  if (can_downsample) {
+    av2_resize_and_extend_frame_nonnormative(cpi->source, &resized_source,
+                                             bit_depth, av2_num_planes(cm));
+  } else {
+    av2_copy_and_extend_frame(cpi->source, &resized_source);
+  }
 
   const int resized_y_width = resized_source.y_crop_width;
   const int resized_y_height = resized_source.y_crop_height;
@@ -753,6 +790,7 @@ static double calc_vmaf_motion_score(const AV2_COMP *const cpi,
                                      const YV12_BUFFER_CONFIG *const cur,
                                      const YV12_BUFFER_CONFIG *const last,
                                      const YV12_BUFFER_CONFIG *const next) {
+  if (last == NULL && next == NULL) return 0.0;
   const int y_width = cur->y_crop_width;
   const int y_height = cur->y_crop_height;
   YV12_BUFFER_CONFIG blurred_cur, blurred_last, blurred_next;
@@ -765,24 +803,25 @@ static double calc_vmaf_motion_score(const AV2_COMP *const cpi,
   avm_alloc_frame_buffer(&blurred_cur, y_width, y_height, cur->subsampling_x,
                          cur->subsampling_y, cpi->oxcf.border_in_pixels,
                          cm->features.byte_alignment, false);
-  avm_alloc_frame_buffer(&blurred_last, y_width, y_height, cur->subsampling_x,
-                         cur->subsampling_y, cpi->oxcf.border_in_pixels,
-                         cm->features.byte_alignment, false);
-  avm_alloc_frame_buffer(&blurred_next, y_width, y_height, cur->subsampling_x,
-                         cur->subsampling_y, cpi->oxcf.border_in_pixels,
-                         cm->features.byte_alignment, false);
-
   gaussian_blur(bit_depth, cur, &blurred_cur);
-  gaussian_blur(bit_depth, last, &blurred_last);
-  if (next) gaussian_blur(bit_depth, next, &blurred_next);
 
-  double motion1, motion2 = 65536.0;
+  double motion1 = 65536.0, motion2 = 65536.0;
   const float scale_factor = 1.0f / (float)(1 << (bit_depth - 8));
-  motion1 = highbd_image_sad_c(blurred_cur.y_buffer, blurred_cur.y_stride,
-                               blurred_last.y_buffer, blurred_last.y_stride,
-                               y_width, y_height) *
-            scale_factor;
-  if (next) {
+  if (last != NULL) {
+    avm_alloc_frame_buffer(&blurred_last, y_width, y_height, cur->subsampling_x,
+                           cur->subsampling_y, cpi->oxcf.border_in_pixels,
+                           cm->features.byte_alignment, false);
+    gaussian_blur(bit_depth, last, &blurred_last);
+    motion1 = highbd_image_sad_c(blurred_cur.y_buffer, blurred_cur.y_stride,
+                                 blurred_last.y_buffer, blurred_last.y_stride,
+                                 y_width, y_height) *
+              scale_factor;
+  }
+  if (next != NULL) {
+    avm_alloc_frame_buffer(&blurred_next, y_width, y_height, cur->subsampling_x,
+                           cur->subsampling_y, cpi->oxcf.border_in_pixels,
+                           cm->features.byte_alignment, false);
+    gaussian_blur(bit_depth, next, &blurred_next);
     motion2 = highbd_image_sad_c(blurred_cur.y_buffer, blurred_cur.y_stride,
                                  blurred_next.y_buffer, blurred_next.y_stride,
                                  y_width, y_height) *
@@ -840,7 +879,10 @@ static AVM_INLINE void get_neighbor_frames(const AV2_COMP *const cpi,
 // same source and distorted frames would become higher.
 int av2_get_vmaf_base_qindex(const AV2_COMP *const cpi, int current_qindex) {
   const AV2_COMMON *const cm = &cpi->common;
-  if (cm->current_frame.frame_number == 0 || cpi->oxcf.pass == 1) {
+  if (cm->current_frame.frame_number == 0 || cpi->oxcf.pass == 1 ||
+      cpi->source == NULL ||
+      !avm_is_vmaf_size_supported(cpi->source->y_crop_width,
+                                  cpi->source->y_crop_height)) {
     return current_qindex;
   }
   avm_clear_system_state();
@@ -859,20 +901,34 @@ int av2_get_vmaf_base_qindex(const AV2_COMP *const cpi, int current_qindex) {
       0.01 * cpi->source->y_crop_width * cpi->source->y_crop_height;
   const double vmaf_threshold = 0.01;
   if (approx_sse < sse_threshold || approx_dvmaf < vmaf_threshold) {
+    avm_clear_system_state();
     return current_qindex;
   }
   YV12_BUFFER_CONFIG *cur_buf = cpi->source;
   if (cm->immediate_output_picture == 0) {
     const int src_index = gf_group->arf_src_offset[gf_group->index];
+    const int la_depth =
+        cpi->lookahead != NULL
+            ? av2_lookahead_depth(cpi->lookahead, cpi->compressor_stage)
+            : 0;
     struct lookahead_entry *cur_entry =
-        av2_lookahead_peek(cpi->lookahead, src_index, cpi->compressor_stage);
+        (src_index >= 0 && src_index < la_depth)
+            ? av2_lookahead_peek(cpi->lookahead, src_index,
+                                 cpi->compressor_stage)
+            : NULL;
+    if (cur_entry == NULL) {
+      avm_clear_system_state();
+      return current_qindex;
+    }
     cur_buf = &cur_entry->img;
   }
-  assert(cur_buf);
 
   YV12_BUFFER_CONFIG *next_buf, *last_buf;
   get_neighbor_frames(cpi, &last_buf, &next_buf);
-  assert(last_buf);
+  if (last_buf == NULL && next_buf == NULL) {
+    avm_clear_system_state();
+    return current_qindex;
+  }
 
   const double motion =
       calc_vmaf_motion_score(cpi, cm, cur_buf, last_buf, next_buf);
@@ -897,6 +953,7 @@ static AVM_INLINE double cal_approx_score(
     AV2_COMP *const cpi, double src_variance, double new_variance,
     double src_score, YV12_BUFFER_CONFIG *const src,
     YV12_BUFFER_CONFIG *const recon_sharpened) {
+  if (src_variance <= 0.0 || new_variance <= 0.0) return 0.0;
   double score;
   const uint32_t bit_depth = cpi->td.mb.e_mbd.bd;
   const bool cal_vmaf_neg =
@@ -1014,8 +1071,17 @@ static double find_best_frame_unsharp_amount_neg(
 }
 
 void av2_update_vmaf_curve(AV2_COMP *cpi) {
+  avm_clear_system_state();
   YV12_BUFFER_CONFIG *source = cpi->source;
-  YV12_BUFFER_CONFIG *recon = &cpi->common.cur_frame->buf;
+  YV12_BUFFER_CONFIG *recon =
+      cpi->common.cur_frame != NULL ? &cpi->common.cur_frame->buf : NULL;
+  if (source == NULL || recon == NULL ||
+      !avm_is_vmaf_size_supported(source->y_crop_width,
+                                  source->y_crop_height) ||
+      !avm_is_vmaf_size_supported(recon->y_crop_width, recon->y_crop_height)) {
+    avm_clear_system_state();
+    return;
+  }
   const int bit_depth = cpi->td.mb.e_mbd.bd;
   const GF_GROUP *const gf_group = &cpi->gf_group;
   const int layer_depth =
@@ -1040,4 +1106,5 @@ void av2_update_vmaf_curve(AV2_COMP *cpi) {
                                            best_unsharp_amount_start, 0.025,
                                            max_loop_count, 1.01);
   }
+  avm_clear_system_state();
 }
