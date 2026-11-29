@@ -11,6 +11,7 @@
  */
 
 #include <limits.h>
+#include <math.h>
 
 #include "av2/common/reconintra.h"
 
@@ -130,15 +131,40 @@ static int prune_warp_delta_modes_level(int speed, int is_4k_or_larger) {
   return kLevels[is_4k_or_larger != 0][clamp(speed, 0, 6)];
 }
 
+// Returns the frame's effective short side for speed-feature tiering. On
+// anisotropically downscaled RESIZE_DYNAMIC frames (dh != dv), uses the
+// area-equivalent short side orig_min / sqrt((dh * dv) / 64) capped by the
+// coded short side so long-side-downscaled frames (e.g. 1396x1080) use the
+// same speed-feature tier as equal-area short-side or isotropic frames.
+static AVM_INLINE int get_sf_min_side(const AV2_COMP *cpi) {
+  const AV2_COMMON *const cm = &cpi->common;
+  const int raw_min = AVMMIN(cm->width, cm->height);
+  if (cpi->oxcf.resize_cfg.resize_mode == RESIZE_DYNAMIC &&
+      cpi->resize_scale_denom != cpi->resize_scale_denom_v &&
+      (cm->width < cpi->oxcf.frm_dim_cfg.width ||
+       cm->height < cpi->oxcf.frm_dim_cfg.height)) {
+    const int orig_min =
+        AVMMIN(cpi->oxcf.frm_dim_cfg.width, cpi->oxcf.frm_dim_cfg.height);
+    const double area_ratio =
+        ((double)cpi->resize_scale_denom * (double)cpi->resize_scale_denom_v) /
+        (double)(SCALE_NUMERATOR * SCALE_NUMERATOR);
+    if (area_ratio > 1.0) {
+      const int eff_min = (int)rint((double)orig_min / sqrt(area_ratio));
+      return AVMMIN(raw_min, eff_min);
+    }
+  }
+  return raw_min;
+}
+
 static void set_good_speed_feature_framesize_dependent(
     const AV2_COMP *const cpi, SPEED_FEATURES *const sf, int speed) {
   const AV2_COMMON *const cm = &cpi->common;
-  const int is_270p_or_lesser =
-      AVMMIN(cpi->common.width, cpi->common.height) <= 270;
-  const int is_480p_or_larger = AVMMIN(cm->width, cm->height) >= 480;
-  const int is_720p_or_larger = AVMMIN(cm->width, cm->height) >= 720;
-  const int is_1080p_or_larger = AVMMIN(cm->width, cm->height) >= 1080;
-  const int is_4k_or_larger = AVMMIN(cm->width, cm->height) >= 2160;
+  const int eff_min = get_sf_min_side(cpi);
+  const int is_270p_or_lesser = eff_min <= 270;
+  const int is_480p_or_larger = eff_min >= 480;
+  const int is_720p_or_larger = eff_min >= 720;
+  const int is_1080p_or_larger = eff_min >= 1080;
+  const int is_4k_or_larger = eff_min >= 2160;
   if (cm->seq_params.enable_flex_mvres) {
     if (is_4k_or_larger ||
         (is_1080p_or_larger && cm->features.allow_screen_content_tools)) {
@@ -177,9 +203,14 @@ static void set_good_speed_feature_framesize_dependent(
   }
 
   // 8x8 partition floor at 4k, and at 1080p from speed 1 on non-screen content;
-  // 4x4 otherwise (see av2_enc_partition_floor()).
-  sf->part_sf.default_min_partition_size = av2_enc_partition_floor(
-      speed, cm->width, cm->height, cm->features.is_scc_content_by_detector);
+  // 4x4 otherwise (see av2_enc_partition_floor()). Use eff_min on resized
+  // anisotropic frames, clamped to the allocated mode-info grid granularity.
+  BLOCK_SIZE floor_bs = av2_enc_partition_floor(
+      speed, eff_min, eff_min, cm->features.is_scc_content_by_detector);
+  if (floor_bs < cm->mi_params.mi_alloc_bsize) {
+    floor_bs = cm->mi_params.mi_alloc_bsize;
+  }
+  sf->part_sf.default_min_partition_size = floor_bs;
 
   // TODO(huisu@google.com): train models for 720P and above.
   if (!is_720p_or_larger) {
@@ -1702,19 +1733,20 @@ static AVM_INLINE void set_erp_speed_features_framesize_dependent(
     AV2_COMP *cpi) {
   SPEED_FEATURES *const sf = &cpi->sf;
   const AV2_COMMON *const cm = &cpi->common;
+  const int eff_min = get_sf_min_side(cpi);
 #if CONFIG_ML_PART_SPLIT
-  const int is_4k_or_larger = AVMMIN(cm->width, cm->height) >= 2160;
+  const int is_4k_or_larger = eff_min >= 2160;
 #endif  // CONFIG_ML_PART_SPLIT
-  const int is_1080p_or_larger = AVMMIN(cm->width, cm->height) >= 1080;
-  const int is_720p_or_lesser = AVMMIN(cm->width, cm->height) <= 720;
-  const int is_270p_or_lesser = AVMMIN(cm->width, cm->height) <= 270;
+  const int is_1080p_or_larger = eff_min >= 1080;
+  const int is_720p_or_lesser = eff_min <= 720;
+  const int is_270p_or_lesser = eff_min <= 270;
 
   if (is_1080p_or_larger) {
     sf->part_sf.partition_search_breakout_dist_thr = (1 << 22) + (1 << 21);
   } else {
     sf->part_sf.partition_search_breakout_dist_thr = (1 << 22);
   }
-  const int is_720p_or_larger = AVMMIN(cm->width, cm->height) >= 720;
+  const int is_720p_or_larger = eff_min >= 720;
   if (is_720p_or_larger) {
     sf->part_sf.prune_rect_with_split_depth = 1;
   }
@@ -1738,7 +1770,7 @@ static AVM_INLINE void set_erp_speed_features_framesize_dependent(
       sf->part_sf.prune_none_with_ml ? -1 : (use_harsh_inter_ml ? 1 : 0);
 #endif  // CONFIG_ML_PART_SPLIT
 
-  const int is_2160p_or_larger = AVMMIN(cm->width, cm->height) >= 2160;
+  const int is_2160p_or_larger = eff_min >= 2160;
   if (cpi->speed >= 1) {
     if (is_720p_or_lesser && !cm->features.allow_screen_content_tools) {
       sf->part_sf.simple_motion_search_early_term_none =
@@ -2601,9 +2633,10 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
   SPEED_FEATURES *const sf = &cpi->sf;
   WinnerModeParams *const winner_mode_params = &cpi->winner_mode_params;
   const int boosted = frame_is_boosted(cpi);
-  const int is_720p_or_larger = AVMMIN(cm->width, cm->height) >= 720;
-  const int is_1080p_or_larger = AVMMIN(cm->width, cm->height) >= 1080;
-  const int is_2160p_or_larger = AVMMIN(cm->width, cm->height) >= 2160;
+  const int eff_min = get_sf_min_side(cpi);
+  const int is_720p_or_larger = eff_min >= 720;
+  const int is_1080p_or_larger = eff_min >= 1080;
+  const int is_2160p_or_larger = eff_min >= 2160;
 
   const int qindex_offset = MAXQ_OFFSET * (cm->seq_params.bit_depth - 8);
   const int qindex_thresh3 = 195 + qindex_offset;
