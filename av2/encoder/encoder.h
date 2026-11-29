@@ -193,6 +193,11 @@ typedef struct {
    * numerator. Its value ranges between 8-16.
    */
   uint8_t resize_kf_scale_denominator;
+  /*!
+   * When true, dynamic resize modes may select anisotropic (dh != dv) resize
+   * denominators; when false, only isotropic (dh == dv) resize is allowed.
+   */
+  bool resize_aniso_allowed;
 } ResizeCfg;
 
 /*!
@@ -2886,10 +2891,16 @@ typedef struct AV2_COMP {
   ResizePendingParams resize_pending_params;
 
   /*!
-   * Resize scale denominator chosen for the current frame (numerator is
-   * SCALE_NUMERATOR = 8).
+   * Horizontal resize scale denominator chosen for the current frame
+   * (numerator is SCALE_NUMERATOR = 8).
    */
   uint8_t resize_scale_denom;
+
+  /*!
+   * Vertical resize scale denominator chosen for the current frame (numerator
+   * is SCALE_NUMERATOR = 8). Equals resize_scale_denom for isotropic scaling.
+   */
+  uint8_t resize_scale_denom_v;
 
   /*!
    * Resize scale denominator chosen for the current subgop in
@@ -2918,6 +2929,20 @@ typedef struct AV2_COMP {
    * used for Schmitt-trigger temporal scale hysteresis.
    */
   uint8_t resize_dyn_prev_denom;
+
+  /*!
+   * Previous segment's horizontal anisotropic resize denominator in the
+   * current closed GOP in RESIZE_DYNAMIC mode (0 if none or reset at keyframe),
+   * kept separate from resize_dyn_prev_denom so anisotropic refinement never
+   * perturbs isotropic hysteresis.
+   */
+  uint8_t resize_dyn_prev_aniso_h;
+
+  /*!
+   * Previous segment's vertical anisotropic resize denominator in the current
+   * closed GOP in RESIZE_DYNAMIC mode (0 if none or reset at keyframe).
+   */
+  uint8_t resize_dyn_prev_aniso_v;
 
   /*!
    * Non-zero if causal temporal MC EMA statistics are valid for the current
@@ -2976,10 +3001,16 @@ typedef struct AV2_COMP {
   int resize_dyn_causal_leaf_qindex;
 
   /*!
-   * Per-frame dynamic resize denominators indexed by GF group index for the
-   * current lookahead GF group in RESIZE_DYNAMIC mode.
+   * Per-frame horizontal dynamic resize denominators indexed by GF group index
+   * for the current lookahead GF group in RESIZE_DYNAMIC mode.
    */
   uint8_t resize_dyn_gf_denom[MAX_STATIC_GF_GROUP_LENGTH];
+
+  /*!
+   * Per-frame vertical dynamic resize denominators indexed by GF group index
+   * for the current lookahead GF group in RESIZE_DYNAMIC mode.
+   */
+  uint8_t resize_dyn_gf_denom_v[MAX_STATIC_GF_GROUP_LENGTH];
 
   /*!
    * Exponentially smoothed causal median 16x16 motion-compensated block MSE for
@@ -3065,10 +3096,16 @@ typedef struct AV2_COMP {
   uint8_t resize_dyn_kf_predecided;
 
   /*!
-   * Cached RESIZE_DYNAMIC denominator pre-decided for the current keyframe
-   * prior to temporal filtering.
+   * Cached horizontal RESIZE_DYNAMIC denominator pre-decided for the current
+   * keyframe prior to temporal filtering.
    */
   uint8_t resize_dyn_kf_denom;
+
+  /*!
+   * Cached vertical RESIZE_DYNAMIC denominator pre-decided for the current
+   * keyframe prior to temporal filtering.
+   */
+  uint8_t resize_dyn_kf_denom_v;
 
   /*!
    * Reusable resized frame buffers for running temporal filtering at the

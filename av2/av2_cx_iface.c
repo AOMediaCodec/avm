@@ -918,6 +918,7 @@ static avm_codec_err_t validate_config(avm_codec_alg_priv_t *ctx,
               SCALE_NUMERATOR << 1);
   RANGE_CHECK(cfg, rc_resize_kf_denominator, SCALE_NUMERATOR,
               SCALE_NUMERATOR << 1);
+  RANGE_CHECK_HI(cfg, rc_resize_aniso_allowed, 1);
   RANGE_CHECK_HI(extra_cfg, cdf_update_mode, 2);
   RANGE_CHECK_HI(extra_cfg, cross_frame_cdf_init_mode, 1);
   RANGE_CHECK(extra_cfg, film_grain_block_size, 0, 1);
@@ -1784,6 +1785,7 @@ static avm_codec_err_t set_encoder_config(AV2EncoderConfig *oxcf,
   resize_cfg->resize_scale_denominator = (uint8_t)cfg->rc_resize_denominator;
   resize_cfg->resize_kf_scale_denominator =
       (uint8_t)cfg->rc_resize_kf_denominator;
+  resize_cfg->resize_aniso_allowed = (cfg->rc_resize_aniso_allowed != 0);
   if (resize_cfg->resize_mode == RESIZE_FIXED &&
       resize_cfg->resize_scale_denominator == SCALE_NUMERATOR &&
       resize_cfg->resize_kf_scale_denominator == SCALE_NUMERATOR)
@@ -5080,6 +5082,7 @@ static const avm_codec_enc_cfg_t encoder_usage_cfg[] = {
       RESIZE_NONE,      // rc_resize_mode
       SCALE_NUMERATOR,  // rc_resize_denominator
       SCALE_NUMERATOR,  // rc_resize_kf_denominator
+      1,                // rc_resize_aniso_allowed
 
       AVM_VBR,      // rc_end_usage
       { NULL, 0 },  // rc_twopass_stats_in
@@ -5217,6 +5220,7 @@ static const avm_codec_enc_cfg_t encoder_usage_cfg[] = {
       RESIZE_NONE,      // rc_resize_mode
       SCALE_NUMERATOR,  // rc_resize_denominator
       SCALE_NUMERATOR,  // rc_resize_kf_denominator
+      1,                // rc_resize_aniso_allowed
 
       AVM_CBR,      // rc_end_usage
       { NULL, 0 },  // rc_twopass_stats_in

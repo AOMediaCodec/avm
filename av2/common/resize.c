@@ -1174,3 +1174,9 @@ void av2_calculate_scaled_size(int *width, int *height, int resize_denom) {
   calculate_scaled_size_helper(width, resize_denom);
   calculate_scaled_size_helper(height, resize_denom);
 }
+
+void av2_calculate_scaled_size_hv(int *width, int *height, int resize_denom_h,
+                                  int resize_denom_v) {
+  calculate_scaled_size_helper(width, resize_denom_h);
+  calculate_scaled_size_helper(height, resize_denom_v);
+}

@@ -1346,6 +1346,18 @@ int av2_get_resize_qp_offset(int resize_scale_denom) {
   return kResizeQpOffset[step];
 }
 
+int av2_get_resize_qp_offset_hv(int resize_scale_denom_h,
+                                int resize_scale_denom_v) {
+  const int dh =
+      clamp(resize_scale_denom_h, SCALE_NUMERATOR, 2 * SCALE_NUMERATOR);
+  const int dv =
+      clamp(resize_scale_denom_v, SCALE_NUMERATOR, 2 * SCALE_NUMERATOR);
+  if (dh == dv) return av2_get_resize_qp_offset(dh);
+  const double area_ratio =
+      ((double)dh * (double)dv) / (double)(SCALE_NUMERATOR * SCALE_NUMERATOR);
+  return (int)rint(-12.0 * log2(area_ratio));
+}
+
 int av2_get_resize_rdmult_q12(int resize_scale_denom) {
   if (resize_scale_denom <= SCALE_NUMERATOR) return 4096;
   const int step =
@@ -1353,16 +1365,34 @@ int av2_get_resize_rdmult_q12(int resize_scale_denom) {
   return kResizeRdmultQ12[step];
 }
 
+int av2_get_resize_rdmult_q12_hv(int resize_scale_denom_h,
+                                 int resize_scale_denom_v) {
+  const int dh =
+      clamp(resize_scale_denom_h, SCALE_NUMERATOR, 2 * SCALE_NUMERATOR);
+  const int dv =
+      clamp(resize_scale_denom_v, SCALE_NUMERATOR, 2 * SCALE_NUMERATOR);
+  if (dh == dv) return av2_get_resize_rdmult_q12(dh);
+  const double area_ratio =
+      ((double)dh * (double)dv) / (double)(SCALE_NUMERATOR * SCALE_NUMERATOR);
+  const double dq_exact = -12.0 * log2(area_ratio);
+  const int dq_int = (int)rint(dq_exact);
+  const double s = pow(1.0 / area_ratio, 0.25) *
+                   pow(2.0, -((double)dq_int - dq_exact) / 12.0);
+  return clamp((int)rint(4096.0 * s), 2048, 4096);
+}
+
 // Adjust the coded frame's base_qindex when downscaled by
-// SCALE_NUMERATOR / resize_scale_denom. Clamps lossy frames to >= 1 so a
-// negative offset never inadvertently triggers lossless coding (qindex == 0).
+// (SCALE_NUMERATOR / dh, SCALE_NUMERATOR / dv). Clamps lossy frames to >= 1 so
+// a negative offset never inadvertently triggers lossless coding (qindex == 0).
 static int apply_resize_qp_offset(const AV2_COMP *cpi, int q, int *bottom_index,
                                   int *top_index) {
   if (q == 0 || is_lossless_requested(&cpi->oxcf.rc_cfg)) return q;
-  if (cpi->resize_scale_denom <= SCALE_NUMERATOR) return q;
-  int offset = av2_get_resize_qp_offset(cpi->resize_scale_denom);
+  const int dh = cpi->resize_scale_denom;
+  const int dv = cpi->resize_scale_denom_v;
+  if (dh <= SCALE_NUMERATOR && dv <= SCALE_NUMERATOR) return q;
+  int offset = av2_get_resize_qp_offset_hv(dh, dv);
   if (cpi->oxcf.resize_cfg.resize_mode == RESIZE_DYNAMIC &&
-      cpi->resize_scale_denom >= SCALE_NUMERATOR + 3 &&
+      (int)dh * (int)dv >= (SCALE_NUMERATOR + 3) * (SCALE_NUMERATOR + 3) &&
       cpi->resize_dyn_base_qindex > 0) {
     const int q8_base =
         cpi->resize_dyn_base_qindex -
@@ -2120,6 +2150,7 @@ void av2_rc_postencode_update(AV2_COMP *cpi, uint64_t bytes_used) {
   // Reset per-frame resize denominator so pre-frame queries on the next frame
   // default to no resize (SCALE_NUMERATOR).
   cpi->resize_scale_denom = SCALE_NUMERATOR;
+  cpi->resize_scale_denom_v = SCALE_NUMERATOR;
 
   // Update rate control heuristics
   rc->projected_frame_size = (int)(bytes_used << 3);
