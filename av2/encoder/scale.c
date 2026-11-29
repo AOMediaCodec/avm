@@ -181,6 +181,7 @@
 #define RESIZE_DYN_FLAT_BG_MAX_COARSE 18.0
 #define RESIZE_DYN_CAUSAL_SPATIAL_JUMP_RATIO 2.35
 #define RESIZE_DYN_CAUSAL_HOLD_BREAK_STEP 3
+#define RESIZE_DYN_HIGHRES_DEEP_Q_BOOST 1.22
 #define RESIZE_DYN_LOW_ACR_SOFT_MIN_QRAT_SQ 4.0
 #define RESIZE_DYN_LOW_ACR_SOFT_ACR_MIN1 0.025
 #define RESIZE_DYN_LOW_ACR_SOFT_UNI_MIN 0.11
@@ -2181,6 +2182,14 @@ static uint8_t evaluate_calibrated_resize_segment(
         (have_mc && pel_ratio > 1.0) ? (avg_dist / (dec_frac * mc_bg)) : 0.0;
 
     double q_thresh_d = seg_thresh;
+    // Active >1080p deep-scale boost (d >= 12, q >= base_qref_qp): leaves
+    // entry gates (d=9..11), fine QPs, and bg_ratio < 1.0 untouched so sharp
+    // static 4K scenes never false-trigger while letting already-active blurry
+    // 4K scenes reach their optimal deeper scale cleanly.
+    if (pel_ratio > 1.0 && max_qindex >= base_qref_qp &&
+        d >= SCALE_NUMERATOR + 4) {
+      q_thresh_d *= RESIZE_DYN_HIGHRES_DEEP_Q_BOOST;
+    }
     double content_thresh_d = base_content_thresh;
     if (is_extreme_mc && d <= RESIZE_DYN_EXTREME_MC_MAX_DENOM) {
       content_thresh_d =
@@ -2288,6 +2297,10 @@ static uint8_t evaluate_calibrated_resize_segment(
     kf_q_thresh = RESIZE_DYN_SYNERGY_KF_MAX_Q_NORM * seg_thresh;
   } else if (high_acr_smooth && (is_very_coarse_qp || mc_uni < 0.30)) {
     kf_q_thresh = RESIZE_DYN_SYNERGY_KF_MAX_Q_NORM * seg_thresh;
+  }
+  if (pel_ratio > 1.0 && max_qindex >= base_qref_qp &&
+      best_denom >= SCALE_NUMERATOR + 4) {
+    kf_q_thresh *= RESIZE_DYN_HIGHRES_DEEP_Q_BOOST;
   }
   if (out_allow_highres_coscale != NULL) {
     *out_allow_highres_coscale = allow_highres_coscale;
@@ -2404,6 +2417,11 @@ static int eval_subgop_candidate_denom(const ResizeSubgopEvalCtx *ctx, int d,
   if (pel_ratio > 1.0) {
     if (ctx->have_mc && ctx->mc_acr > RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_MIN) {
       q_mult_ub = RESIZE_DYN_HIGHRES_HIGH_ACR_Q_BOOST;
+    }
+    const int base_qref_qp_eval =
+        RESIZE_DYNAMIC_QREF + ((int)bit_depth - AVM_BITS_8) * MAXQ_OFFSET;
+    if (ctx->max_grp_qindex >= base_qref_qp_eval && d >= SCALE_NUMERATOR + 4) {
+      q_mult_ub *= RESIZE_DYN_HIGHRES_DEEP_Q_BOOST;
     }
   } else {
     if (ctx->could_be_uniform_noise) {
