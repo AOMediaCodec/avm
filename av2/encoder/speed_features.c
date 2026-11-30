@@ -441,6 +441,7 @@ static void set_good_speed_features_framesize_independent(
     sf->inter_sf.ref_mv_idx_mask_use_best_rd = true;
 
     sf->intra_sf.include_dip_for_top_n_model_rd_pruning = true;
+    sf->intra_sf.reuse_intra_mode_cache_on_revisit = true;
 
     sf->tx_sf.adaptive_tx_type_search_idx = 4;
     sf->tx_sf.skip_pixel_dist_calc_using_tx_dist = true;
@@ -1554,6 +1555,7 @@ static AVM_INLINE void init_intra_sf(INTRA_MODE_SPEED_FEATURES *intra_sf) {
   intra_sf->skip_intra_dip_search = false;
   intra_sf->intrabc_max_rd_cands = -1;
   intra_sf->intrabc_skip_int_qtr_rd = false;
+  intra_sf->reuse_intra_mode_cache_on_revisit = false;
 
   intra_sf->disable_smooth_intra = 0;
 }

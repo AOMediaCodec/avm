@@ -1279,6 +1279,14 @@ typedef struct INTRA_MODE_SPEED_FEATURES {
   // integer position. Its 1-pel evaluation, which refines around the same
   // position, still runs.
   bool intrabc_skip_int_qtr_rd;
+
+  // On a block that the partition search revisits in the same superblock pass,
+  // restrict the search to the cached intra mode of the block and DC
+  // prediction, and skip the FSC, MRL, palette, DIP and IntraBC searches
+  // that the cached mode does not use.
+  // False: Full intra search on revisited blocks.
+  // True: Restricted intra search on revisited blocks.
+  bool reuse_intra_mode_cache_on_revisit;
 } INTRA_MODE_SPEED_FEATURES;
 
 typedef struct TX_SPEED_FEATURES {

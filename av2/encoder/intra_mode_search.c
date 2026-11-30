@@ -655,7 +655,8 @@ int64_t av2_rd_pick_intra_sbuv_mode(const AV2_COMP *const cpi, MACROBLOCK *x,
   if (xd->lossless[mbmi->segment_id]) {
     dpcm_uv_loop_num = 2;  // dpcm is only applied for lossless mode
   }
-  const MB_MODE_INFO *const cached_mode = get_reusable_intra_mode_cache(x);
+  const MB_MODE_INFO *const cached_mode = get_reusable_intra_mode_cache(
+      x, cpi->sf.intra_sf.reuse_intra_mode_cache_on_revisit);
   const bool reuse_cached_uv =
       cached_mode != NULL && xd->tree_type == SHARED_PART;
   // Rank the modes with CCTX_NONE only and run the CCTX search for the winner
@@ -1933,7 +1934,8 @@ int64_t av2_rd_pick_intra_sby_mode(const AV2_COMP *const cpi, ThreadData *td,
   const bool intra_dry_pass =
       frame_is_intra_only(cm) && x->apply_dry_pass_shortcuts;
 
-  const MB_MODE_INFO *const cached_mode = get_reusable_intra_mode_cache(x);
+  const MB_MODE_INFO *const cached_mode = get_reusable_intra_mode_cache(
+      x, cpi->sf.intra_sf.reuse_intra_mode_cache_on_revisit);
   const bool reuse_cached_intra = cached_mode != NULL;
 
   //  Searches the intra-modes except for intrabc, palette, and filter_intra.
