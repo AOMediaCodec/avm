@@ -1725,49 +1725,37 @@ static AVM_INLINE void set_erp_speed_features_framesize_dependent(
   const int is_4k_or_larger = AVMMIN(cm->width, cm->height) >= 2160;
 #endif  // CONFIG_ML_PART_SPLIT
   const int is_1080p_or_larger = AVMMIN(cm->width, cm->height) >= 1080;
-  const unsigned int erp_pruning_level = cpi->oxcf.part_cfg.erp_pruning_level;
   const int is_720p_or_lesser = AVMMIN(cm->width, cm->height) <= 720;
   const int is_270p_or_lesser = AVMMIN(cm->width, cm->height) <= 270;
 
-  switch (erp_pruning_level) {
-    case 6: AVM_FALLTHROUGH_INTENDED;
-    case 5:
-      if (is_1080p_or_larger) {
-        sf->part_sf.partition_search_breakout_dist_thr = (1 << 22) + (1 << 21);
-      } else {
-        sf->part_sf.partition_search_breakout_dist_thr = (1 << 22);
-      }
-      const int is_720p_or_larger = AVMMIN(cm->width, cm->height) >= 720;
-      if (is_720p_or_larger) {
-        sf->part_sf.prune_rect_with_split_depth = 1;
-      }
-      sf->part_sf.partition_search_breakout_rate_thr = 100;
-#if CONFIG_ML_PART_SPLIT
-      if (is_4k_or_larger) {
-        sf->part_sf.prune_split_ml_level = 1;
-      } else if (is_1080p_or_larger) {
-        sf->part_sf.prune_split_ml_level = 1;
-      } else if (is_720p_or_larger) {
-        sf->part_sf.prune_split_ml_level = 0;
-        sf->part_sf.prune_none_with_ml = 0;
-      } else {
-        sf->part_sf.prune_none_with_ml = 0;
-      }
-      const bool use_harsh_inter_ml =
-          (is_4k_or_larger && (cpi->speed == 2 || cpi->speed == 4)) ||
-          (is_1080p_or_larger && !is_4k_or_larger &&
-           (cpi->speed >= 1 && cpi->speed <= 3));
-      sf->part_sf.prune_split_ml_level_inter =
-          sf->part_sf.prune_none_with_ml ? -1 : (use_harsh_inter_ml ? 1 : 0);
-#endif  // CONFIG_ML_PART_SPLIT
-      AVM_FALLTHROUGH_INTENDED;
-    case 4: AVM_FALLTHROUGH_INTENDED;
-    case 3: AVM_FALLTHROUGH_INTENDED;
-    case 2: AVM_FALLTHROUGH_INTENDED;
-    case 1: AVM_FALLTHROUGH_INTENDED;
-    case 0: break;
-    default: assert(0 && "Invalid ERP pruning level.");
+  if (is_1080p_or_larger) {
+    sf->part_sf.partition_search_breakout_dist_thr = (1 << 22) + (1 << 21);
+  } else {
+    sf->part_sf.partition_search_breakout_dist_thr = (1 << 22);
   }
+  const int is_720p_or_larger = AVMMIN(cm->width, cm->height) >= 720;
+  if (is_720p_or_larger) {
+    sf->part_sf.prune_rect_with_split_depth = 1;
+  }
+  sf->part_sf.partition_search_breakout_rate_thr = 100;
+#if CONFIG_ML_PART_SPLIT
+  if (is_4k_or_larger) {
+    sf->part_sf.prune_split_ml_level = 1;
+  } else if (is_1080p_or_larger) {
+    sf->part_sf.prune_split_ml_level = 1;
+  } else if (is_720p_or_larger) {
+    sf->part_sf.prune_split_ml_level = 0;
+    sf->part_sf.prune_none_with_ml = 0;
+  } else {
+    sf->part_sf.prune_none_with_ml = 0;
+  }
+  const bool use_harsh_inter_ml =
+      (is_4k_or_larger && (cpi->speed == 2 || cpi->speed == 4)) ||
+      (is_1080p_or_larger && !is_4k_or_larger &&
+       (cpi->speed >= 1 && cpi->speed <= 3));
+  sf->part_sf.prune_split_ml_level_inter =
+      sf->part_sf.prune_none_with_ml ? -1 : (use_harsh_inter_ml ? 1 : 0);
+#endif  // CONFIG_ML_PART_SPLIT
 
   const int is_2160p_or_larger = AVMMIN(cm->width, cm->height) >= 2160;
   if (cpi->speed >= 1) {
@@ -1856,52 +1844,31 @@ static AVM_INLINE void set_erp_speed_features(AV2_COMP *cpi) {
       boosted || gf_group->update_type[gf_group->index] == INTNL_ARF_UPDATE;
   const int allow_screen_content_tools =
       cm->features.allow_screen_content_tools;
-  const unsigned int erp_pruning_level = cpi->oxcf.part_cfg.erp_pruning_level;
   const size_t num_pixels = cm->width * cm->height;
   // TODO(jinzhaoipc@google.com): Make sure this is aligned with the new size
   // categories post-v6
   const bool is_1080p_or_larger = num_pixels > (1366 * 768);
 
-  switch (erp_pruning_level) {
-    case 6:
-      sf->part_sf.ext_recur_depth_level = 2;
-      sf->part_sf.simple_motion_search_split = 1;
-      sf->part_sf.simple_motion_search_early_term_none = 1;
-      sf->part_sf.prune_part_with_neighbor_boundaries = 1;
-      AVM_FALLTHROUGH_INTENDED;
-    case 5:
-      sf->part_sf.prune_part_h_with_partition_boundary = true;
-      sf->part_sf.adaptive_partition_search_order = true;
-      // Skip tx partition search for block_sizes smaller than or equal to
-      // BLOCK_16X16 on inter frames for 1080p or larger resolution
-      sf->tx_sf.use_largest_tx_size_for_small_bsize = is_1080p_or_larger;
-      // TODO(chiyotsai@google.com): This speed feature causes large regression
-      // on b2 testset. Disable this for now until we figure out how to avoid
-      // the loss.
-      // sf->part_sf.end_part_search_after_consec_failures = 1;
-      sf->part_sf.prune_part_4b_with_part_4a = 1;
-      AVM_FALLTHROUGH_INTENDED;
-    case 4:
-      sf->part_sf.prune_ext_part_with_part_rect = 1;
-      sf->part_sf.prune_part_4_horz_or_vert = 1;
-      sf->part_sf.prune_part_4_with_part_3 = 1;
-      AVM_FALLTHROUGH_INTENDED;
-    case 3:
-      sf->part_sf.prune_ext_part_with_part_none = 1;
-      AVM_FALLTHROUGH_INTENDED;
-    case 2:
-      sf->inter_sf.prune_ref_frames = (boosted || (allow_screen_content_tools))
-                                          ? 0
-                                          : (is_boosted_arf2_bwd_type ? 1 : 2);
-      AVM_FALLTHROUGH_INTENDED;
-    case 1:
-      sf->inter_sf.reuse_erp_mode_flag =
-          (REUSE_PARTITION_MODE_FLAG | REUSE_INTERFRAME_FLAG);
-      sf->part_sf.prune_rect_with_none_rd = 1;
-      AVM_FALLTHROUGH_INTENDED;
-    case 0: break;
-    default: assert(0 && "Invalid ERP pruning level.");
-  }
+  sf->part_sf.prune_part_h_with_partition_boundary = true;
+  sf->part_sf.adaptive_partition_search_order = true;
+  // Skip tx partition search for block_sizes smaller than or equal to
+  // BLOCK_16X16 on inter frames for 1080p or larger resolution
+  sf->tx_sf.use_largest_tx_size_for_small_bsize = is_1080p_or_larger;
+  // TODO(chiyotsai@google.com): This speed feature causes large regression
+  // on b2 testset. Disable this for now until we figure out how to avoid
+  // the loss.
+  // sf->part_sf.end_part_search_after_consec_failures = 1;
+  sf->part_sf.prune_part_4b_with_part_4a = 1;
+  sf->part_sf.prune_ext_part_with_part_rect = 1;
+  sf->part_sf.prune_part_4_horz_or_vert = 1;
+  sf->part_sf.prune_part_4_with_part_3 = 1;
+  sf->part_sf.prune_ext_part_with_part_none = 1;
+  sf->inter_sf.prune_ref_frames = (boosted || (allow_screen_content_tools))
+                                      ? 0
+                                      : (is_boosted_arf2_bwd_type ? 1 : 2);
+  sf->inter_sf.reuse_erp_mode_flag =
+      (REUSE_PARTITION_MODE_FLAG | REUSE_INTERFRAME_FLAG);
+  sf->part_sf.prune_rect_with_none_rd = 1;
 
   if (cpi->speed >= 1) {
     sf->part_sf.ml_early_term_after_part_split_level = 2;
@@ -1914,15 +1881,9 @@ static AVM_INLINE void set_erp_speed_features(AV2_COMP *cpi) {
     if (frame_is_intra_only(cm) || av2_wants_two_pass_partition(&cpi->oxcf)) {
       sf->part_sf.ext_recur_depth_level = 2;
     }
-    if (sf->part_sf.prune_ext_part_with_part_none) {
-      sf->part_sf.prune_ext_part_with_part_none = 2;
-    }
-    if (sf->part_sf.prune_ext_part_with_part_rect) {
-      sf->part_sf.prune_ext_part_with_part_rect = 2;
-    }
-    if (sf->part_sf.prune_part_h_with_partition_boundary) {
-      sf->part_sf.prune_part_h_with_partition_boundary = 2;
-    }
+    sf->part_sf.prune_ext_part_with_part_none = 2;
+    sf->part_sf.prune_ext_part_with_part_rect = 2;
+    sf->part_sf.prune_part_h_with_partition_boundary = 2;
     sf->part_sf.ext_part_h_subblock_rd_early_term = 1;
   }
 
@@ -2251,13 +2212,10 @@ static AVM_INLINE void set_two_pass_partition_level(AV2_COMP *cpi) {
     return;
   }
 
-  // The conservative level is deliberately not restricted to GOOD mode: it is
-  // reachable in REALTIME mode too, where it still affects the dry-run
-  // partition tree store even when the partition search itself is variance
-  // based.
+  // The conservative level applies to GOOD mode only (REALTIME mode does not
+  // use two-pass partition search).
   const int qindex_thresh = 113 + MAXQ_OFFSET * (cm->seq_params.bit_depth - 8);
-  if (cpi->oxcf.part_cfg.erp_pruning_level >= 5 &&
-      AVMMIN(cm->width, cm->height) >= 1080 &&
+  if (cpi->oxcf.mode == GOOD && AVMMIN(cm->width, cm->height) >= 1080 &&
       cm->quant_params.base_qindex <= qindex_thresh) {
     *level = TWO_PASS_PART_CONSERVATIVE;
   }
@@ -2489,9 +2447,6 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
     sf->inter_sf.prune_amvd_newmv = 2;
     sf->inter_sf.reduce_max_drl_refmvs = 1;
     sf->inter_sf.enable_fast_bawp = 1;
-    // ERP levels 2 and up set prune_ref_frames on all frames.
-    if (cpi->oxcf.part_cfg.erp_pruning_level < 2 && !allow_screen_content_tools)
-      sf->inter_sf.prune_ref_frames = 2;
 
     sf->tx_sf.model_based_prune_tx_search_level = 0;
     if (!cpi->oxcf.txfm_cfg.disable_ml_transform_speed_features)
@@ -2511,15 +2466,12 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
       // Partition values of speed 2.
       sf->part_sf.prune_rect_split_by_rd = 2;
       sf->part_sf.partition_pruning_with_mlp_none_thresh = 2.5f;
-      if (sf->part_sf.prune_ext_part_with_part_none)
-        sf->part_sf.prune_ext_part_with_part_none = 2;
-      if (sf->part_sf.prune_ext_part_with_part_rect)
-        sf->part_sf.prune_ext_part_with_part_rect = 2;
+      sf->part_sf.prune_ext_part_with_part_none = 2;
+      sf->part_sf.prune_ext_part_with_part_rect = 2;
       if (min_side >= 1080) sf->part_sf.prune_rect_with_split_depth = 2;
       sf->part_sf.ml_post_none_early_term_thresh = 3;
 #if CONFIG_ML_PART_SPLIT
-      if (cpi->oxcf.part_cfg.erp_pruning_level >= 5 && min_side >= 2160 &&
-          sf->part_sf.prune_split_ml_level_inter == 0)
+      if (min_side >= 2160 && sf->part_sf.prune_split_ml_level_inter == 0)
         sf->part_sf.prune_split_ml_level_inter = 1;
 #endif  // CONFIG_ML_PART_SPLIT
       // The speed does not change, so the sequence-level choices of speed 1

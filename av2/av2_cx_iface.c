@@ -115,7 +115,6 @@ struct av2_extracfg {
   unsigned int motion_vector_unit_test;
   unsigned int cdf_update_mode;
   int disable_ml_partition_speed_features;
-  unsigned int erp_pruning_level;
   int use_ml_erp_pruning;
   unsigned int enable_ext_partitions;
   unsigned int enable_tx_partition;
@@ -448,7 +447,6 @@ static struct av2_extracfg default_extra_cfg = {
   0,                            // motion_vector_unit_test
   1,                            // CDF update mode
   1,                            // disable ML based partition speed up features
-  5,                            // aggressiveness for erp pruning
   2,                            // use ml model for erp pruning
   1,                            // enable extended partitions
   1,                            // enable txfm partition
@@ -647,7 +645,6 @@ static struct av2_extracfg default_extra_cfg_rt = {
   .motion_vector_unit_test = 0,
   .cdf_update_mode = 1,
   .disable_ml_partition_speed_features = 1,
-  .erp_pruning_level = 0,
   .use_ml_erp_pruning = 0,
   .enable_ext_partitions = 0,
   .enable_tx_partition = 1,
@@ -1224,7 +1221,6 @@ static void update_encoder_config(cfg_options_t *cfg,
   cfg->enable_angle_delta = extra_cfg->enable_angle_delta;
   cfg->disable_ml_partition_speed_features =
       extra_cfg->disable_ml_partition_speed_features;
-  cfg->erp_pruning_level = extra_cfg->erp_pruning_level;
   cfg->use_ml_erp_pruning = extra_cfg->use_ml_erp_pruning;
   cfg->enable_ext_partitions = extra_cfg->enable_ext_partitions;
   cfg->enable_tx_partition = extra_cfg->enable_tx_partition;
@@ -1346,7 +1342,6 @@ static void update_default_encoder_config(const cfg_options_t *cfg,
       cfg->disable_ml_transform_speed_features;
   extra_cfg->disable_ml_partition_speed_features =
       cfg->disable_ml_partition_speed_features;
-  extra_cfg->erp_pruning_level = cfg->erp_pruning_level;
   extra_cfg->use_ml_erp_pruning = cfg->use_ml_erp_pruning;
   extra_cfg->enable_ext_partitions = cfg->enable_ext_partitions;
   extra_cfg->enable_tx_partition = cfg->enable_tx_partition;
@@ -1949,7 +1944,6 @@ static avm_codec_err_t set_encoder_config(AV2EncoderConfig *oxcf,
       tool_cfg->enable_monochrome ? 0 : extra_cfg->enable_sdp;
   part_cfg->enable_extended_sdp =
       part_cfg->enable_sdp ? extra_cfg->enable_extended_sdp : 0;
-  part_cfg->erp_pruning_level = extra_cfg->erp_pruning_level;
   part_cfg->use_ml_erp_pruning = extra_cfg->use_ml_erp_pruning;
   part_cfg->enable_ext_partitions = extra_cfg->enable_ext_partitions;
   part_cfg->min_partition_size = extra_cfg->min_partition_size;
@@ -4449,9 +4443,6 @@ static avm_codec_err_t encoder_set_option(avm_codec_alg_priv_t *ctx,
                  argv, err_string)) {
     extra_cfg.disable_ml_partition_speed_features =
         avm_arg_parse_int_helper(&arg, err_string);
-  } else if (avm_arg_match_helper(&arg, &g_av2_codec_arg_defs.erp_pruning_level,
-                                  argv, err_string)) {
-    extra_cfg.erp_pruning_level = avm_arg_parse_int_helper(&arg, err_string);
   } else if (avm_arg_match_helper(&arg,
                                   &g_av2_codec_arg_defs.use_ml_erp_pruning,
                                   argv, err_string)) {
@@ -5139,7 +5130,6 @@ static const avm_codec_enc_cfg_t encoder_usage_cfg[] = {
           4,    // min_partition_size
           1,    // enable_uneven_4way_partitions
           1,    // disable_ml_partition_speed_features
-          5,    // erp_pruning_level
           0,    // use_ml_erp_pruning
           1,    // enable_ext_partitions
           1,    // enable_tx_partition
@@ -5277,7 +5267,6 @@ static const avm_codec_enc_cfg_t encoder_usage_cfg[] = {
           .min_partition_size = 4,
           .enable_uneven_4way_partitions = 1,
           .disable_ml_partition_speed_features = 1,
-          .erp_pruning_level = 0,
           .use_ml_erp_pruning = 0,
           .enable_ext_partitions = 0,
           .enable_tx_partition = 1,
