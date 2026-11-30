@@ -361,10 +361,17 @@ void av2_cyclic_refresh_postencode(AV2_COMP *const cpi) {
   cr->actual_num_seg2_blocks = x->actual_num_seg2_blocks;
 
   // Adjust percent_refresh_adjustment and rate_ratio_qdelta_adjustment
-  // based on bitrate/overshoot/undershoot and QP.
+  // based on bitrate/overshoot/undershoot and QP. For non-screen content,
+  // cap steady-state percent_refresh_adjustment at 0 (10% refresh) so
+  // consecutive undershoots do not inflate refresh fraction up to 20% and
+  // raise base Q on the rest of the frame.
+  const int max_refresh_adj =
+      (cpi->oxcf.tune_cfg.content != AVM_CONTENT_SCREEN) ? 0 : 10;
   if (rc->rc_1_frame == 1 && rc->rc_2_frame == 1) {
-    cr->percent_refresh_adjustment =
-        AVMMIN(cr->percent_refresh_adjustment + 1, 10);
+    if (cr->percent_refresh_adjustment < max_refresh_adj) {
+      cr->percent_refresh_adjustment =
+          AVMMIN(cr->percent_refresh_adjustment + 1, max_refresh_adj);
+    }
   } else if (rc->rc_1_frame == -1) {
     cr->percent_refresh_adjustment =
         AVMMAX(cr->percent_refresh_adjustment - 1, -5);

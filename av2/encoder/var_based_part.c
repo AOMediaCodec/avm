@@ -310,9 +310,10 @@ static inline void fill_variance_8x8avg(const uint16_t *src_buf, int src_stride,
 }
 
 // Function to compute average and variance of 4x4 sub-block.
-// The function can be called only when is_key_frame is true since sum is
-// computed using source frame only.
+// When dst_buf is NULL (key frames), sum is computed relative to mid-grey;
+// when dst_buf is non-NULL (inter frames), sum is computed from the residual.
 static inline void fill_variance_4x4avg(const uint16_t *src_buf, int src_stride,
+                                        const uint16_t *dst_buf, int dst_stride,
                                         int x8_idx, int y8_idx, VP8x8 *vst,
                                         int pixels_wide, int pixels_high,
                                         int bit_depth) {
@@ -322,10 +323,13 @@ static inline void fill_variance_4x4avg(const uint16_t *src_buf, int src_stride,
     unsigned int sse = 0;
     int sum = 0;
     if (x4_idx < pixels_wide && y4_idx < pixels_high) {
-      int src_avg;
-      int dst_avg = 1 << (bit_depth - 1);
-      src_avg = avm_highbd_avg_4x4(src_buf + y4_idx * src_stride + x4_idx,
-                                   src_stride);
+      const int src_avg = (int)avm_highbd_avg_4x4(
+          src_buf + y4_idx * src_stride + x4_idx, src_stride);
+      const int dst_avg =
+          dst_buf != NULL
+              ? (int)avm_highbd_avg_4x4(dst_buf + y4_idx * dst_stride + x4_idx,
+                                        dst_stride)
+              : (1 << (bit_depth - 1));
       sum = src_avg - dst_avg;
       sse = sum * sum;
     }
@@ -701,13 +705,15 @@ static inline bool check_128x128_split(int var_128x128, int avg_64x64,
  * \param[in]     is_key_frame  True if encoding a keyframe
  * \param[in]     sb_size       Superblock size (BLOCK_64X64, BLOCK_128X128, or
  * BLOCK_256X256)
+ * \param[in]     use_4x4_inter True to use 4x4 leaf variance sampling on inter
+ * frames
  */
 static void fill_variance_tree_leaves(
     AV2_COMP *cpi, MACROBLOCK *x, VP128x128 *vt, PART_EVAL_STATUS *force_split,
     int avg_16x16[][4], int maxvar_16x16[][4], int minvar_16x16[][4],
     int64_t *thresholds, const uint16_t *src_buf, int src_stride,
     const uint16_t *dst_buf, int dst_stride, bool is_key_frame,
-    BLOCK_SIZE sb_size) {
+    BLOCK_SIZE sb_size, bool use_4x4_inter) {
   MACROBLOCKD *xd = &x->e_mbd;
   const int num_64x64_blocks = (sb_size == BLOCK_64X64)     ? 1
                                : (sb_size == BLOCK_128X128) ? 4
@@ -762,12 +768,25 @@ static void fill_variance_tree_leaves(
             const int x8_idx = x16_idx + GET_BLK_IDX_X(lvl3_idx, 3);
             const int y8_idx = y16_idx + GET_BLK_IDX_Y(lvl3_idx, 3);
             VP8x8 *vst2 = &vst->split[lvl3_idx];
-            fill_variance_4x4avg(src_buf, src_stride, x8_idx, y8_idx, vst2,
-                                 pixels_wide, pixels_high, xd->bd);
+            fill_variance_4x4avg(src_buf, src_stride, NULL, 0, x8_idx, y8_idx,
+                                 vst2, pixels_wide, pixels_high, xd->bd);
           }
         } else {
-          fill_variance_8x8avg(src_buf, src_stride, dst_buf, dst_stride,
-                               x16_idx, y16_idx, vst, pixels_wide, pixels_high);
+          if (use_4x4_inter) {
+            for (int lvl3_idx = 0; lvl3_idx < 4; lvl3_idx++) {
+              const int x8_idx = x16_idx + GET_BLK_IDX_X(lvl3_idx, 3);
+              const int y8_idx = y16_idx + GET_BLK_IDX_Y(lvl3_idx, 3);
+              VP8x8 *vst2 = &vst->split[lvl3_idx];
+              fill_variance_4x4avg(src_buf, src_stride, dst_buf, dst_stride,
+                                   x8_idx, y8_idx, vst2, pixels_wide,
+                                   pixels_high, xd->bd);
+              fill_variance_tree(vst2, BLOCK_8X8);
+            }
+          } else {
+            fill_variance_8x8avg(src_buf, src_stride, dst_buf, dst_stride,
+                                 x16_idx, y16_idx, vst, pixels_wide,
+                                 pixels_high);
+          }
 
           fill_variance_tree(vst, BLOCK_16X16);
           VPartVar *none_var =
@@ -1313,6 +1332,26 @@ void av2_choose_var_based_partitioning(AV2_COMP *cpi,
     dst_stride = 0;
   }
 
+  // On inter frames above 288p, use 4x4 leaf variance sampling on active
+  // non-zero-SAD blocks (y_sad > 0) and apply an empirical 2x adjustment to
+  // the luma thresholds for 4x4 leaf variance.
+  const int64_t chroma_thresh_64 = thresholds[2];
+  const bool is_lowres = (cm->width * cm->height <= RESOLUTION_288P);
+  const bool use_4x4_inter =
+      !is_key_frame && !is_lowres && source_sad_level > kZeroSad && y_sad > 0;
+  if (use_4x4_inter) {
+    const int64_t max_scalable = INT64_MAX >> 1;
+    for (int k = 0; k < 5; ++k) {
+      if (thresholds[k] < max_scalable) {
+        thresholds[k] <<= 1;
+      }
+      if (leaves_thresholds == thresholds_base &&
+          thresholds_base[k] < max_scalable) {
+        thresholds_base[k] <<= 1;
+      }
+    }
+  }
+
   // TODO(jianj-g, marpan-max): check for early exits.
   VP128x128 *vt;
   VP128x128 vt_local;
@@ -1339,18 +1378,17 @@ void av2_choose_var_based_partitioning(AV2_COMP *cpi,
     vt->split = td->vt64x64;
   }
 
-  // Fill in the entire tree of 8x8 (for inter frames) or 4x4 (for key frames)
-  // variances for splits.
+  // Fill in the entire tree of 8x8 (or 4x4 when use_4x4_inter is true) for
+  // inter frames, or 4x4 for key frames, variances for splits.
   fill_variance_tree_leaves(cpi, x, vt, force_split, avg_16x16, maxvar_16x16,
                             minvar_16x16, leaves_thresholds, src_buf,
                             src_stride, dst_buf, dst_stride, is_key_frame,
-                            cm->seq_params.sb_size);
+                            cm->seq_params.sb_size, use_4x4_inter);
 
   const VPartOffsets offsets = get_vpart_offsets(cm->seq_params.sb_size);
   const int offset_64x64 = offsets.offset_64x64;
   const int offset_32x32 = offsets.offset_32x32;
   const int offset_16x16 = offsets.offset_16x16;
-  const bool is_lowres = (cm->width * cm->height <= RESOLUTION_288P);
   const int block_width = mi_size_wide[cm->seq_params.sb_size];
   const int block_height = mi_size_high[cm->seq_params.sb_size];
   const bool check_chroma =
@@ -1451,7 +1489,7 @@ void av2_choose_var_based_partitioning(AV2_COMP *cpi,
         if (mi_col + (x64_idx >> 2) + 16 <= tile->mi_col_end &&
             mi_row + (y64_idx >> 2) + 16 <= tile->mi_row_end &&
             is_chroma_var_high(cpi, x, xd, BLOCK_64X64, y64_idx, x64_idx,
-                               full_mv, thresholds[2])) {
+                               full_mv, chroma_thresh_64)) {
           force_split[offset_64x64 + blk64_idx] = PART_EVAL_ONLY_SPLIT;
           force_split[0] = PART_EVAL_ONLY_SPLIT;
         }
