@@ -8620,8 +8620,13 @@ static int inter_mode_search_order_independent_skip(
         // Prune secondary references if primary_ref already produced a
         // skippable mode (zero residual). If primary_ref match was not
         // skippable, do not prune: allow evaluating secondary references for
-        // this block.
-        if (!search_state->best_mode_skippable) {
+        // this block. For non-screen content, also allow non-NEWMV modes on
+        // secondary single references whose pred_mv_sad is lower than
+        // primary_ref.
+        if (!search_state->best_mode_skippable ||
+            (!cpi->is_screen_content_type && mode != NEWMV &&
+             ref_type < INTER_REFS_PER_FRAME &&
+             x->pred_mv_sad[ref_type] < x->pred_mv_sad[primary_ref])) {
           skip_ref = 0;
         }
       }
