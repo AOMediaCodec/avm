@@ -123,11 +123,6 @@ typedef struct {
   AVxWorker *workers;
   int num_workers;
 
-  // First pixel column of the filter units that the trial filters and
-  // compute_distortion() visit; 0 except while dist_from_class_stats()
-  // filters the last column of filter units.
-  int filter_x_start;
-
   // Persistent fields — survive across frames; ccso_ctx_reset zeros everything
   // above this boundary via offsetof(CcsoCtx, class_err_slab).
   // Adding a new allocated pointer: place it here and free it in
