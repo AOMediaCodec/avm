@@ -1204,6 +1204,93 @@ static avm_image_t *annexd_next_frame(AnnexDState *st, avm_codec_ctx_t *decoder,
   return st->canvas;
 }
 
+// Reorders the frames of a non-monotonic stream into display order for the
+// atlas composition. The decoder returns frames in decoding order, so the
+// layers of one canvas do not arrive together. Frames are held until all
+// layers of the next display order hint have arrived (or, when flushing, until
+// the end), then returned one by one.
+typedef struct ReorderBuf {
+  FlushFrame *frames;
+  int count;
+  int capacity;
+  int started;             // next_hint is valid
+  int releasing;           // frames of next_hint are being returned
+  unsigned int next_hint;  // display order hint to release next
+  avm_image_t *held;       // the frame returned last (freed on the next call)
+} ReorderBuf;
+
+static void reorder_buf_free(ReorderBuf *rb) {
+  for (int i = 0; i < rb->count; i++) avm_img_free(rb->frames[i].img);
+  if (rb->held) avm_img_free(rb->held);
+  free(rb->frames);
+  memset(rb, 0, sizeof(*rb));
+}
+
+// Returns the next frame in display order, or NULL when there is none to
+// release yet. `layers` is the number of frames per display order hint.
+static avm_image_t *reorder_next(ReorderBuf *rb, avm_codec_ctx_t *decoder,
+                                 avm_codec_iter_t *iter, int layers,
+                                 int flushing) {
+  if (rb->held) {
+    avm_img_free(rb->held);
+    rb->held = NULL;
+  }
+  const avm_image_t *in;
+  while ((in = avm_codec_get_frame(decoder, iter))) {
+    if (rb->count >= rb->capacity) {
+      const int cap = rb->capacity ? rb->capacity * 2 : 64;
+      FlushFrame *nf =
+          (FlushFrame *)realloc(rb->frames, (size_t)cap * sizeof(*nf));
+      if (!nf) return NULL;
+      rb->frames = nf;
+      rb->capacity = cap;
+    }
+    FlushFrame *ff = &rb->frames[rb->count];
+    ff->img = deep_copy_image(in);
+    if (!ff->img) return NULL;
+    ff->order_hint = in->display_order_hint;
+    ff->xlayer_id = in->xlayer_id;
+    ff->mlayer_id = in->mlayer_id;
+    if (!rb->started) {
+      rb->started = 1;
+      rb->next_hint = ff->order_hint;
+    }
+    rb->count++;
+  }
+  for (;;) {
+    int best = -1, same = 0;
+    for (int i = 0; i < rb->count; i++) {
+      if (rb->frames[i].order_hint != rb->next_hint) continue;
+      same++;
+      if (best < 0 ||
+          compare_flush_frames(&rb->frames[i], &rb->frames[best]) < 0)
+        best = i;
+    }
+    if (same > 0 && (rb->releasing || same >= layers || flushing)) {
+      rb->releasing = 1;
+      rb->held = rb->frames[best].img;
+      memmove(&rb->frames[best], &rb->frames[best + 1],
+              (size_t)(rb->count - best - 1) * sizeof(FlushFrame));
+      rb->count--;
+      return rb->held;
+    }
+    if (same > 0) return NULL;  // frames of this hint are still missing
+    if (rb->releasing) {        // all frames of this hint are out
+      rb->releasing = 0;
+      rb->next_hint++;
+      continue;
+    }
+    if (!flushing || rb->count == 0) return NULL;
+    // flushing and the next hint never came: continue with the smallest one
+    unsigned int min_hint = rb->frames[0].order_hint;
+    for (int i = 1; i < rb->count; i++) {
+      if (rb->frames[i].order_hint < min_hint)
+        min_hint = rb->frames[i].order_hint;
+    }
+    rb->next_hint = min_hint;
+  }
+}
+
 static int main_loop(int argc, const char **argv_) {
   avm_codec_ctx_t decoder;
   char *fn = NULL;
@@ -1284,6 +1371,8 @@ static int main_loop(int argc, const char **argv_) {
   int is_monotonic_output = -1;  // -1 = unknown, 0/1 from bitstream
 
   // Flush reordering buffer for interleaved single-file output
+  ReorderBuf reorder_buf;  // atlas composition of a non-monotonic stream
+  memset(&reorder_buf, 0, sizeof(reorder_buf));
   FlushFrame *flush_buf = NULL;
   int flush_buf_count = 0;
   int flush_buf_capacity = 0;
@@ -2041,8 +2130,28 @@ static int main_loop(int argc, const char **argv_) {
       group_tus++;
     }
 
-    while ((img = annexd_mode ? annexd_next_frame(&annexd, &decoder, &iter)
-                              : avm_codec_get_frame(&decoder, &iter))) {
+    // A non-monotonic stream: the decoder returns the frames in decoding
+    // order, so the composition takes them in display order (all layers of
+    // one display order hint together).
+    if (is_monotonic_output < 0 && atlas_composite && comp_groups_built &&
+        !annexd_mode) {
+      unsigned int mono_flag = 0;
+      if (!AVM_CODEC_CONTROL_TYPECHECKED(
+              &decoder, AV2D_GET_MONOTONIC_OUTPUT_ORDER, &mono_flag))
+        is_monotonic_output = (int)mono_flag;
+    }
+    const int reorder = atlas_composite && comp_groups_built && !annexd_mode &&
+                        is_monotonic_output == 0;
+    int reorder_layers = 0;
+    for (int g = 0; reorder && g < num_comp_groups; g++)
+      reorder_layers += comp_groups[g].num_layers;
+
+    while ((img = reorder
+                      ? reorder_next(&reorder_buf, &decoder, &iter,
+                                     reorder_layers, flush_decoder)
+                      : annexd_mode
+                            ? annexd_next_frame(&annexd, &decoder, &iter)
+                            : avm_codec_get_frame(&decoder, &iter))) {
       // frame_out does not include hidden frames.
       ++frame_out;
       if (frame_in < frame_out) {  // No OBUs for show_existing_frame.
@@ -2731,6 +2840,8 @@ static int main_loop(int argc, const char **argv_) {
   }
 
 fail:
+
+  reorder_buf_free(&reorder_buf);
 
   // Clean up flush buffer if we exited early
   if (flush_buf) {
