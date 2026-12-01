@@ -2483,6 +2483,36 @@ void av2_gdf_rdo_buffers_free(GdfRdoBuffers *bufs);
 void av2_free_resize_dyn_scratch_bufs(struct AV2_COMP *cpi);
 
 /*!
+ * \brief GOP-level screen-content state set on each KEY_FRAME (not carried
+ * across keyframes).
+ */
+typedef enum {
+  GOP_SCC_NONE = 0,        // Not screen content (or KF trial rejected)
+  GOP_SCC_TRIAL_CAND = 1,  // > 1/50 low-color blocks on KF (pending trial)
+  GOP_SCC_WEAK_NO_PAL =
+      2,  // > 1/11 low-color blocks (or forced on), palette not trial-confirmed
+  GOP_SCC_TRIAL_PASSED = 3,  // KF 2-pass trial passed (SC tools + palette on)
+  GOP_SCC_STRONG =
+      4,  // Strong (strict detector or screen-tune) SCC on keyframe
+} GopSccLevel;
+
+/*!
+ * \brief Per-frame encoder screen-content confidence tier.
+ * - SCC_FRAME_WEAK: looser color-count match, trial-only promotion, or
+ *   force_screen_content_tools == 1; enables broad speed-feature and
+ *   rate-control exemptions.
+ * - SCC_FRAME_STRONG: strict variance-checked detector match, screen tune,
+ *   or GOP-propagated strong keyframe; additionally enables expensive
+ *   screen-content tools (palette, hash-ME, 1080p 4x4, high-speed
+ *   exemptions).
+ */
+typedef enum {
+  SCC_FRAME_NONE = 0,
+  SCC_FRAME_WEAK = 1,
+  SCC_FRAME_STRONG = 2,
+} SccFrameLevel;
+
+/*!
  * \brief Top level encoder structure.
  */
 typedef struct AV2_COMP {
@@ -3207,24 +3237,15 @@ typedef struct AV2_COMP {
   InterpSearchFlags interp_search_flags;
 
   /*!
-   * Set for screen contents or when screen content tools are enabled.
+   * Per-frame encoder screen-content tier (SCC_FRAME_NONE,
+   * SCC_FRAME_WEAK, or SCC_FRAME_STRONG).
    */
-  int is_screen_content_type;
+  SccFrameLevel is_screen_content_type;
 
   /*!
-   * GOP-level palette gate set per KEY_FRAME in
-   * av2_determine_sc_tools_with_encoding() and read in should_try_palette()
-   * when av2_gate_palette_by_kf_trial() is true (not carried across All-Intra
-   * keyframes).
+   * GOP-level screen-content state determined on each KEY_FRAME.
    */
-  bool kf_trial_allow_palette;
-
-  /*!
-   * Set in av2_set_screen_content_options() when > 2% of pixels lie in
-   * 2..4-color 16x16 luma blocks under auto-detection; gates running the
-   * two-pass keyframe trial in av2_determine_sc_tools_with_encoding().
-   */
-  bool allow_sc_kf_trial;
+  GopSccLevel kf_scc_level;
 
 #if CONFIG_COLLECT_PARTITION_STATS == 2
   /*!
@@ -3722,8 +3743,8 @@ void av2_set_downsample_filter_options(AV2_COMP *cpi);
 // However, the estimation is not accurate and may misclassify videos.
 // A slower but more accurate approach that determines whether to use screen
 // content tools is employed later. See av2_determine_sc_tools_with_encoding().
-void av2_set_screen_content_options(struct AV2_COMP *cpi,
-                                    FeatureFlags *features);
+GopSccLevel av2_set_screen_content_options(struct AV2_COMP *cpi,
+                                           FeatureFlags *features);
 
 /*!\brief Read-only sharp screen/UI content check on cpi->unfiltered_source for
  * RESIZE_DYNAMIC temporal-filtering scale pre-decision.
@@ -3753,9 +3774,13 @@ static INLINE int frame_is_kf_gf_arf(const AV2_COMP *cpi) {
          update_type == KFFLT_UPDATE || update_type == GF_UPDATE;
 }
 
+static INLINE bool av2_is_strong_scc(const AV2_COMP *const cpi) {
+  return cpi->is_screen_content_type == SCC_FRAME_STRONG;
+}
+
 // TODO(huisu@google.com, youzhou@microsoft.com): enable hash-me for HBD.
 static INLINE int av2_use_hash_me(const AV2_COMP *const cpi) {
-  if (!cpi->common.features.is_scc_content_by_detector) return 0;
+  if (!av2_is_strong_scc(cpi)) return 0;
   return (cpi->common.features.allow_intrabc) &&
          (frame_is_intra_only(&cpi->common) ||
           cpi->common.features.allow_local_intrabc);
@@ -4150,10 +4175,11 @@ static INLINE void av2_set_seq_lr_tools_mask(SequenceHeader *const seq_params,
 #define PALETTE_KF_TRIAL_SPEED0_MAX_QINDEX_8B 175
 
 // Returns true in GOOD mode when palette search should be gated by the
-// stricter detector check (is_scc_content_by_detector) or the GOP keyframe
-// trial (kf_trial_allow_palette): speeds 1-4 when !disable_palette, and speed
-// 0 up to PALETTE_KF_TRIAL_SPEED0_MAX_QINDEX_8B. Explicit qindex lets the
-// keyframe trial pass q_orig before av2_set_quantizer() sets base_qindex.
+// stricter detector check (av2_is_strong_scc) or the GOP keyframe
+// trial (kf_scc_level >= GOP_SCC_TRIAL_PASSED): speeds 1-4 when
+// !disable_palette, and speed 0 up to PALETTE_KF_TRIAL_SPEED0_MAX_QINDEX_8B.
+// Explicit qindex lets the keyframe trial pass q_orig before
+// av2_set_quantizer() sets base_qindex.
 static INLINE bool av2_gate_palette_by_kf_trial(const AV2_COMP *cpi,
                                                 int qindex) {
   const AV2_COMMON *const cm = &cpi->common;
