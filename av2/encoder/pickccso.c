@@ -622,10 +622,11 @@ void ccso_filter_block_hbd_with_buf_c(
     }
   }
 }
-/* Apply CCSO on luma component at encoder (high bit-depth) */
+/* Apply CCSO on luma component at encoder (high bit-depth) to the filter unit
+ * rows [row_start, row_end), from the pixel column x_start */
 static void ccso_try_luma_filter(const AV2_COMMON *cm, CcsoCtx *ctx,
                                  MACROBLOCKD *xd, const int8_t *filter_offset,
-                                 int row_start, int row_end) {
+                                 int row_start, int row_end, int x_start) {
   CcsoCtxCommon *s = &ctx->ccso_cm;
   const uint16_t *src_y = s->ext_rec_y;
   const int blk_log2 = s->log2_filter_unit_size_y;
@@ -658,7 +659,7 @@ static void ccso_try_luma_filter(const AV2_COMMON *cm, CcsoCtx *ctx,
   }
   const int unit_size = 1 << (unit_log2);
   for (int y = y_begin; y < y_limit; y += blk_size) {
-    for (int x = ctx->filter_x_start; x < pic_width; x += blk_size) {
+    for (int x = x_start; x < pic_width; x += blk_size) {
       // Row major index of the filter unit, as the frame wide loop counted
       // them.
       const int fb_idx = (y >> blk_log2) * fb_cols + (x >> blk_log2);
@@ -712,10 +713,11 @@ static void ccso_try_luma_filter(const AV2_COMMON *cm, CcsoCtx *ctx,
   }
 }
 
-/* Apply CCSO on chroma component at encoder (high bit-depth) */
+/* Apply CCSO on chroma component at encoder (high bit-depth) to the filter unit
+ * rows [row_start, row_end), from the pixel column x_start */
 static void ccso_try_chroma_filter(const AV2_COMMON *cm, CcsoCtx *ctx,
                                    MACROBLOCKD *xd, const int8_t *filter_offset,
-                                   int row_start, int row_end) {
+                                   int row_start, int row_end, int x_start) {
   CcsoCtxCommon *s = &ctx->ccso_cm;
   const uint16_t *src_y = s->ext_rec_y;
   const int blk_log2_y = s->log2_filter_unit_size_y;
@@ -756,7 +758,7 @@ static void ccso_try_chroma_filter(const AV2_COMMON *cm, CcsoCtx *ctx,
   }
   const int unit_size_y = 1 << unit_log2_y;
   for (int y = y_begin; y < y_limit; y += blk_size_y) {
-    for (int x = ctx->filter_x_start; x < pic_width; x += blk_size_x) {
+    for (int x = x_start; x < pic_width; x += blk_size_x) {
       // Row major index of the filter unit, as the frame wide loop counted
       // them.
       const int fb_idx = (y >> blk_log2_y) * fb_cols + (x >> blk_log2_x);
@@ -839,11 +841,13 @@ uint64_t compute_distortion_block_c(const uint16_t *org, const int org_stride,
   }
   return ssd;
 }
-/* Compute SSE of the filter unit rows [row_start, row_end) */
+/* Compute SSE of the filter unit rows [row_start, row_end), from the pixel
+ * column x_start */
 static void compute_distortion(const AV2_COMMON *cm, const CcsoCtx *ctx,
                                MACROBLOCKD *xd, const uint16_t *rec16,
                                uint64_t *distortion_buf, int row_start,
-                               int row_end, uint64_t *total_distortion) {
+                               int row_end, int x_start,
+                               uint64_t *total_distortion) {
   const CcsoCtxCommon *s = &ctx->ccso_cm;
   const uint16_t *org = s->org_uv;
   const int blk_log2_y = s->log2_filter_unit_size_y;
@@ -869,7 +873,7 @@ static void compute_distortion(const AV2_COMMON *cm, const CcsoCtx *ctx,
   rec16 += (rec_stride << blk_log2_y) * row_start;
   *total_distortion = 0;
   for (int y = y_begin; y < y_limit; y += blk_size_y) {
-    for (int x = ctx->filter_x_start; x < width; x += blk_size_x) {
+    for (int x = x_start; x < width; x += blk_size_x) {
       const int h_scale = MI_SIZE_LOG2 - subsampling_x;
       const int v_scale = MI_SIZE_LOG2 - subsampling_y;
       // check BRU skip in entire CCSO FSU
@@ -969,18 +973,18 @@ static void ccso_process_rows(CcsoRowJob *job) {
                      (y_limit - y_begin) * ctx->ccso_stride);
       if (s->plane > 0)
         ccso_try_chroma_filter(cm, ctx, xd, job->filter_offset, row_start,
-                               row_end);
+                               row_end, 0);
       else
         ccso_try_luma_filter(cm, ctx, xd, job->filter_offset, row_start,
-                             row_end);
+                             row_end, 0);
       compute_distortion(cm, ctx, xd, ctx->temp_rec_uv_buf,
-                         ctx->training_dist_block, row_start, row_end,
+                         ctx->training_dist_block, row_start, row_end, 0,
                          &job->distortion);
       break;
     }
     case CCSO_JOB_DISTORTION:
       compute_distortion(cm, ctx, xd, job->rec16, job->distortion_buf,
-                         row_start, row_end, &job->distortion);
+                         row_start, row_end, 0, &job->distortion);
       break;
   }
 }
@@ -1585,16 +1589,14 @@ static void dist_from_class_stats(const AV2_COMMON *cm, CcsoCtx *ctx,
       av2_copy_array(ctx->temp_rec_uv_buf + offset, s->rec_uv + offset,
                      copy_width);
     }
-    ctx->filter_x_start = x_start;
     if (s->plane > 0)
-      ccso_try_chroma_filter(cm, ctx, xd, filter_offset, 0, row_end);
+      ccso_try_chroma_filter(cm, ctx, xd, filter_offset, 0, row_end, x_start);
     else
-      ccso_try_luma_filter(cm, ctx, xd, filter_offset, 0, row_end);
+      ccso_try_luma_filter(cm, ctx, xd, filter_offset, 0, row_end, x_start);
     uint64_t column_distortion;
     compute_distortion(cm, ctx, xd, ctx->temp_rec_uv_buf,
-                       ctx->training_dist_block, 0, row_end,
+                       ctx->training_dist_block, 0, row_end, x_start,
                        &column_distortion);
-    ctx->filter_x_start = 0;
   }
 }
 
