@@ -2895,6 +2895,19 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
       }
     }
   }
+  // Non-boosted inter frames deep in the coding pyramid already reference
+  // reconstructed intra and lower-pyramid frames, so inter-frame IntraBC
+  // hash construction and mode evaluation can be skipped on screen-content
+  // frames. Indexed by speed 0..6 (clamped above 6); 0 means never skip.
+  static const unsigned int min_ibc_skip_pyramid_level[7] = { 0, 4, 4, 3,
+                                                              3, 3, 3 };
+  const unsigned int min_ibc_skip_pyr =
+      min_ibc_skip_pyramid_level[AVMMIN(speed, 6)];
+  if (cpi->oxcf.mode == GOOD && is_scc_any && min_ibc_skip_pyr > 0 &&
+      !frame_is_intra_only(cm) && !boosted &&
+      cm->current_frame.pyramid_level >= min_ibc_skip_pyr) {
+    sf->inter_sf.skip_eval_intrabc_in_inter_frame = 1;
+  }
   const bool gate_by_kf_trial =
       av2_gate_palette_by_kf_trial(cpi, cm->quant_params.base_qindex);
   const bool allow_palette_sf =
