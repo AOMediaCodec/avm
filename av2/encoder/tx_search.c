@@ -2455,11 +2455,6 @@ static AVM_FORCE_INLINE int64_t evaluate_tx_candidate(
   return rd;
 }
 
-// With the prune_ist_by_best_rd speed feature, the IST trials are pruned when
-// the RD cost of related trials is worse than best_rd by more than
-// 1 / 2^IST_BEST_RD_MARGIN_SHIFT.
-#define IST_BEST_RD_MARGIN_SHIFT 2
-
 // Search for the best transform type for a given transform block.
 // This function can be used for both inter and intra, both luma and chroma.
 static void search_tx_type(const AV2_COMP *cpi, MACROBLOCK *x, int plane,
@@ -2774,14 +2769,6 @@ static void search_tx_type(const AV2_COMP *cpi, MACROBLOCK *x, int plane,
       }
     }
 
-    // Skip the IST trials of ADST_ADST if its primary trial (stx == 0) is
-    // worse than best_rd by more than 1 / 2^IST_BEST_RD_MARGIN_SHIFT.
-    if (tx_sf->prune_ist_by_best_rd && primary_tx_type == ADST_ADST &&
-        (best_rd == INT64_MAX ||
-         primary_tx_rd > best_rd + (best_rd >> IST_BEST_RD_MARGIN_SHIFT))) {
-      continue;
-    }
-
     // On a cache hit, evaluate only the cached secondary transform, keeping
     // the no-IST candidate above as a baseline.
     if (tx_cache_hit && (tx_cache_winner.primary_tx != primary_tx_type ||
@@ -2802,8 +2789,6 @@ static void search_tx_type(const AV2_COMP *cpi, MACROBLOCK *x, int plane,
     }
 
     // Secondary transform (IST) search (stx > 0).
-    // Lowest RD cost among the IST trials of sets 0 and 1.
-    int64_t best_set01_rd = INT64_MAX;
     for (int set_idx = 0; set_idx < max_set_id && !skip_idx; ++set_idx) {
       txfm_param.sec_tx_set_idx = set_idx;
       const uint8_t set_id = get_ist_set_id(set_idx, is_inter, intra_mode, txw,
@@ -2816,21 +2801,12 @@ static void search_tx_type(const AV2_COMP *cpi, MACROBLOCK *x, int plane,
                 tx_cache_winner.packed_tx_type) {
           continue;
         }
-        const int64_t ist_rd = evaluate_tx_candidate(
-            &ctx, primary_tx_type, stx, stx_set, &txfm_param, &quant_param,
-            skip_trellis, skip_trellis_in, skip_trellis_based_on_satd,
-            coeffs_available, &eob_found, &best_rd, best_rd_stats,
-            &best_tx_type, &best_txb_ctx, &best_eob, &best_dqcoeff, &skip_idx,
-            ist_buf_filled, 1);
-        if (set_idx <= 1) best_set01_rd = AVMMIN(best_set01_rd, ist_rd);
-      }
-      // For intra blocks, skip the remaining IST sets (sets 2 and 3) if the
-      // best IST trial of sets 0 and 1 is worse than best_rd by more than
-      // 1 / 2^IST_BEST_RD_MARGIN_SHIFT.
-      if (tx_sf->prune_ist_by_best_rd && !is_inter && set_idx == 1 &&
-          (best_rd == INT64_MAX ||
-           best_set01_rd > best_rd + (best_rd >> IST_BEST_RD_MARGIN_SHIFT))) {
-        break;
+        evaluate_tx_candidate(&ctx, primary_tx_type, stx, stx_set, &txfm_param,
+                              &quant_param, skip_trellis, skip_trellis_in,
+                              skip_trellis_based_on_satd, coeffs_available,
+                              &eob_found, &best_rd, best_rd_stats,
+                              &best_tx_type, &best_txb_ctx, &best_eob,
+                              &best_dqcoeff, &skip_idx, ist_buf_filled, 1);
       }
     }
     if (skip_idx) break;

@@ -1386,13 +1386,6 @@ typedef struct TX_SPEED_FEATURES {
   // unconditionally for all frames at speed >= 5.
   bool prune_tx_search_by_pre_rd;
 
-  // Prune secondary transform (IST) trials by best_rd:
-  // - Skip the IST trials of ADST_ADST if its primary trial is worse than
-  //   best_rd by more than a margin.
-  // - For intra blocks, skip IST sets 2 and 3 if the best IST trial of sets 0
-  //   and 1 is worse than best_rd by more than a margin.
-  bool prune_ist_by_best_rd;
-
   // Skip the IST trials of inter DCT_DCT if its primary trial (stx == 0) RD
   // is already worse than ref_best_rd (or the skip RD when ref_best_rd is not
   // available).
