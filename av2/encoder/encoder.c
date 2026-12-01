@@ -5338,12 +5338,29 @@ static int encode_frame_to_data_rate(AV2_COMP *cpi, size_t *size, uint8_t *dest,
   if (cm->current_frame.frame_type == KEY_FRAME) {
     cpi->kf_scc_level = detect_level;
     cpi->kf_resize_dyn_is_sc = cpi->resize_dyn_is_screen_content;
-  } else if (frame_is_kf_gf_arf(cpi)) {
-    cpi->resize_dyn_is_screen_content |= cpi->kf_resize_dyn_is_sc;
-    if (cpi->kf_scc_level >= GOP_SCC_WEAK_NO_PAL) {
+  } else {
+    if (frame_is_kf_gf_arf(cpi)) {
+      cpi->resize_dyn_is_screen_content |= cpi->kf_resize_dyn_is_sc;
+    }
+    const bool kf_has_sc = cpi->kf_scc_level >= GOP_SCC_WEAK_NO_PAL;
+    const bool kf_strict_sc =
+        cpi->oxcf.speed >= 1 && cpi->kf_scc_level == GOP_SCC_STRONG;
+    if (kf_strict_sc) {
       features->allow_screen_content_tools = 1;
-      if (cpi->is_screen_content_type == SCC_FRAME_NONE) {
-        cpi->is_screen_content_type = SCC_FRAME_WEAK;
+      cpi->is_screen_content_type = SCC_FRAME_STRONG;
+    } else if (kf_has_sc) {
+      // For non-strong (or speed-0) screen-content keyframes, keep
+      // speed-feature exemptions (is_screen_content_type) restricted to boosted
+      // frames while propagating allow_screen_content_tools to non-boosted
+      // inter frames at speed >= 2 (enabling adaptive integer-MV forcing, plus
+      // palette for trial-confirmed keyframes at speeds 2-4).
+      if (frame_is_kf_gf_arf(cpi)) {
+        features->allow_screen_content_tools = 1;
+        if (cpi->is_screen_content_type == SCC_FRAME_NONE) {
+          cpi->is_screen_content_type = SCC_FRAME_WEAK;
+        }
+      } else if (cpi->oxcf.speed >= 2) {
+        features->allow_screen_content_tools = 1;
       }
     }
   }
