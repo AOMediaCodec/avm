@@ -167,7 +167,7 @@ static void set_good_speed_feature_framesize_dependent(
   const int is_4k_or_larger = eff_min >= 2160;
   if (cm->seq_params.enable_flex_mvres) {
     if (is_4k_or_larger ||
-        (is_1080p_or_larger && cm->features.allow_screen_content_tools)) {
+        (is_1080p_or_larger && cpi->is_screen_content_type)) {
       sf->hl_sf.high_precision_mv_usage = QTR_ONLY;
     }
 
@@ -189,7 +189,7 @@ static void set_good_speed_feature_framesize_dependent(
     { 0, 1, 0, 0, 0, 2, 2 },  // 4K and larger.
   };
   sf->inter_sf.inter_cand_gate_level =
-      (is_1080p_or_larger && !cm->features.allow_screen_content_tools)
+      (is_1080p_or_larger && !cpi->is_screen_content_type)
           ? inter_cand_gate_level[is_4k_or_larger][AVMMIN(speed, 6)]
           : 0;
 
@@ -205,8 +205,8 @@ static void set_good_speed_feature_framesize_dependent(
   // 8x8 partition floor at 4k, and at 1080p from speed 1 on non-screen content;
   // 4x4 otherwise (see av2_enc_partition_floor()). Use eff_min on resized
   // anisotropic frames, clamped to the allocated mode-info grid granularity.
-  BLOCK_SIZE floor_bs = av2_enc_partition_floor(
-      speed, eff_min, eff_min, cm->features.is_scc_content_by_detector);
+  BLOCK_SIZE floor_bs =
+      av2_enc_partition_floor(speed, eff_min, eff_min, av2_is_strong_scc(cpi));
   if (floor_bs < cm->mi_params.mi_alloc_bsize) {
     floor_bs = cm->mi_params.mi_alloc_bsize;
   }
@@ -227,7 +227,7 @@ static void set_good_speed_feature_framesize_dependent(
     if (!is_4k_or_larger) {
       sf->mv_sf.prune_mesh_search = 1;
     }
-    if (!is_270p_or_lesser && !cm->features.allow_screen_content_tools) {
+    if (!is_270p_or_lesser && !cpi->is_screen_content_type) {
       sf->part_sf.disable_uneven_4way_partitions = true;
     }
     sf->inter_sf.prune_ref_mv_idx_search = 1;
@@ -343,7 +343,7 @@ static void set_good_speed_feature_framesize_dependent(
   // WARPMV+MVD and fine-precision WARP_NEWMV costs large BD-rate loss for
   // negligible speedup.
   sf->inter_sf.prune_warp_delta_modes =
-      (is_1080p_or_larger && !cm->features.allow_screen_content_tools)
+      (is_1080p_or_larger && !cpi->is_screen_content_type)
           ? prune_warp_delta_modes_level(speed, is_4k_or_larger)
           : 0;
   // Speeds 1-6 override this in av2_set_speed_features_qindex_dependent().
@@ -378,8 +378,10 @@ static void set_good_speed_features_framesize_independent(
   const int boosted = frame_is_boosted(cpi);
   const int is_boosted_arf2_bwd_type =
       boosted || gf_group->update_type[gf_group->index] == INTNL_ARF_UPDATE;
-  const int allow_screen_content_tools =
-      cm->features.allow_screen_content_tools;
+  // is_scc_strong (strict detector / screen tune) is a subset of is_scc_any
+  // (weak or strong screen content) and gates more expensive exemptions.
+  const bool is_scc_any = cpi->is_screen_content_type != SCC_FRAME_NONE;
+  const bool is_scc_strong = av2_is_strong_scc(cpi);
 
   sf->hl_sf.high_precision_mv_usage = LAST_MV_DATA;
 
@@ -412,9 +414,9 @@ static void set_good_speed_features_framesize_independent(
   sf->inter_sf.selective_ref_frame = 1;
   sf->inter_sf.skip_mode_eval_based_on_rate_cost = 1;
   sf->inter_sf.skip_eval_intrabc_in_inter_frame =
-      cm->features.allow_screen_content_tools ? 0
-      : cm->current_frame.pyramid_level < 3   ? 0
-                                              : 1;
+      is_scc_any                            ? 0
+      : cm->current_frame.pyramid_level < 3 ? 0
+                                            : 1;
 
   sf->intra_sf.intra_pruning_with_hog = 1;
   sf->intra_sf.intra_pruning_with_hog_thresh = -1.2f;
@@ -428,8 +430,7 @@ static void set_good_speed_features_framesize_independent(
   sf->tx_sf.enable_adaptive_tcq_threshold = false;
   sf->tx_sf.adaptive_tcq_threshold_qidx = 185;
 
-  if (cpi->twopass.fr_content_type == FC_HIGHMOTION ||
-      cpi->is_screen_content_type) {
+  if (cpi->twopass.fr_content_type == FC_HIGHMOTION || is_scc_any) {
     sf->mv_sf.exhaustive_searches_thresh = (1 << 20);
   } else {
     sf->mv_sf.exhaustive_searches_thresh = (1 << 25);
@@ -496,7 +497,7 @@ static void set_good_speed_features_framesize_independent(
       rough_mode_tx_part_level = cm->current_frame.pyramid_level >= 3 ? 3 : 2;
     }
     sf->winner_mode_sf.disable_multiway_tx_part_in_rough_mode =
-        allow_screen_content_tools ? 0 : rough_mode_tx_part_level;
+        is_scc_any ? 0 : rough_mode_tx_part_level;
     if (!frame_is_intra_only(cm) &&
         sf->winner_mode_sf.disable_multiway_tx_part_in_rough_mode) {
       sf->winner_mode_sf.multi_winner_mode_type = MULTI_WINNER_MODE_DEFAULT;
@@ -507,8 +508,7 @@ static void set_good_speed_features_framesize_independent(
       sf->rd_sf.perform_coeff_opt = 0;
     }
 
-    if (!cpi->is_screen_content_type &&
-        cpi->twopass.fr_content_type == FC_HIGHMOTION) {
+    if (!is_scc_any && cpi->twopass.fr_content_type == FC_HIGHMOTION) {
       sf->mv_sf.exhaustive_searches_thresh = (1 << 26);
     }
     // Skip the second-best full-pel candidate's subpel refinement in the
@@ -547,7 +547,7 @@ static void set_good_speed_features_framesize_independent(
 
     sf->part_sf.skip_revisit_by_rd_bound = 1;
     sf->lpf_sf.enable_deblock_for_partition_search = 1;
-    if (!allow_screen_content_tools) {
+    if (!is_scc_any) {
       sf->mv_sf.newmv_drl_search_limit = boosted ? 2 : 1;
     }
     sf->mv_sf.reduce_search_range = 1;
@@ -577,7 +577,7 @@ static void set_good_speed_features_framesize_independent(
     sf->part_sf.disable_uneven_4way_partitions = true;
     sf->part_sf.disable_extended_sdp = true;
 
-    if (cpi->is_screen_content_type) {
+    if (is_scc_any) {
       sf->mv_sf.exhaustive_searches_thresh = (1 << 21);
     }
     if (!is_4k_or_larger) {
@@ -596,9 +596,8 @@ static void set_good_speed_features_framesize_independent(
     sf->inter_sf.enable_four_param_warp_in_winner_mode =
         cm->current_frame.pyramid_level >= 4;
     sf->inter_sf.prune_ref_frames =
-        (frame_is_intra_only(&cpi->common) || (allow_screen_content_tools))
-            ? 0
-            : (boosted ? 1 : 2);
+        (frame_is_intra_only(&cpi->common) || is_scc_any) ? 0
+                                                          : (boosted ? 1 : 2);
     // Disabled at speeds 2 and 3 to preserve coding efficiency; re-enabled at
     // speed >= 4.
     sf->inter_sf.prune_ref_setup_and_warpmv = false;
@@ -610,11 +609,10 @@ static void set_good_speed_features_framesize_independent(
       sf->lpf_sf.ccso_terminate_search_chroma_pass_count = 20;
       // Empirically, it is seen that in EO pass, bands 1 and 8 are preferred.
       sf->lpf_sf.ccso_eo_band_mask = 9;
-      sf->inter_sf.skip_eval_intrabc_in_inter_frame =
-          cm->features.allow_screen_content_tools ? 0 : 1;
+      sf->inter_sf.skip_eval_intrabc_in_inter_frame = is_scc_any ? 0 : 1;
     }
     sf->inter_sf.reduce_max_drl_refmvs = 1;
-    if (!allow_screen_content_tools) {
+    if (!is_scc_any) {
       // When reduce_max_drl_refmvs is enabled, keep newmv_drl_search_limit at 2
       // to search both ref_mv_idx 0 and 1 before reusing results, preserving
       // motion vector predictor diversity and mitigating coding loss.
@@ -622,7 +620,7 @@ static void set_good_speed_features_framesize_independent(
     }
     sf->inter_sf.enable_fast_bawp = 1;
 
-    if (!cm->features.is_scc_content_by_detector) {
+    if (!is_scc_strong) {
       sf->intra_sf.prune_palette_search_level = 1;
     }
     if (cpi->oxcf.mode == GOOD) {
@@ -651,8 +649,7 @@ static void set_good_speed_features_framesize_independent(
     sf->tx_sf.tx_type_search.skip_tx_search = 1;
     sf->rd_sf.disable_tcq = 0;
     sf->part_sf.disable_ext_partitions =
-        !cpi->is_screen_content_type ||
-        !cpi->oxcf.part_cfg.enable_ext_partitions;
+        !is_scc_any || !cpi->oxcf.part_cfg.enable_ext_partitions;
     // Empirically, it is seen that in EO pass, bands 1 and 8 are preferred.
     if (is_720p_or_larger) {
       sf->lpf_sf.ccso_eo_band_mask = 9;
@@ -663,8 +660,7 @@ static void set_good_speed_features_framesize_independent(
     sf->inter_sf.skip_repeated_newmv = 1;
     if (!is_720p_or_larger || is_4k_or_larger ||
         cm->current_frame.pyramid_level >= 2) {
-      sf->inter_sf.skip_eval_intrabc_in_inter_frame =
-          cm->features.allow_screen_content_tools ? 0 : 1;
+      sf->inter_sf.skip_eval_intrabc_in_inter_frame = is_scc_any ? 0 : 1;
     }
     sf->tx_sf.tx_type_search.prune_2d_txfm_mode = TX_TYPE_PRUNE_2;
     // Effective at speed 3 only; inter IST is disabled at speed >= 4.
@@ -686,7 +682,7 @@ static void set_good_speed_features_framesize_independent(
     // TODO(Venkat): Clean-up frame type dependency for
     // simple_motion_search_split in partition search function and set the
     // speed feature accordingly
-    sf->part_sf.simple_motion_search_split = allow_screen_content_tools ? 1 : 2;
+    sf->part_sf.simple_motion_search_split = is_scc_any ? 1 : 2;
 
     sf->rd_sf.perform_coeff_opt = is_boosted_arf2_bwd_type ? 3 : 4;
 
@@ -731,11 +727,10 @@ static void set_good_speed_features_framesize_independent(
     // coding loss. Disable  it before it is improved.
     // sf->intra_sf.disable_smooth_intra =
     //    !frame_is_intra_only(&cpi->common) || (cpi->rc.frames_to_key != 1);
-    if (!cm->features.is_scc_content_by_detector) {
+    if (!is_scc_strong) {
       sf->intra_sf.prune_palette_search_level = 2;
     }
-    if (!is_720p_or_larger || is_4k_or_larger ||
-        !cm->features.is_scc_content_by_detector) {
+    if (!is_720p_or_larger || is_4k_or_larger || !is_scc_strong) {
       sf->intra_sf.intra_mode_prune_top = 3;
     }
 
@@ -779,7 +774,7 @@ static void set_good_speed_features_framesize_independent(
     sf->part_sf.partition_pruning_with_mlp = 1;
     sf->part_sf.partition_pruning_with_mlp_none_thresh = 2.5f;
     sf->inter_sf.skip_eval_intrabc_in_inter_frame =
-        (cm->features.allow_screen_content_tools ||
+        (is_scc_any ||
          (!is_4k_or_larger && (!is_720p_or_larger || is_1080p_or_larger) &&
           cm->current_frame.pyramid_level < 2))
             ? 0
@@ -862,7 +857,7 @@ static void set_good_speed_features_framesize_independent(
 
     sf->tx_sf.tx_type_search.winner_mode_tx_type_pruning = 1;
     sf->tx_sf.tx_type_search.prune_2d_txfm_mode = TX_TYPE_PRUNE_2;
-    if (is_4k_or_larger || cm->features.is_scc_content_by_detector) {
+    if (is_4k_or_larger || is_scc_strong) {
       sf->tx_sf.tx_type_search.disable_inter_ist = true;
     }
     sf->tx_sf.prune_ist_by_best_rd = true;
@@ -899,7 +894,7 @@ static void set_good_speed_features_framesize_independent(
 
   if (speed >= 5) {
     sf->lpf_sf.ccso_eo_band_mask = 9;
-    if (!cm->features.is_scc_content_by_detector) {
+    if (!is_scc_strong) {
       sf->lpf_sf.ccso_terminate_search_luma_pass_count = 3;
       sf->lpf_sf.ccso_terminate_search_chroma_pass_count = 6;
     }
@@ -907,7 +902,7 @@ static void set_good_speed_features_framesize_independent(
     sf->intra_sf.disable_palette = true;
     sf->part_sf.simple_motion_search_prune_agg = 3;
     sf->inter_sf.skip_eval_intrabc_in_inter_frame =
-        (cm->features.allow_screen_content_tools ||
+        (is_scc_any ||
          (is_1080p_or_larger && !is_4k_or_larger && frame_is_intra_only(cm)))
             ? 0
             : 1;
@@ -920,7 +915,7 @@ static void set_good_speed_features_framesize_independent(
     sf->hl_sf.tip_direct_output_early_term_margin_pct = 0;
     sf->inter_sf.prune_inter_modes_if_skippable = 1;
     sf->inter_sf.prune_cwp_search =
-        (is_720p_or_larger && !cm->features.is_scc_content_by_detector &&
+        (is_720p_or_larger && !is_scc_strong &&
          (boosted || cm->current_frame.pyramid_level <= 2))
             ? 0
             : 1;
@@ -932,10 +927,8 @@ static void set_good_speed_features_framesize_independent(
     sf->inter_sf.prune_subblock_ref_frames = 1;
     if (!is_4k_or_larger) {
       sf->inter_sf.dry_pass_mv_prec_from_top =
-          (!boosted && !allow_screen_content_tools &&
-           cm->current_frame.pyramid_level >= 3)
-              ? 1
-              : 0;
+          (!boosted && !is_scc_any && cm->current_frame.pyramid_level >= 3) ? 1
+                                                                            : 0;
     }
     sf->tx_sf.tx_type_search.disable_inter_ist = true;
     // Unconditionally enable the pre-RD gate at speed >= 5: apply to all
@@ -950,8 +943,7 @@ static void set_good_speed_features_framesize_independent(
     sf->mv_sf.prune_mesh_search = 1;
     sf->mv_sf.newmv_drl_search_limit =
         (!is_4k_or_larger &&
-         (boosted || (cm->features.is_scc_content_by_detector &&
-                      cm->current_frame.pyramid_level <= 3)))
+         (boosted || (is_scc_strong && cm->current_frame.pyramid_level <= 3)))
             ? 2
             : 1;
 
@@ -969,9 +961,8 @@ static void set_good_speed_features_framesize_independent(
     if (is_4k_or_larger) {
       sf->inter_sf.dry_pass_prune_tip = 1;
     } else {
-      sf->inter_sf.dry_pass_prune_tip = speed >= 5 &&
-                                        !allow_screen_content_tools &&
-                                        cm->current_frame.pyramid_level >= 4;
+      sf->inter_sf.dry_pass_prune_tip =
+          speed >= 5 && !is_scc_any && cm->current_frame.pyramid_level >= 4;
       sf->tx_sf.disable_cctx_dry_pass = true;
       sf->inter_sf.dry_pass_skip_warp_min_pyr_level =
           DRY_PASS_SKIP_WARP_MIN_PYR_LEVEL;
@@ -988,8 +979,7 @@ static void set_good_speed_features_framesize_independent(
 
   if (speed == 5) {
     // WARP_EXTEND early out.
-    sf->inter_sf.prune_warp_extend_sse_pct =
-        allow_screen_content_tools ? 0 : 60;
+    sf->inter_sf.prune_warp_extend_sse_pct = is_scc_any ? 0 : 60;
   }
 
   if (speed >= 6) {
@@ -1001,27 +991,24 @@ static void set_good_speed_features_framesize_independent(
     sf->part_sf.prune_inter_modes_by_none_part = 1;
     // Dry pass MV precision cap; ranks partitions only.
     sf->inter_sf.dry_pass_mv_prec_from_top =
-        (!boosted && !allow_screen_content_tools &&
-         cm->current_frame.pyramid_level >= 2)
-            ? 1
-            : 0;
+        (!boosted && !is_scc_any && cm->current_frame.pyramid_level >= 2) ? 1
+                                                                          : 0;
     // Deeper pyramid levels: search at most 2 ref_mv_idx for single-reference
     // modes.
     sf->inter_sf.limit_single_ref_mv_idx =
         cm->current_frame.pyramid_level >= 4 ? 2 : 0;
     // Off for screen content, where it costs more than it saves.
-    sf->inter_sf.prune_drl_candidates =
-        !cm->features.is_scc_content_by_detector;
+    sf->inter_sf.prune_drl_candidates = !is_scc_strong;
 
     sf->hl_sf.disable_unequal_scale_refs = true;
 
     sf->gm_sf.downsample_level = 2;
 
-    if (!cm->features.is_scc_content_by_detector) {
+    if (!is_scc_strong) {
       sf->mv_sf.simple_motion_subpel_force_stop = FULL_PEL;
     }
     sf->mv_sf.use_bsize_dependent_search_method = 1;
-    sf->mv_sf.fast_mv_search = cm->features.is_scc_content_by_detector ? 0 : 1;
+    sf->mv_sf.fast_mv_search = is_scc_strong ? 0 : 1;
     sf->mv_sf.newmv_drl_search_limit = 1;
 
     sf->tpl_sf.subpel_force_stop = FULL_PEL;
@@ -1029,7 +1016,7 @@ static void set_good_speed_features_framesize_independent(
 
     sf->tx_sf.tx_type_search.winner_mode_tx_type_pruning = 2;
     sf->tx_sf.disable_cctx_dry_pass = true;
-    if (cm->features.is_scc_content_by_detector) {
+    if (is_scc_strong) {
       sf->tx_sf.restrict_tx_partition_type_search = 3;
     } else {
       sf->tx_sf.enable_tx_partition = false;
@@ -1041,8 +1028,7 @@ static void set_good_speed_features_framesize_independent(
 
     sf->inter_sf.enable_six_param_warp_in_winner_mode_by_tid = 1;
 
-    sf->inter_sf.skip_eval_intrabc_in_inter_frame =
-        cm->features.allow_screen_content_tools ? 0 : 1;
+    sf->inter_sf.skip_eval_intrabc_in_inter_frame = is_scc_any ? 0 : 1;
     sf->inter_sf.prune_cwp_search = 1;
     sf->inter_sf.prune_amvd = true;
     sf->inter_sf.prune_opfl = 2;
@@ -1054,28 +1040,25 @@ static void set_good_speed_features_framesize_independent(
   if (cpi->oxcf.mode == GOOD && speed == 6) {
     const int pyr = cm->current_frame.pyramid_level;
     const int boost_or_pyr2 = frame_is_intra_only(cm) || boosted || pyr <= 2;
-    const int is_scc = cm->features.is_scc_content_by_detector;
 
-    if (!allow_screen_content_tools) {
+    if (!is_scc_any) {
       sf->inter_sf.prune_warp_extend_sse_pct = 80;
     }
-    if (is_scc) {
+    if (is_scc_strong) {
       sf->lpf_sf.ccso_terminate_search_luma_pass_count = 4;
       sf->lpf_sf.ccso_terminate_search_chroma_pass_count = 8;
     } else if (boost_or_pyr2) {
       sf->lpf_sf.ccso_terminate_search_luma_pass_count = 3;
       sf->lpf_sf.ccso_terminate_search_chroma_pass_count = 6;
     }
-    if (is_720p_or_larger && !is_scc && (boosted || pyr <= 2)) {
+    if (is_720p_or_larger && !is_scc_strong && (boosted || pyr <= 2)) {
       sf->inter_sf.prune_cwp_search = 0;
     }
     if (is_1080p_or_larger && !is_4k_or_larger && frame_is_intra_only(cm)) {
       sf->inter_sf.skip_eval_intrabc_in_inter_frame = 0;
     }
     sf->inter_sf.dry_pass_mv_prec_from_top =
-        is_4k_or_larger
-            ? 0
-            : ((!boosted && !allow_screen_content_tools && pyr >= 3) ? 1 : 0);
+        is_4k_or_larger ? 0 : ((!boosted && !is_scc_any && pyr >= 3) ? 1 : 0);
   }
 
   if (enable_motion_mode_search_in_winner_mode(&sf->inter_sf)) {
@@ -1085,7 +1068,7 @@ static void set_good_speed_features_framesize_independent(
 
   if (sf->mv_sf.fast_mv_search) sf->mv_sf.search_method = DIAMOND;
 
-  if (cpi->is_screen_content_type && cpi->oxcf.mode == GOOD) {
+  if (is_scc_any && cpi->oxcf.mode == GOOD) {
     if (speed >= 3) {
       // Sub-pel refinement is critical for sharp synthetic edges and text.
       sf->mv_sf.subpel_search_method = SUBPEL_TREE;
@@ -1569,6 +1552,7 @@ static AVM_INLINE void init_intra_sf(INTRA_MODE_SPEED_FEATURES *intra_sf) {
   intra_sf->src_var_thresh_intra_skip = 1;
   intra_sf->prune_palette_search_level = 0;
   intra_sf->disable_palette = false;
+  intra_sf->allow_palette_luma = false;
   intra_sf->reuse_uv_mode_rd_info = false;
   intra_sf->uv_mode_rank_skip_cctx = false;
   intra_sf->uv_search_luma_bound = false;
@@ -1764,7 +1748,7 @@ static AVM_INLINE void set_erp_speed_features_framesize_dependent(
 
   const int is_2160p_or_larger = eff_min >= 2160;
   if (cpi->speed >= 1) {
-    if (is_720p_or_lesser && !cm->features.allow_screen_content_tools) {
+    if (is_720p_or_lesser && !cpi->is_screen_content_type) {
       sf->part_sf.simple_motion_search_early_term_none =
           cm->current_frame.pyramid_level > 4 ? 1 : 0;
     }
@@ -1847,8 +1831,6 @@ static AVM_INLINE void set_erp_speed_features(AV2_COMP *cpi) {
   const int boosted = frame_is_boosted(cpi);
   const int is_boosted_arf2_bwd_type =
       boosted || gf_group->update_type[gf_group->index] == INTNL_ARF_UPDATE;
-  const int allow_screen_content_tools =
-      cm->features.allow_screen_content_tools;
   const size_t num_pixels = cm->width * cm->height;
   // TODO(jinzhaoipc@google.com): Make sure this is aligned with the new size
   // categories post-v6
@@ -1868,7 +1850,7 @@ static AVM_INLINE void set_erp_speed_features(AV2_COMP *cpi) {
   sf->part_sf.prune_part_4_horz_or_vert = 1;
   sf->part_sf.prune_part_4_with_part_3 = 1;
   sf->part_sf.prune_ext_part_with_part_none = 1;
-  sf->inter_sf.prune_ref_frames = (boosted || (allow_screen_content_tools))
+  sf->inter_sf.prune_ref_frames = (boosted || cpi->is_screen_content_type)
                                       ? 0
                                       : (is_boosted_arf2_bwd_type ? 1 : 2);
   sf->inter_sf.reuse_erp_mode_flag =
@@ -1898,7 +1880,7 @@ static AVM_INLINE void set_erp_speed_features(AV2_COMP *cpi) {
   }
 #if CONFIG_ML_PART_SPLIT
   // Don't work for the screen content
-  if (!cm->features.allow_screen_content_tools) {
+  if (!cpi->is_screen_content_type) {
     sf->part_sf.prune_split_with_ml =
         !!(cpi->oxcf.part_cfg.use_ml_erp_pruning & 2);
     // Only using NONE-pruning in RA
@@ -2383,8 +2365,7 @@ static AVM_INLINE void set_speed3_like_features(AV2_COMP *cpi) {
   sf->inter_sf.txfm_rd_gate_level = is_arf2 ? 1 : 2;
   sf->inter_sf.prune_opfl = 1;
 
-  if (!cm->features.is_scc_content_by_detector)
-    sf->intra_sf.prune_palette_search_level = 2;
+  if (!av2_is_strong_scc(cpi)) sf->intra_sf.prune_palette_search_level = 2;
   sf->intra_sf.intra_mode_prune_top = 3;
 
   sf->tx_sf.tx_type_search.use_skip_flag_prediction = 2;
@@ -2421,8 +2402,10 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
   const GF_GROUP *const gf_group = &cpi->gf_group;
   const int is_arf2 =
       gf_group->update_type[gf_group->index] == INTNL_ARF_UPDATE;
-  const int allow_screen_content_tools =
-      cm->features.allow_screen_content_tools;
+  // is_scc_strong (strict detector / screen tune) is a subset of is_scc_any
+  // (weak or strong screen content) and gates more expensive exemptions.
+  const bool is_scc_any = cpi->is_screen_content_type != SCC_FRAME_NONE;
+  const bool is_scc_strong = av2_is_strong_scc(cpi);
   const int min_side = AVMMIN(cm->width, cm->height);
   const int qindex_offset = MAXQ_OFFSET * (cm->seq_params.bit_depth - 8);
   const int low_qindex = cm->quant_params.base_qindex <= 113 + qindex_offset;
@@ -2430,13 +2413,12 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
   if (speed == 1) {
     // Speed-2 values.
     sf->mv_sf.warp_search_method_sec_ref = WARP_SEARCH_DIAMOND;
-    if (cpi->is_screen_content_type)
-      sf->mv_sf.exhaustive_searches_thresh = (1 << 21);
-    if (!allow_screen_content_tools) sf->mv_sf.newmv_drl_search_limit = 2;
+    if (is_scc_any) sf->mv_sf.exhaustive_searches_thresh = (1 << 21);
+    if (!is_scc_any) sf->mv_sf.newmv_drl_search_limit = 2;
 
     sf->inter_sf.disable_interinter_wedge_newmv_search = 1;
     sf->inter_sf.prune_comp_type_by_model_rd = 1;
-    if (min_side >= 1080 && !allow_screen_content_tools) {
+    if (min_side >= 1080 && !is_scc_any) {
       sf->inter_sf.prune_warp_delta_modes =
           prune_warp_delta_modes_level(2, min_side >= 2160);
     }
@@ -2497,7 +2479,7 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
     // Speed-3 values on low-qindex frames across all resolutions (matching
     // speed 2 faster features while leaving <1080p TX type stats intact).
     if (low_qindex) {
-      if (!cpi->is_screen_content_type) {
+      if (!is_scc_any) {
         sf->inter_sf.disable_interintra = true;
         sf->inter_sf.prune_comp_type_by_comp_avg = 2;
       }
@@ -2506,8 +2488,7 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
       sf->inter_sf.perform_best_rd_based_gating_for_chroma = 1;
       sf->inter_sf.skip_repeated_ref_mv = 1;
       sf->inter_sf.prune_opfl = 1;
-      sf->inter_sf.skip_eval_intrabc_in_inter_frame =
-          allow_screen_content_tools ? 0 : 1;
+      sf->inter_sf.skip_eval_intrabc_in_inter_frame = is_scc_any ? 0 : 1;
       sf->intra_sf.intra_mode_prune_top = 3;
       sf->tx_sf.prune_tx_search_by_pre_rd = 1;
       sf->winner_mode_sf.dc_blk_pred_level = 2;
@@ -2518,7 +2499,7 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
     // Speed-4 values.
     sf->gm_sf.downsample_level = 1;
 
-    if (!cpi->is_screen_content_type && (min_side < 2160 || low_qindex)) {
+    if (!is_scc_any && (min_side < 2160 || low_qindex)) {
       sf->mv_sf.subpel_search_method = SUBPEL_TREE_PRUNED_MORE;
     }
     sf->mv_sf.newmv_drl_search_limit = 1;
@@ -2530,7 +2511,7 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
     }
     sf->inter_sf.prune_bawp_by_gop_usage = 1;
     sf->inter_sf.fast_warp_delta_decoupled_search = 1;
-    if (min_side >= 1080 && !allow_screen_content_tools) {
+    if (min_side >= 1080 && !is_scc_any) {
       sf->inter_sf.prune_warp_delta_modes =
           prune_warp_delta_modes_level(4, min_side >= 2160);
     }
@@ -2576,27 +2557,26 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
     sf->intra_sf.intra_mode_prune_top = 2;
     sf->intra_sf.disable_palette = true;
 
-    if (!cpi->is_screen_content_type) {
+    if (!is_scc_any) {
       sf->inter_sf.disable_interintra = true;
       sf->inter_sf.prune_comp_type_by_comp_avg = 2;
     }
     sf->inter_sf.prune_opfl = 1;
-    sf->inter_sf.skip_eval_intrabc_in_inter_frame =
-        allow_screen_content_tools ? 0 : 1;
+    sf->inter_sf.skip_eval_intrabc_in_inter_frame = is_scc_any ? 0 : 1;
     sf->inter_sf.txfm_rd_gate_level = 4;
     sf->mv_sf.newmv_drl_search_limit = 1;
   } else if (speed == 5) {
     // Speed-6 values.
     sf->gm_sf.downsample_level = 2;
 
-    if (!cm->features.is_scc_content_by_detector) {
+    if (!is_scc_strong) {
       sf->mv_sf.simple_motion_subpel_force_stop = FULL_PEL;
     }
     sf->mv_sf.use_bsize_dependent_search_method = 1;
 
     sf->inter_sf.dry_pass_skip_warp_min_pyr_level =
         DRY_PASS_SKIP_WARP_MIN_PYR_LEVEL;
-    sf->inter_sf.dry_pass_mv_prec_from_top = !allow_screen_content_tools;
+    sf->inter_sf.dry_pass_mv_prec_from_top = !is_scc_any;
     sf->inter_sf.limit_single_ref_mv_idx = 2;
     sf->inter_sf.prune_amvd = true;
     sf->inter_sf.prune_opfl = 2;
@@ -2604,7 +2584,7 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
 
     sf->tx_sf.tx_type_search.winner_mode_tx_type_pruning = 2;
     sf->tx_sf.disable_cctx_dry_pass = true;
-    if (cm->features.is_scc_content_by_detector) {
+    if (is_scc_strong) {
       sf->tx_sf.restrict_tx_partition_type_search = 3;
     } else {
       sf->tx_sf.enable_tx_partition = false;
@@ -2625,6 +2605,10 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
   SPEED_FEATURES *const sf = &cpi->sf;
   WinnerModeParams *const winner_mode_params = &cpi->winner_mode_params;
   const int boosted = frame_is_boosted(cpi);
+  // is_scc_strong (strict detector / screen tune) is a subset of is_scc_any
+  // (weak or strong screen content) and gates more expensive exemptions.
+  const bool is_scc_any = cpi->is_screen_content_type != SCC_FRAME_NONE;
+  const bool is_scc_strong = av2_is_strong_scc(cpi);
   const int eff_min = get_sf_min_side(cpi);
   const int is_720p_or_larger = eff_min >= 720;
   const int is_1080p_or_larger = eff_min >= 1080;
@@ -2639,23 +2623,20 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
 
   if (cpi->oxcf.mode == GOOD && speed >= 3) {
     sf->part_sf.disable_ext_partitions =
-        !cpi->is_screen_content_type ||
-        !cpi->oxcf.part_cfg.enable_ext_partitions;
+        !is_scc_any || !cpi->oxcf.part_cfg.enable_ext_partitions;
   }
 
   if (cpi->oxcf.mode == GOOD && speed == 0) {
     const int qindex_thresh = 124 + qindex_offset;
     const int qindex_thresh2 = 135 + qindex_offset;
     if (cm->quant_params.base_qindex <= qindex_thresh) {
-      sf->tx_sf.adaptive_tx_type_search_idx =
-          (boosted || cm->features.allow_screen_content_tools) ? 1 : 2;
+      sf->tx_sf.adaptive_tx_type_search_idx = (boosted || is_scc_any) ? 1 : 2;
       sf->tx_sf.adaptive_tx_partition_type_search_idx =
-          (boosted || cm->features.allow_screen_content_tools) ? 1 : 2;
+          (boosted || is_scc_any) ? 1 : 2;
     } else if (cm->quant_params.base_qindex <= qindex_thresh2) {
       sf->tx_sf.adaptive_tx_partition_type_search_idx =
-          (boosted || cm->features.allow_screen_content_tools) ? 1 : 3;
-      sf->tx_sf.adaptive_tx_type_search_idx =
-          (boosted || cm->features.allow_screen_content_tools) ? 1 : 3;
+          (boosted || is_scc_any) ? 1 : 3;
+      sf->tx_sf.adaptive_tx_type_search_idx = (boosted || is_scc_any) ? 1 : 3;
     }
   }
 
@@ -2713,9 +2694,9 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
     // Speeds 5-6 (and 1080p at speed 4) and deep pyramid levels, except for
     // 4K: prune MV precisions by the best precision so far regardless of
     // qindex.
-    if ((speed >= 5 || (speed == 4 && is_1080p_or_larger)) &&
-        !cm->features.allow_screen_content_tools && !is_2160p_or_larger &&
-        !frame_is_kf_gf_arf(cpi) && cm->current_frame.pyramid_level >= 3) {
+    if ((speed >= 5 || (speed == 4 && is_1080p_or_larger)) && !is_scc_any &&
+        !is_2160p_or_larger && !frame_is_kf_gf_arf(cpi) &&
+        cm->current_frame.pyramid_level >= 3) {
       sf->flexmv_sf.prune_mv_prec_using_best_mv_prec_so_far = 1;
       sf->flexmv_sf.prune_non_one_pel_mv_using_best_mv_prec = 0;
     }
@@ -2725,8 +2706,7 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
     // speed 0 keep the baseline threshold.
     const int qindex_thresh_tx =
         (speed >= 1 && !is_2160p_or_larger ? 170 : 135) + qindex_offset;
-    if (cm->quant_params.base_qindex <= qindex_thresh_tx &&
-        !cm->features.allow_screen_content_tools) {
+    if (cm->quant_params.base_qindex <= qindex_thresh_tx && !is_scc_any) {
       sf->flexmv_sf.prune_mv_prec_using_best_mv_prec_so_far = boosted ? 0 : 1;
       if (!boosted) {
         sf->flexmv_sf.prune_non_one_pel_mv_using_best_mv_prec = 0;
@@ -2836,13 +2816,12 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
       }
       if (cm->quant_params.base_qindex <= 85 + qindex_offset &&
           !frame_is_intra_only(cm) && boosted) {
-        if (!cpi->is_screen_content_type) {
+        if (!is_scc_any) {
           sf->inter_sf.disable_interintra = true;
           sf->inter_sf.prune_comp_type_by_comp_avg = 2;
           sf->mv_sf.newmv_drl_search_limit = 1;
         }
-        sf->inter_sf.skip_eval_intrabc_in_inter_frame =
-            cm->features.allow_screen_content_tools ? 0 : 1;
+        sf->inter_sf.skip_eval_intrabc_in_inter_frame = is_scc_any ? 0 : 1;
       }
     }
   }
@@ -2858,21 +2837,19 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
         !frame_is_intra_only(cm) && !boosted && (low_qindex || pyr >= 5);
     const int boost_or_pyr2_no_lowq =
         (frame_is_intra_only(cm) || boosted || pyr <= 2) && !low_qindex;
-    const int is_scc = cm->features.is_scc_content_by_detector;
-    const int allow_scc = cm->features.allow_screen_content_tools;
 
     if (is_2160p_or_larger && in_faster5_equiv) {
-      sf->inter_sf.dry_pass_mv_prec_from_top = !allow_scc;
+      sf->inter_sf.dry_pass_mv_prec_from_top = !is_scc_any;
     }
     if (boost_or_pyr2_no_lowq) {
       sf->tx_sf.tx_type_search.winner_mode_tx_type_pruning = 1;
     }
-    if (is_1080p_or_larger && !is_2160p_or_larger && !is_scc &&
+    if (is_1080p_or_larger && !is_2160p_or_larger && !is_scc_strong &&
         boost_or_pyr2_no_lowq) {
       sf->mv_sf.fast_mv_search = 0;
       sf->mv_sf.search_method = NSTEP;
     }
-    if (!is_2160p_or_larger && is_scc && (boosted || pyr <= 3)) {
+    if (!is_2160p_or_larger && is_scc_strong && (boosted || pyr <= 3)) {
       sf->mv_sf.newmv_drl_search_limit = 2;
     }
     if (is_2160p_or_larger &&
@@ -2884,7 +2861,7 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
     if (boost_or_pyr2_no_lowq) {
       sf->part_sf.prune_inter_modes_by_none_part = 0;
     }
-    if (is_scc && (frame_is_intra_only(cm) || boosted)) {
+    if (is_scc_strong && (frame_is_intra_only(cm) || boosted)) {
       sf->mv_sf.intrabc_mesh_patterns[0] = (MESH_PATTERN){ 32, 1 };
       sf->mv_sf.intrabc_mesh_patterns[1] = (MESH_PATTERN){ 32, 1 };
       sf->mv_sf.intrabc_mesh_patterns[2] = (MESH_PATTERN){ 0, 0 };
@@ -2893,7 +2870,7 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
     }
   }
 
-  if ((speed == 4 || speed == 5) && cm->features.is_scc_content_by_detector &&
+  if ((speed == 4 || speed == 5) && is_scc_strong &&
       (frame_is_intra_only(cm) || boosted)) {
     sf->mv_sf.intrabc_mesh_patterns[0] = (MESH_PATTERN){ 32, 1 };
     sf->mv_sf.intrabc_mesh_patterns[1] = (MESH_PATTERN){ 32, 1 };
@@ -2909,7 +2886,7 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
   // intra-only frames do not change.
   if (speed == 5 && !frame_is_intra_only(cm)) {
     set_fast_inter_mode_search(sf);
-    if (!cm->features.is_scc_content_by_detector) {
+    if (!is_scc_strong) {
       const int low_q = cm->quant_params.base_qindex <= 113 + qindex_offset;
       if (is_2160p_or_larger && !low_q) {
         sf->inter_sf.full_pool_inter_mode_prune_top = 0;
@@ -2918,4 +2895,12 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
       }
     }
   }
+  const bool gate_by_kf_trial =
+      av2_gate_palette_by_kf_trial(cpi, cm->quant_params.base_qindex);
+  const bool allow_palette_sf =
+      (!sf->intra_sf.disable_palette && !gate_by_kf_trial) || is_scc_strong ||
+      (gate_by_kf_trial && cpi->kf_scc_level >= GOP_SCC_TRIAL_PASSED);
+  sf->intra_sf.allow_palette_luma = cpi->oxcf.tool_cfg.enable_palette &&
+                                    cm->features.allow_screen_content_tools &&
+                                    allow_palette_sf;
 }
