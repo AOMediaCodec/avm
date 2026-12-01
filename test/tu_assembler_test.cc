@@ -815,6 +815,25 @@ TEST(TUAssembler, FullTuAssembly) {
 
 // --- Atlas Population Tests ---
 
+TEST(TUAssembler, OpsMaxInteropFollowsTheLayout) {
+  // 8 extended layers: needs interoperability point 15, whatever the profile
+  int ids[] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+  MultiXLayerConfig mcfg;
+  MakeMinimalConfig(&mcfg, 8, ids);
+  OPSConfig ops_cfg;
+  memset(&ops_cfg, 0, sizeof(ops_cfg));
+  ops_cfg.enable = 1;
+  ops_cfg.num_operating_points = 2;
+  ops_cfg.ops[0].xlayer_map = 1;  // one layer
+  ops_cfg.ops[1].xlayer_map = 0xFF;
+  for (int x = 0; x < 8; x++) ops_cfg.ops[1].mlayer_count[x] = 1;
+  ops_cfg.ops[0].mlayer_count[0] = 1;
+  OperatingPointSet ops;
+  populate_ops_from_config(&ops_cfg, GLOBAL_XLAYER_ID, &mcfg, &ops);
+  EXPECT_EQ(ops.op[0].ops_max_interop, 2);   // MAIN_420_10_IP2 profile
+  EXPECT_EQ(ops.op[1].ops_max_interop, 15);  // 8 extended layers
+}
+
 TEST(TUAssembler, PopulateAtlasEnhancedUniform) {
   int ids[] = { 0, 1, 2 };
   MultiXLayerConfig cfg;
@@ -979,14 +998,17 @@ TEST(TUAssembler, PopulateAtlasEnhancedRasterGridIsSimple) {
   populate_atlas_from_config(&cfg, &atlas);
   EXPECT_EQ(atlas.ats_reg_seg_map.ats_single_region_per_atlas_segment_flag, 0);
 
-  // Regions of different widths: not uniform
+  // A layer twice as wide covers two regions of the (still uniform) grid
   cfg.xlayers[1].atlas_pos_x = 320;
   cfg.xlayers[1].atlas_pos_y = 0;
   cfg.xlayers[2].atlas_pos_x = 0;
   cfg.xlayers[2].atlas_pos_y = 268;
   cfg.xlayers[1].width = 640;
   populate_atlas_from_config(&cfg, &atlas);
-  EXPECT_EQ(atlas.ats_reg_params.ats_uniform_spacing_flag, 0);
+  EXPECT_EQ(atlas.ats_reg_params.ats_uniform_spacing_flag, 1);
+  EXPECT_EQ(atlas.ats_reg_params.ats_num_region_columns_minus_1, 2);
+  EXPECT_EQ(atlas.ats_reg_seg_map.ats_single_region_per_atlas_segment_flag, 0);
+  EXPECT_EQ(atlas.ats_reg_seg_map.ats_bottom_right_region_column_offset[1], 1);
 }
 
 TEST(TUAssembler, PopulateAtlasEnhancedLayerSpansRegions) {
