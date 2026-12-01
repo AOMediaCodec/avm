@@ -385,9 +385,15 @@ bool prune_intra_y_mode(int64_t this_model_rd, int64_t *best_model_rd,
 
 /*! \brief Returns the cached intra mode info if intra mode cache reuse is
  * active and the cached mode is an intra mode, or NULL otherwise.
+ *
+ * The reuse is active when the speed feature
+ * intra_sf.reuse_intra_mode_cache_on_revisit is on and the ERP mode reuse flag
+ * REUSE_INTRA_MODE_IN_INTERFRAME_FLAG is set. The flag alone does not depend
+ * on the speed, and it is set on intra frames too.
  */
 static AVM_INLINE const MB_MODE_INFO *get_reusable_intra_mode_cache(
-    const MACROBLOCK *x) {
+    const MACROBLOCK *x, bool reuse_intra_mode_cache_on_revisit) {
+  if (!reuse_intra_mode_cache_on_revisit) return NULL;
   if (!should_reuse_mode(x, REUSE_INTRA_MODE_IN_INTERFRAME_FLAG)) return NULL;
   const MB_MODE_INFO *const cached_mode = x->inter_mode_cache[0];
   return (cached_mode != NULL && !is_inter_mode(cached_mode->mode))
