@@ -2465,6 +2465,24 @@ void av2_set_downsample_filter_options(AV2_COMP *cpi) {
   }
 }
 
+// Returns true when the top 4 populated 8-bit luma bins cover at least 224 of
+// 256 pixels, which isolates anti-aliased text/UI from textured content.
+static AVM_INLINE bool has_dense_top4_bins(const int *count_buf) {
+  int top4[4] = { 0, 0, 0, 0 };
+  for (int i = 0; i < 256; ++i) {
+    const int cnt = count_buf[i];
+    if (cnt > top4[3]) {
+      top4[3] = cnt;
+      for (int k = 2; k >= 0 && top4[k + 1] > top4[k]; --k) {
+        const int tmp = top4[k];
+        top4[k] = top4[k + 1];
+        top4[k + 1] = tmp;
+      }
+    }
+  }
+  return top4[0] + top4[1] + top4[2] + top4[3] >= 224;
+}
+
 GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
                                            FeatureFlags *features) {
   const AV2_COMMON *const cm = &cpi->common;
@@ -2481,6 +2499,25 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
     cpi->resize_dyn_is_screen_content =
         (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN) || (force_sc == 1);
     return features->allow_screen_content_tools ? GOP_SCC_STRONG : GOP_SCC_NONE;
+  }
+  // Skip the spatial scan when screen-content tools are explicitly forced.
+  if (force_sc == 0) {
+    features->allow_screen_content_tools = features->allow_intrabc = 0;
+    cpi->is_screen_content_type = SCC_FRAME_NONE;
+    cpi->resize_dyn_is_screen_content =
+        (cpi->oxcf.resize_cfg.resize_mode == RESIZE_DYNAMIC)
+            ? av2_is_unfiltered_source_resize_dyn_sc(cpi)
+            : (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN);
+    return GOP_SCC_NONE;
+  }
+  if (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN || force_sc == 1) {
+    features->allow_screen_content_tools = features->allow_intrabc = 1;
+    const bool is_screen_tune =
+        cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN;
+    cpi->is_screen_content_type =
+        is_screen_tune ? SCC_FRAME_STRONG : SCC_FRAME_WEAK;
+    cpi->resize_dyn_is_screen_content = 1;
+    return is_screen_tune ? GOP_SCC_STRONG : GOP_SCC_WEAK_NO_PAL;
   }
   // Estimate if the source frame is screen content, based on the portion of
   // blocks that have few luma colors.
@@ -2503,18 +2540,34 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
   int num_low_color_blks = 0;
   // Counts of blocks with 2..color_thresh colors and variance > var_thresh.
   int num_low_color_var_blks = 0;
+  // Counts of blocks with 2..color_thresh colors and per-pixel variance >= 4.
+  int num_high_contrast_blks = 0;
   // Counts of blocks with 2..color_thresh colors and sharp contrast
   // (var >= sharp_var_thresh).
   int num_sharp_blks = 0;
+  // Counts of anti-aliased text/UI blocks and textured photo blocks.
+  int num_antialiased_text_blks = 0;
+  int num_textured_photo_blks = 0;
 
+  // Enable extended spatial screen-content detection at speed >= 1 and
+  // resolutions > 270p (keeping speed 0 unchanged, and avoiding photo
+  // subtraction or subsampling at <= 270p where a 16x16 grid is too coarse).
+  // Adds anti-aliased text/UI counting, textured-photo penalty, 50%
+  // checkerboard subsampling (speed >= 3), and the speed >= 5 keyframe
+  // fallback on top of the baseline 2..4-color block count.
+  const bool enable_extended_scc_detect =
+      cpi->oxcf.speed >= 1 && AVMMIN(cm->width, cm->height) > 270;
+  const int step = (cpi->oxcf.speed >= 3 && enable_extended_scc_detect) ? 2 : 1;
   for (int r = 0; r + blk_h <= height; r += blk_h) {
-    for (int c = 0; c + blk_w <= width; c += blk_w) {
+    const int init_c = (step == 2 && ((r / blk_h) & 1)) ? blk_w : 0;
+    for (int c = init_c; c + blk_w <= width; c += blk_w * step) {
       int count_buf[256];  // Maximum 256 bins for hbd path.
       const uint16_t *const this_src = src + r * stride + c;
       int n_colors;
       av2_count_colors_highbd(this_src, stride, blk_w, blk_h, bd, NULL,
                               count_buf, &n_colors, NULL);
-      if (n_colors > 1 && n_colors <= color_thresh) {
+      if (n_colors <= 1) continue;
+      if (n_colors <= color_thresh) {
         ++num_low_color_blks;
         struct buf_2d buf;
         buf.stride = stride;
@@ -2522,48 +2575,70 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
         const unsigned int var =
             av2_high_get_sby_perpixel_variance(cpi, &buf, BLOCK_16X16, bd);
         if (var > var_thresh) ++num_low_color_var_blks;
+        if (var >= 4) ++num_high_contrast_blks;
         if (var >= sharp_var_thresh) ++num_sharp_blks;
+      } else if (enable_extended_scc_detect) {
+        if (n_colors <= 24 && has_dense_top4_bins(count_buf)) {
+          struct buf_2d buf;
+          buf.stride = stride;
+          buf.buf = (uint16_t *)this_src;
+          const unsigned int var =
+              av2_high_get_sby_perpixel_variance(cpi, &buf, BLOCK_16X16, bd);
+          if (var >= 64) ++num_antialiased_text_blks;
+        } else if (n_colors > 40) {
+          ++num_textured_photo_blks;
+        }
       }
     }
+  }
+
+  if (step == 2) {
+    num_low_color_blks *= 2;
+    num_low_color_var_blks *= 2;
+    num_high_contrast_blks *= 2;
+    num_sharp_blks *= 2;
+    num_antialiased_text_blks *= 2;
+    num_textured_photo_blks *= 2;
   }
 
   const int64_t area = (int64_t)width * height;
   const int64_t blk_area = (int64_t)blk_h * blk_w;
   // Flag sharp low-color screen/UI/voxel content (> 1/128 ~= 0.78% of frame
-  // area with 2..4 colors and 8-bit per-pixel variance >= 8) or explicit
-  // screen-content tuning so RESIZE_DYNAMIC keeps native resolution.
+  // area with 2..4 colors and 8-bit per-pixel variance >= 8) so
+  // RESIZE_DYNAMIC keeps native resolution.
   cpi->resize_dyn_is_screen_content =
-      (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN) || (force_sc == 1) ||
-      ((int64_t)num_sharp_blks * blk_area * 128 > area);
+      (int64_t)num_sharp_blks * blk_area * 128 > area;
 
-  if (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN) {
-    features->allow_screen_content_tools = features->allow_intrabc = 1;
-    cpi->is_screen_content_type = SCC_FRAME_STRONG;
-    return GOP_SCC_STRONG;
-  }
-  if (force_sc == 0) {
-    features->allow_screen_content_tools = features->allow_intrabc = 0;
-    cpi->is_screen_content_type = SCC_FRAME_NONE;
-    return GOP_SCC_NONE;
-  }
-  if (force_sc == 1) {
-    features->allow_screen_content_tools = features->allow_intrabc = 1;
-    cpi->is_screen_content_type = SCC_FRAME_WEAK;
-    return GOP_SCC_WEAK_NO_PAL;
-  }
-
+  // Penalize counts by 1/16 of textured (> 40-color) blocks so camera sequences
+  // with sparse flat areas stay clean while anti-aliased UI/text still fires.
+  const int net_adjust =
+      num_antialiased_text_blks - num_textured_photo_blks / 16;
+  const int adj_low_color_blks = AVMMAX(0, num_low_color_blks + net_adjust);
+  const int adj_low_color_var_blks =
+      AVMMAX(0, num_low_color_var_blks + net_adjust);
+  const int adj_high_contrast_blks =
+      AVMMAX(0, num_high_contrast_blks + net_adjust);
   const int col_factor = 11;
   const int var_factor = 12;
 
   // Allow looser screen tools at > 1/11 low-color blocks; require > 1/12
   // non-zero-variance low-color blocks for the stricter detector tier.
   const bool allow_sc =
-      (int64_t)num_low_color_blks * blk_area * col_factor > area;
-  const bool strict_sc =
+      (int64_t)adj_low_color_blks * blk_area * col_factor > area;
+  bool strict_sc =
       allow_sc &&
-      ((int64_t)num_low_color_var_blks * blk_area * var_factor > area);
+      ((int64_t)adj_low_color_var_blks * blk_area * var_factor > area);
 
-  features->allow_screen_content_tools = allow_sc;
+  // When the two-pass keyframe trial is disabled (speed >= 5), rescue partial
+  // screen-content keyframes just below the 1/11 threshold if they have > 1/17
+  // high-contrast low-color blocks.
+  if (enable_extended_scc_detect && cpi->oxcf.speed >= 5 &&
+      cm->current_frame.frame_type == KEY_FRAME && !allow_sc &&
+      ((int64_t)adj_high_contrast_blks * blk_area * 17 > area)) {
+    strict_sc = true;
+  }
+
+  features->allow_screen_content_tools = allow_sc || strict_sc;
   features->allow_intrabc = 1;
   if (strict_sc) {
     cpi->is_screen_content_type = SCC_FRAME_STRONG;
@@ -2575,7 +2650,7 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
   }
   cpi->is_screen_content_type = SCC_FRAME_NONE;
   // Require > 2% (1/50) low-color blocks to allow the two-pass keyframe trial.
-  return ((int64_t)num_low_color_blks * blk_area * 50 > area)
+  return ((int64_t)adj_low_color_blks * blk_area * 50 > area)
              ? GOP_SCC_TRIAL_CAND
              : GOP_SCC_NONE;
 }
