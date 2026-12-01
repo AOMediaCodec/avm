@@ -1406,6 +1406,30 @@ void populate_ops_from_config(const OPSConfig *ops_cfg, int xlayer_id,
                                : 1;
       if (ip > op->ops_max_interop) op->ops_max_interop = ip;
     }
+    // ... and by the layout: the number of extended and embedded layers of the
+    // operating point (Annex A, interoperability points)
+    {
+      int max_m = 1, total_m = 0;
+      for (int x = 0; x < op->XCount; x++) {
+        int m = 1;
+        for (int j = 0; j < mcfg->num_xlayers; j++) {
+          if (mcfg->xlayers[j].xlayer_id != op->OpsxLayerID[x]) continue;
+          m = mcfg->xlayers[j].num_embedded_layers;
+          const int sel = opc->mlayer_count[op->OpsxLayerID[x]];
+          if (sel > 0 && sel < m) m = sel;
+        }
+        if (m > max_m) max_m = m;
+        total_m += m;
+      }
+      int layout_ip = 0;
+      if (op->XCount > 4 || max_m > 3 || total_m > 8)
+        layout_ip = 15;
+      else if ((op->XCount > 1 && max_m > 1) || max_m > 2)
+        layout_ip = 2;
+      else if (max_m > 1)
+        layout_ip = 1;
+      if (layout_ip > op->ops_max_interop) op->ops_max_interop = layout_ip;
+    }
 
     // Derive ops_config_idc from the profiles of constituent xlayers
     op->ops_config_idc = derive_config_idc_from_profiles(mcfg, opc->xlayer_map);
