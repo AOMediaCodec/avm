@@ -259,10 +259,6 @@ typedef struct cfg_options {
    *
    */
   unsigned int disable_ml_partition_speed_features;
-  /*!\brief prune partitions for ERP
-   *
-   */
-  unsigned int erp_pruning_level;
   /*!\brief use ml model for erp pruning
    *
    */

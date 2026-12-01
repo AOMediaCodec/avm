@@ -205,10 +205,6 @@ typedef struct {
    */
   bool disable_ml_partition_speed_features;
   /*!
-   * Flag to indicate aggressiveness of erp pruning
-   * */
-  unsigned int erp_pruning_level;
-  /*!
    * Flag to indicate the use of ml model for erp pruning.
    * */
   int use_ml_erp_pruning;
