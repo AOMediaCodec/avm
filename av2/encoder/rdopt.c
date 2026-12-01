@@ -7470,7 +7470,8 @@ void av2_rd_pick_intra_mode_sb(const struct AV2_COMP *cpi, ThreadData *td,
     skip_ibc_search =
         !cm->features.allow_screen_content_tools && all_intra && (nz <= 0);
   }
-  const MB_MODE_INFO *const cached_mode = get_reusable_intra_mode_cache(x);
+  const MB_MODE_INFO *const cached_mode = get_reusable_intra_mode_cache(
+      x, cpi->sf.intra_sf.reuse_intra_mode_cache_on_revisit);
   if (cached_mode != NULL &&
       !cached_mode->use_intrabc[xd->tree_type == CHROMA_PART]) {
     skip_ibc_search = 1;
