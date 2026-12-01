@@ -118,6 +118,8 @@ typedef struct XLayerEncConfig {
   // Atlas layout position in composite canvas (-1 = auto)
   int atlas_pos_x;
   int atlas_pos_y;
+  // Atlas segment ID of this xlayer in the global LCR (-1 = the xlayer index)
+  int atlas_segment_id;
   // Input source reference (for multi-source encoding)
   char input_source_name[MAX_SOURCE_NAME_LEN];  // references InputSourceConfig
   int input_source_idx;  // resolved index into input_sources[] (-1 = own file)
@@ -248,6 +250,7 @@ static inline void xlayer_config_init(MultiXLayerConfig *cfg) {
     cfg->xlayers[i].add_sef_for_hidden_frames = -1;
     cfg->xlayers[i].atlas_pos_x = -1;
     cfg->xlayers[i].atlas_pos_y = -1;
+    cfg->xlayers[i].atlas_segment_id = -1;
     cfg->xlayers[i].input_source_idx = -1;
     cfg->xlayers[i].profile = MAIN_420_10_IP2;
     cfg->xlayers[i].level = SEQ_LEVEL_4_0;
