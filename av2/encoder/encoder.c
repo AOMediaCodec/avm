@@ -441,10 +441,6 @@ void av2_init_seq_coding_tools(AV2_COMP *cpi, SequenceHeader *seq,
       seq->still_picture || tool_cfg->monotonic_output_order;
   seq->force_screen_content_tools = 2;
   seq->force_integer_mv = 2;
-  if (seq->still_picture && seq->single_picture_header_flag) {
-    seq->force_screen_content_tools = 2;
-    seq->force_integer_mv = 2;
-  }
   if (oxcf->kf_cfg.sframe_type == RAS_FRAME)
     seq->order_hint_info.order_hint_bits_minus_1 =
         DEFAULT_EXPLICIT_ORDER_HINT_BITS - 1;  // 7
@@ -1213,12 +1209,6 @@ static void set_intrabc_tools(struct AV2_COMP *cpi) {
     features->allow_global_intrabc =
         (kf_cfg->enable_intrabc_ext != 2) && frame_is_intra_only(cm);
     features->allow_local_intrabc = !!kf_cfg->enable_intrabc_ext;
-    // On intra frames, allow_global_intrabc == 0 implies allow_local_intrabc
-    // == 1 in the bitstream. Turn off IntraBC if neither can be used.
-    if (frame_is_intra_only(cm) && !features->allow_global_intrabc &&
-        !features->allow_local_intrabc) {
-      features->allow_intrabc = 0;
-    }
   }
   if (features->allow_intrabc) {
     set_max_bvp_drl_bits(cpi);
@@ -2292,22 +2282,6 @@ static void set_mv_search_params(AV2_COMP *cpi) {
   }
 }
 
-// counts_1: Counts of blocks with no more than color_thresh colors.
-// counts_2: Counts of blocks with no more than color_thresh colors and
-// variance larger than var_thresh.
-static void set_hole_fill_decision(AV2_COMP *cpi, int width, int height,
-                                   int blk_w, int blk_h, int counts_1,
-                                   int counts_2) {
-  (void)width;
-  (void)height;
-  (void)blk_w;
-  (void)blk_h;
-  (void)counts_1;
-  (void)counts_2;
-  AV2_COMMON *const cm = &cpi->common;
-  cm->seq_params.enable_tip_hole_fill = 1;
-}
-
 static void subtract_average_c(uint16_t *src, int16_t *dst, int width,
                                int height, int round_offset, int num_pel_log2) {
   int sum = round_offset;
@@ -2491,21 +2465,22 @@ void av2_set_downsample_filter_options(AV2_COMP *cpi) {
   }
 }
 
-void av2_set_screen_content_options(AV2_COMP *cpi, FeatureFlags *features) {
+GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
+                                           FeatureFlags *features) {
   const AV2_COMMON *const cm = &cpi->common;
+  const uint8_t force_sc = cm->seq_params.force_screen_content_tools;
   if (cpi->oxcf.mode == REALTIME) {
     features->allow_screen_content_tools =
-        cm->seq_params.force_screen_content_tools == 2
-            ? (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN)
-            : cm->seq_params.force_screen_content_tools;
+        force_sc == 2 ? (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN)
+                      : (force_sc != 0);
     features->allow_intrabc =
         features->allow_screen_content_tools && cpi->oxcf.kf_cfg.enable_intrabc;
-    features->is_scc_content_by_detector = features->allow_screen_content_tools;
-    cpi->allow_sc_kf_trial = false;  // Keyframe trial is GOOD-mode only.
+    cpi->is_screen_content_type = features->allow_screen_content_tools
+                                      ? SCC_FRAME_STRONG
+                                      : SCC_FRAME_NONE;
     cpi->resize_dyn_is_screen_content =
-        (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN) ||
-        (cm->seq_params.force_screen_content_tools == 1);
-    return;
+        (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN) || (force_sc == 1);
+    return features->allow_screen_content_tools ? GOP_SCC_STRONG : GOP_SCC_NONE;
   }
   // Estimate if the source frame is screen content, based on the portion of
   // blocks that have few luma colors.
@@ -2524,89 +2499,85 @@ void av2_set_screen_content_options(AV2_COMP *cpi, FeatureFlags *features) {
   // separates discrete UI/text/voxel edges (var >= 8) from smooth 1-LSB sky or
   // wall gradients in natural video (var < 4).
   const unsigned int sharp_var_thresh = 8;
-  // Counts of blocks with no more than color_thresh colors.
-  int counts_1 = 0;
-  // Counts of blocks with no more than color_thresh colors and variance larger
-  // than var_thresh.
-  int counts_2 = 0;
+  // Counts of blocks with 2..color_thresh colors.
+  int num_low_color_blks = 0;
+  // Counts of blocks with 2..color_thresh colors and variance > var_thresh.
+  int num_low_color_var_blks = 0;
   // Counts of blocks with 2..color_thresh colors and sharp contrast
   // (var >= sharp_var_thresh).
-  int counts_sharp = 0;
+  int num_sharp_blks = 0;
 
   for (int r = 0; r + blk_h <= height; r += blk_h) {
     for (int c = 0; c + blk_w <= width; c += blk_w) {
-      int count_buf[1 << 8];  // Maximum (1 << 8) bins for hbd path.
+      int count_buf[256];  // Maximum 256 bins for hbd path.
       const uint16_t *const this_src = src + r * stride + c;
       int n_colors;
       av2_count_colors_highbd(this_src, stride, blk_w, blk_h, bd, NULL,
                               count_buf, &n_colors, NULL);
       if (n_colors > 1 && n_colors <= color_thresh) {
-        ++counts_1;
+        ++num_low_color_blks;
         struct buf_2d buf;
         buf.stride = stride;
         buf.buf = (uint16_t *)this_src;
         const unsigned int var =
             av2_high_get_sby_perpixel_variance(cpi, &buf, BLOCK_16X16, bd);
-        if (var > var_thresh) ++counts_2;
-        if (var >= sharp_var_thresh) ++counts_sharp;
+        if (var > var_thresh) ++num_low_color_var_blks;
+        if (var >= sharp_var_thresh) ++num_sharp_blks;
       }
     }
+  }
+
+  const int64_t area = (int64_t)width * height;
+  const int64_t blk_area = (int64_t)blk_h * blk_w;
+  // Flag sharp low-color screen/UI/voxel content (> 1/128 ~= 0.78% of frame
+  // area with 2..4 colors and 8-bit per-pixel variance >= 8) or explicit
+  // screen-content tuning so RESIZE_DYNAMIC keeps native resolution.
+  cpi->resize_dyn_is_screen_content =
+      (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN) || (force_sc == 1) ||
+      ((int64_t)num_sharp_blks * blk_area * 128 > area);
+
+  if (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN) {
+    features->allow_screen_content_tools = features->allow_intrabc = 1;
+    cpi->is_screen_content_type = SCC_FRAME_STRONG;
+    return GOP_SCC_STRONG;
+  }
+  if (force_sc == 0) {
+    features->allow_screen_content_tools = features->allow_intrabc = 0;
+    cpi->is_screen_content_type = SCC_FRAME_NONE;
+    return GOP_SCC_NONE;
+  }
+  if (force_sc == 1) {
+    features->allow_screen_content_tools = features->allow_intrabc = 1;
+    cpi->is_screen_content_type = SCC_FRAME_WEAK;
+    return GOP_SCC_WEAK_NO_PAL;
   }
 
   const int col_factor = 11;
   const int var_factor = 12;
 
-  // The threshold values are selected experimentally.
-  features->allow_screen_content_tools =
-      counts_1 * blk_h * blk_w * col_factor > width * height;
-  // IntraBC would force loop filters off, so we use more strict rules that also
-  // requires that the block has high variance.
-  features->allow_intrabc =
-      features->allow_screen_content_tools &&
-      counts_2 * blk_h * blk_w * var_factor > width * height;
+  // Allow looser screen tools at > 1/11 low-color blocks; require > 1/12
+  // non-zero-variance low-color blocks for the stricter detector tier.
+  const bool allow_sc =
+      (int64_t)num_low_color_blks * blk_area * col_factor > area;
+  const bool strict_sc =
+      allow_sc &&
+      ((int64_t)num_low_color_var_blks * blk_area * var_factor > area);
 
-  // Stricter detector check (2..4 colors and var > 0 in > 1/12 of the frame),
-  // unlike the looser color-only allow_screen_content_tools check (> 1/11).
-  // Passing frames allow palette directly; looser-only keyframes still run the
-  // two-pass trial in av2_determine_sc_tools_with_encoding().
-  features->is_scc_content_by_detector =
-      features->allow_screen_content_tools &&
-      counts_2 * blk_h * blk_w * var_factor > width * height;
-
-  // Require > 2% (1/50) low-color 16x16 blocks to run the two-pass keyframe
-  // palette trial (int64_t avoids 32-bit overflow on >= 43 MP frames).
-  cpi->allow_sc_kf_trial =
-      (cm->seq_params.force_screen_content_tools == 2) &&
-      ((int64_t)counts_1 * blk_h * blk_w * 50 > (int64_t)width * height);
-
-  // Flag sharp low-color screen/UI/voxel content (> 1/128 ~= 0.78% of frame
-  // area with 2..4 colors and 8-bit per-pixel variance >= 8) or explicit
-  // screen-content tuning so RESIZE_DYNAMIC keeps native resolution.
-  cpi->resize_dyn_is_screen_content =
-      (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN) ||
-      (cm->seq_params.force_screen_content_tools == 1) ||
-      ((int64_t)counts_sharp * blk_h * blk_w * 128 > (int64_t)width * height);
-
-  if (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN) {
-    features->allow_screen_content_tools = features->allow_intrabc =
-        features->is_scc_content_by_detector = 1;
-    return;
+  features->allow_screen_content_tools = allow_sc;
+  features->allow_intrabc = 1;
+  if (strict_sc) {
+    cpi->is_screen_content_type = SCC_FRAME_STRONG;
+    return GOP_SCC_STRONG;
   }
-
-  if (cm->seq_params.force_screen_content_tools > 0) {
-    features->allow_intrabc = 1;
-    return;
+  if (allow_sc) {
+    cpi->is_screen_content_type = SCC_FRAME_WEAK;
+    return GOP_SCC_WEAK_NO_PAL;
   }
-  if (cm->seq_params.force_screen_content_tools != 2) {
-    features->allow_screen_content_tools = features->allow_intrabc =
-        cm->seq_params.force_screen_content_tools;
-    return;
-  }
-
-  if (frame_is_intra_only(cm) && cm->seq_params.enable_tip) {
-    set_hole_fill_decision(cpi, width, height, blk_w, blk_h, counts_1,
-                           counts_2);
-  }
+  cpi->is_screen_content_type = SCC_FRAME_NONE;
+  // Require > 2% (1/50) low-color blocks to allow the two-pass keyframe trial.
+  return ((int64_t)num_low_color_blks * blk_area * 50 > area)
+             ? GOP_SCC_TRIAL_CAND
+             : GOP_SCC_NONE;
 }
 
 int av2_is_unfiltered_source_resize_dyn_sc(AV2_COMP *cpi) {
@@ -5287,24 +5258,19 @@ static int encode_frame_to_data_rate(AV2_COMP *cpi, size_t *size, uint8_t *dest,
 #if CONFIG_COLLECT_COMPONENT_TIMING
   start_timing(cpi, encode_frame_to_data_rate_time);
 #endif
-  av2_set_screen_content_options(cpi, features);
-  if (cm->current_frame.frame_type != KEY_FRAME) {
-    // the current kf_allow_sc_tools will be considered when we set
-    // allow_screen_content_tools flag for arf frames, in order to reduce
-    // the chances that could be missed detection as screen content.
-    if (frame_is_kf_gf_arf(cpi)) {
-      features->allow_screen_content_tools |= features->kf_allow_sc_tools;
-      cpi->resize_dyn_is_screen_content |= cpi->kf_resize_dyn_is_sc;
-    }
-  } else {
-    features->kf_allow_sc_tools = features->allow_screen_content_tools;
+  const GopSccLevel detect_level =
+      av2_set_screen_content_options(cpi, features);
+  if (cm->current_frame.frame_type == KEY_FRAME) {
+    cpi->kf_scc_level = detect_level;
     cpi->kf_resize_dyn_is_sc = cpi->resize_dyn_is_screen_content;
-  }
-  cpi->is_screen_content_type = features->allow_screen_content_tools;
-  if (!cpi->seq_params_locked && cpi->is_screen_content_type &&
-      oxcf->part_cfg.enable_ext_partitions) {
-    cm->seq_params.enable_ext_partitions = 1;
-    cpi->sf.part_sf.disable_ext_partitions = false;
+  } else if (frame_is_kf_gf_arf(cpi)) {
+    cpi->resize_dyn_is_screen_content |= cpi->kf_resize_dyn_is_sc;
+    if (cpi->kf_scc_level >= GOP_SCC_WEAK_NO_PAL) {
+      features->allow_screen_content_tools = 1;
+      if (cpi->is_screen_content_type == SCC_FRAME_NONE) {
+        cpi->is_screen_content_type = SCC_FRAME_WEAK;
+      }
+    }
   }
   set_intrabc_tools(cpi);
   const bool compute_ds_filter =
