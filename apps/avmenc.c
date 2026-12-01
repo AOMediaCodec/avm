@@ -343,7 +343,6 @@ const arg_def_t *av2_key_val_args[] = {
   &g_av2_codec_arg_defs.enable_warped_motion,
   &g_av2_codec_arg_defs.enable_warp_extend,
   &g_av2_codec_arg_defs.enable_wiener_nonsep,
-  &g_av2_codec_arg_defs.erp_pruning_level,
   &g_av2_codec_arg_defs.explicit_ref_frame_map,
   &g_av2_codec_arg_defs.film_grain_test,
   &g_av2_codec_arg_defs.force_video_mode,
@@ -539,7 +538,6 @@ static void init_config(cfg_options_t *config) {
   config->enable_uneven_4way_partitions = 1;
   config->disable_ml_transform_speed_features = 0;
   config->disable_ml_partition_speed_features = 1;
-  config->erp_pruning_level = 5;
   // ML-based partition pruning is on by default
   config->use_ml_erp_pruning = 2;
   config->enable_ext_partitions = 1;
