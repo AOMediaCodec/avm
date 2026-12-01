@@ -219,6 +219,9 @@
 #define RESIZE_DYN_ANISO_LOWRES_SYN_QREF 0.60
 #define RESIZE_DYN_ANISO_LOWRES_SYN_MAX_MID 12.0
 #define RESIZE_DYN_ANISO_LOWRES_SYN_MAX_COARSE 16.0
+#define RESIZE_DYN_HALF_SPATIAL_MINQP 205
+#define RESIZE_DYN_HALF_SPATIAL_REL_THRESH 0.32
+#define RESIZE_DYN_HALF_SPATIAL_HOLD_MULT 1.35
 
 // This function is used to compute the resolution for low delay mode
 static uint8_t get_resolution_ratio_pattern1(const int display_order_hint) {
@@ -3876,7 +3879,7 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
     }
   }
 
-  const uint8_t iso_R = chosen_R;
+  uint8_t iso_R = chosen_R;
   if (oxcf->resize_cfg.resize_aniso_allowed) {
     const uint8_t prev_ah = from_keyframe ? 0 : cpi->resize_dyn_prev_aniso_h;
     const uint8_t prev_av = from_keyframe ? 0 : cpi->resize_dyn_prev_aniso_v;
@@ -3913,6 +3916,46 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
       chosen_L_v = lv;
       chosen_R = rh;
       chosen_R_v = rv;
+    }
+  }
+
+  // Coarse-QP 1080p+ 1/2x (d=16) spatial-floor fallback: at very low
+  // bits-per-pixel on stationary/soft 1080p+ scenes, intermediate fractional
+  // scales are blocked by static-background MC gates and lose on
+  // cross-scale/syntax overhead, whereas GOP-coherent 1/2x scaling (with KF
+  // co-scaling) cuts pixel/syntax overhead by 4x and improves RD efficiency
+  // whenever 1/2x round-trip distortion is a small fraction of
+  // base_thresh_pre * Qstep^2(d=16).
+  if (chosen_L == SCALE_NUMERATOR && chosen_R == SCALE_NUMERATOR &&
+      chosen_L_v == SCALE_NUMERATOR && chosen_R_v == SCALE_NUMERATOR &&
+      (double)pel_count >= RESIZE_DYNAMIC_REF_PELS &&
+      max_grp_qindex >= RESIZE_DYN_HALF_SPATIAL_MINQP + qp_offset_pre &&
+      (from_keyframe || prev_denom == SCALE_NUMERATOR * 2)) {
+    const int d_half = SCALE_NUMERATOR * 2;
+    double dist16 = 0.0, ratio16 = 0.0;
+    int have_16 = 0;
+    if (d_eval[d_half] && !d_pruned[d_half]) {
+      dist16 = avg_dist_arr[d_half];
+      ratio16 = avg_ratio_arr[d_half];
+      have_16 = 1;
+    } else {
+      have_16 = eval_subgop_aniso_pair(&eval_ctx, d_half, d_half, 0, num_probes,
+                                       /*luma_only=*/0, &dist16, &ratio16);
+    }
+    if (have_16) {
+      const double entry_thr =
+          RESIZE_DYN_HALF_SPATIAL_REL_THRESH * base_thresh_pre;
+      const double eff_thr =
+          from_keyframe ? entry_thr
+                        : (entry_thr * RESIZE_DYN_HALF_SPATIAL_HOLD_MULT);
+      if (ratio16 < eff_thr) {
+        chosen_L = chosen_R = (uint8_t)d_half;
+        chosen_L_v = chosen_R_v = (uint8_t)d_half;
+        iso_R = (uint8_t)d_half;
+        allow_highres_coscale = 1;
+        first_seg_ratio_at_chosen = ratio16;
+        kf_q_thresh = AVMMAX(kf_q_thresh, eff_thr);
+      }
     }
   }
 
