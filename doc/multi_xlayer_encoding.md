@@ -173,6 +173,7 @@ Each entry in the `xlayers` array configures one extended layer:
 | `full_range_flag` | int | -1 | Full range flag. -1 = not signaled. |
 | `atlas_pos_x` | int | -1 | X position in atlas canvas (required for shared source mode) |
 | `atlas_pos_y` | int | -1 | Y position in atlas canvas |
+| `atlas_segment_id` | int | -1 | Atlas segment ID of this xlayer (0-255) in the global LCR and, when set, in the atlas label info. -1 = the xlayer index. The global LCR links the layers to the atlas segments only with an Enhanced atlas and `local_lcr` disabled |
 | `codec_controls` | array | `[]` | Generic codec controls applied after encoder init (see [Codec Controls](#codec-controls)) |
 
 ### Embedded Layers (MLayers)
