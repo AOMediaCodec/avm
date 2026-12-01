@@ -813,6 +813,12 @@ void av2_determine_sc_tools_with_encoding(AV2_COMP *cpi, const int q_orig) {
   const int is_key_frame = cm->current_frame.frame_type == KEY_FRAME;
   // Inter frames reuse the preceding keyframe's cpi->kf_scc_level.
   if (!is_key_frame) return;
+  if (cpi->sf.intra_sf.disable_palette) {
+    if (cpi->kf_scc_level == GOP_SCC_TRIAL_CAND) {
+      cpi->kf_scc_level = GOP_SCC_NONE;
+    }
+    return;
+  }
   const int orig_allow_sc = cm->features.allow_screen_content_tools;
   const int orig_allow_intrabc = cm->features.allow_intrabc;
   const SccFrameLevel orig_scc_type = cpi->is_screen_content_type;
