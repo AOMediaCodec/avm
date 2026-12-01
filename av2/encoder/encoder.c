@@ -3978,17 +3978,6 @@ static void bru_cyclic_refresh_postencode(AV2_COMP *const cpi) {
   }
 }
 
-/*!\brief Encode a frame without the recode loop, usually used in one-pass
- * encoding.
- *
- * \ingroup high_level_algo
- *
- * \param[in]    cpi             Top-level encoder structure
- *
- * \return Returns a value to indicate if the encoding is done successfully.
- * \retval #AVM_CODEC_OK
- * \retval #AVM_CODEC_ERROR
- */
 static void get_non_recode_scaler_params(const AV2_COMMON *cm,
                                          const YV12_BUFFER_CONFIG *unscaled,
                                          InterpFilter *filter_scaler,
@@ -4028,6 +4017,17 @@ static YV12_BUFFER_CONFIG *scale_vmaf_source_if_required(
 }
 #endif
 
+/*!\brief Encode a frame without the recode loop, usually used in one-pass
+ * encoding.
+ *
+ * \ingroup high_level_algo
+ *
+ * \param[in]    cpi             Top-level encoder structure
+ *
+ * \return Returns a value to indicate if the encoding is done successfully.
+ * \retval #AVM_CODEC_OK
+ * \retval #AVM_CODEC_ERROR
+ */
 static int encode_without_recode(AV2_COMP *cpi) {
   AV2_COMMON *const cm = &cpi->common;
   const QuantizationCfg *const q_cfg = &cpi->oxcf.q_cfg;
