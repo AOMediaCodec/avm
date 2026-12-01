@@ -369,6 +369,12 @@ static int parse_xlayer_entry(const cJSON *entry, XLayerEncConfig *xlcfg) {
   // Atlas layout position
   xlcfg->atlas_pos_x = json_get_int(entry, "atlas_pos_x", -1);
   xlcfg->atlas_pos_y = json_get_int(entry, "atlas_pos_y", -1);
+  xlcfg->atlas_segment_id = json_get_int(entry, "atlas_segment_id", -1);
+  if (xlcfg->atlas_segment_id > 255) {
+    fprintf(stderr, "Error: xlayer %d atlas_segment_id %d out of range 0..255\n",
+            xlcfg->xlayer_id, xlcfg->atlas_segment_id);
+    return -1;
+  }
 
   // Scaling modes for embedded layers (flat array format)
   const cJSON *scaling =
@@ -596,6 +602,7 @@ static int parse_xlayer_entry(const cJSON *entry, XLayerEncConfig *xlcfg) {
       "add_sef_for_hidden_frames",
       "atlas_pos_x",
       "atlas_pos_y",
+      "atlas_segment_id",
       "scaling_mode",
       "embedded_layers",
       "codec_controls",
@@ -1161,6 +1168,13 @@ static int validate_conformance(const MultiXLayerConfig *cfg) {
               (int)MAIN_420_10_IP2);
       err = 1;
     }
+  }
+  if (cfg->enable_atlas && cfg->atlas_mode == ENHANCED_ATLAS &&
+      cfg->enable_local_lcr) {
+    fprintf(stderr,
+            "Warning: the layers are not linked to atlas segments in the LCR "
+            "while local LCRs are enabled (set \"local_lcr\": {\"enable\": "
+            "false} to write the link in the global LCR)\n");
   }
   // OBU requirements for the interoperability point of the profile (taken from
   // the lowest profile used: that is the point the stream claims).

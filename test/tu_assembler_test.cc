@@ -878,8 +878,11 @@ TEST(TUAssembler, PopulateAtlasEnhancedExplicit2x2) {
   EXPECT_EQ(atlas.valid, 1);
   EXPECT_EQ(atlas.atlas_segment_mode_idc, ENHANCED_ATLAS);
 
-  // Grid should be 2 columns x 2 rows
-  EXPECT_EQ(atlas.ats_reg_params.ats_uniform_spacing_flag, 0);
+  // Grid should be 2 columns x 2 rows; all regions have the same size, so the
+  // grid is signalled as uniform
+  EXPECT_EQ(atlas.ats_reg_params.ats_uniform_spacing_flag, 1);
+  EXPECT_EQ(atlas.ats_reg_params.ats_region_width_minus_1, 959);
+  EXPECT_EQ(atlas.ats_reg_params.ats_region_height_minus_1, 539);
   EXPECT_EQ(atlas.ats_reg_params.ats_num_region_columns_minus_1, 1);
   EXPECT_EQ(atlas.ats_reg_params.ats_num_region_rows_minus_1, 1);
   EXPECT_EQ(atlas.ats_reg_params.ats_column_width_minus_1[0], 959);
@@ -903,6 +906,87 @@ TEST(TUAssembler, PopulateAtlasEnhancedExplicit2x2) {
   // Segment 2 at col=0,row=1
   EXPECT_EQ(atlas.ats_reg_seg_map.ats_top_left_region_column[2], 0);
   EXPECT_EQ(atlas.ats_reg_seg_map.ats_top_left_region_row[2], 1);
+}
+
+TEST(TUAssembler, GlobalLcrLinksLayersToAtlasSegments) {
+  int ids[] = { 0, 1, 2 };
+  MultiXLayerConfig cfg;
+  MakeMinimalConfig(&cfg, 3, ids);
+  cfg.enable_atlas = 1;
+  cfg.atlas_mode = ENHANCED_ATLAS;
+  cfg.enable_local_lcr = 0;
+
+  GlobalLayerConfigurationRecord glcr;
+  AtlasSegmentInfo atlas;
+  populate_global_lcr_from_config(&cfg, &glcr);
+  populate_atlas_from_config(&cfg, &atlas);
+  EXPECT_EQ(glcr.lcr_global_atlas_id_present_flag, 1);
+  EXPECT_EQ(glcr.lcr_global_atlas_id, atlas.atlas_segment_id);
+  for (int i = 0; i < 3; i++) {
+    EXPECT_EQ(glcr.xlayer_info[i].lcr_xlayer_atlas_segment_id, i);
+    EXPECT_EQ(glcr.xlayer_info[i].mlayer_params.lcr_layer_atlas_segment_id[0],
+              i);
+  }
+
+  // Explicit segment IDs: LCR link and the IDs signalled in the atlas agree
+  for (int i = 0; i < 3; i++) cfg.xlayers[i].atlas_segment_id = 2 - i;
+  populate_global_lcr_from_config(&cfg, &glcr);
+  populate_atlas_from_config(&cfg, &atlas);
+  EXPECT_EQ(atlas.ats_label_seg.ats_signalled_atlas_segment_ids_flag, 1);
+  for (int i = 0; i < 3; i++) {
+    EXPECT_EQ(glcr.xlayer_info[i].mlayer_params.lcr_layer_atlas_segment_id[0],
+              2 - i);
+    EXPECT_EQ(atlas.ats_label_seg.AtlasSegmentIndexToID[i], 2 - i);
+  }
+
+  // Local LCRs enabled: no link
+  cfg.enable_local_lcr = 1;
+  populate_global_lcr_from_config(&cfg, &glcr);
+  EXPECT_EQ(glcr.lcr_global_atlas_id_present_flag, 0);
+
+  // No atlas: no link
+  cfg.enable_local_lcr = 0;
+  cfg.enable_atlas = 0;
+  populate_global_lcr_from_config(&cfg, &glcr);
+  EXPECT_EQ(glcr.lcr_global_atlas_id_present_flag, 0);
+}
+
+TEST(TUAssembler, PopulateAtlasEnhancedRasterGridIsSimple) {
+  int ids[] = { 0, 1, 2, 3 };
+  MultiXLayerConfig cfg;
+  MakeMinimalConfig(&cfg, 4, ids);
+  cfg.enable_atlas = 1;
+  cfg.atlas_mode = ENHANCED_ATLAS;
+  cfg.atlas_uniform_spacing = 0;
+  for (int i = 0; i < 4; i++) {
+    cfg.xlayers[i].width = 320;
+    cfg.xlayers[i].height = 268;
+    cfg.xlayers[i].atlas_pos_x = (i % 2) * 320;
+    cfg.xlayers[i].atlas_pos_y = (i / 2) * 268;
+  }
+  AtlasSegmentInfo atlas;
+  populate_atlas_from_config(&cfg, &atlas);
+  EXPECT_EQ(atlas.ats_reg_params.ats_uniform_spacing_flag, 1);
+  EXPECT_EQ(atlas.ats_reg_params.ats_region_width_minus_1, 319);
+  EXPECT_EQ(atlas.ats_reg_params.ats_region_height_minus_1, 267);
+  EXPECT_EQ(atlas.ats_reg_seg_map.ats_single_region_per_atlas_segment_flag, 1);
+
+  // A layer out of raster order needs the explicit mapping
+  cfg.xlayers[1].atlas_pos_x = 0;
+  cfg.xlayers[1].atlas_pos_y = 268;
+  cfg.xlayers[2].atlas_pos_x = 320;
+  cfg.xlayers[2].atlas_pos_y = 0;
+  populate_atlas_from_config(&cfg, &atlas);
+  EXPECT_EQ(atlas.ats_reg_seg_map.ats_single_region_per_atlas_segment_flag, 0);
+
+  // Regions of different widths: not uniform
+  cfg.xlayers[1].atlas_pos_x = 320;
+  cfg.xlayers[1].atlas_pos_y = 0;
+  cfg.xlayers[2].atlas_pos_x = 0;
+  cfg.xlayers[2].atlas_pos_y = 268;
+  cfg.xlayers[1].width = 640;
+  populate_atlas_from_config(&cfg, &atlas);
+  EXPECT_EQ(atlas.ats_reg_params.ats_uniform_spacing_flag, 0);
 }
 
 TEST(TUAssembler, PopulateAtlasMultistream) {

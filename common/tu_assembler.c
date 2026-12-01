@@ -1173,6 +1173,10 @@ static int derive_aggregate_level(const MultiXLayerConfig *mcfg,
 
 // Apply scaling mode to a dimension, returning the scaled size.
 // Uses round-up division to match the encoder's internal scaling behavior.
+// atlas_segment_id of the atlas OBU written by populate_atlas_from_config();
+// the global LCR names it in lcr_global_atlas_id.
+#define ATLAS_OBU_SEGMENT_ID 1
+
 void populate_global_lcr_from_config(const MultiXLayerConfig *mcfg,
                                      GlobalLayerConfigurationRecord *glcr) {
   memset(glcr, 0, sizeof(*glcr));
@@ -1194,6 +1198,19 @@ void populate_global_lcr_from_config(const MultiXLayerConfig *mcfg,
   glcr->lcr_dependent_xlayers_flag = mcfg->lcr_dependent_xlayers_flag;
   glcr->lcr_doh_constraint_flag = mcfg->lcr_doh_constraint_flag;
   glcr->lcr_seq_profile_tier_level_info_present_flag = 1;
+
+  // Enhanced atlas: say which atlas segment each layer fills. The atlas has one
+  // segment per xlayer, in xlayer order (see populate_atlas_from_config()).
+  // (Not with local LCRs: a local LCR repeats the xlayer info of the global
+  // one, and its lcr_local_atlas_id would name an atlas on its own xlayer, not
+  // the global atlas.)
+  const int atlas_link = mcfg->enable_atlas &&
+                         mcfg->atlas_mode == ENHANCED_ATLAS &&
+                         !mcfg->enable_local_lcr;
+  if (atlas_link) {
+    glcr->lcr_global_atlas_id_present_flag = 1;
+    glcr->lcr_global_atlas_id = ATLAS_OBU_SEGMENT_ID;
+  }
 
   // Derive aggregate configuration_idc from all xlayers
   glcr->aggregate_ptl.lcr_config_idc =
@@ -1271,6 +1288,13 @@ void populate_global_lcr_from_config(const MultiXLayerConfig *mcfg,
       ml->TLayerCount[0] = xl->num_temporal_layers;
       ml->lcr_tlayer_map[0] = (1 << xl->num_temporal_layers) - 1;
       ml->lcr_same_sh_max_resolution_flag[0] = 1;
+    }
+
+    if (atlas_link) {
+      const int seg = xl->atlas_segment_id >= 0 ? xl->atlas_segment_id : i;
+      xinfo->lcr_xlayer_atlas_segment_id = seg;
+      for (int m = 0; m < xinfo->mlayer_params.MLayerCount; m++)
+        xinfo->mlayer_params.lcr_layer_atlas_segment_id[m] = seg;
     }
 
     // Seq profile/tier/level info
@@ -1426,15 +1450,15 @@ void populate_atlas_from_config(const MultiXLayerConfig *mcfg,
 
   atlas->valid = 1;
   atlas->obu_xlayer_id = GLOBAL_XLAYER_ID;
-  // Note: whether this atlas is used depends on the LCR. See
-  // tu_assembler_write_global_lcr() for lcr_global_atlas_id_present_flag (and
-  // tu_assembler_write_local_lcr() for lcr_local_atlas_id_present_flag). While
-  // the flag is 0 (the default, intended), the ATS with atlas_segment_id = 1
-  // is not used even though it is coded into the bitstream: no LCR refers to
-  // it, so no atlas is activated for the extended layers. If an MSDO is used
-  // and this atlas is mode 3 or 4, the decoder may use it as the first valid
-  // atlas in its list (not selected by atlas_segment_id).
-  atlas->atlas_segment_id = 1;
+  // Note: whether this atlas is used depends on the LCR. The global LCR
+  // names it in lcr_global_atlas_id when populate_global_lcr_from_config()
+  // writes the atlas link (Enhanced atlas, local LCRs disabled). Without the
+  // link (lcr_global_atlas_id_present_flag = 0) the ATS with this
+  // atlas_segment_id is coded into the bitstream but not used: no LCR refers
+  // to it, so no atlas is activated for the extended layers. If an MSDO is
+  // used and this atlas is mode 3 or 4, the decoder may use it as the first
+  // valid atlas in its list (not selected by atlas_segment_id).
+  atlas->atlas_segment_id = ATLAS_OBU_SEGMENT_ID;
   atlas->atlas_segment_mode_idc = mcfg->atlas_mode;
 
   const int n = mcfg->num_xlayers;
@@ -1547,6 +1571,22 @@ void populate_atlas_from_config(const MultiXLayerConfig *mcfg,
         reg->ats_row_height_minus_1[r] = row_h[r] - 1;
       reg->NumRegionsInAtlas = num_cols * num_rows;
 
+      // All regions of the same size, without gaps: signal the grid as uniform
+      int uniform = 1;
+      for (int c = 0; c < num_cols; c++) {
+        if (col_w[c] != col_w[0] || col_x[c] != c * col_w[0]) uniform = 0;
+      }
+      for (int r = 0; r < num_rows; r++) {
+        if (row_h[r] != row_h[0] || row_y[r] != r * row_h[0]) uniform = 0;
+      }
+      if (uniform) {
+        reg->ats_uniform_spacing_flag = 1;
+        reg->ats_region_width_minus_1 = col_w[0] - 1;
+        reg->ats_region_height_minus_1 = row_h[0] - 1;
+        reg->AtlasWidth = col_w[0] * num_cols;
+        reg->AtlasHeight = row_h[0] * num_rows;
+      }
+
       // Use explicit region-to-segment mapping since not all grid cells
       // may be occupied (e.g., 3 regions in a 2x2 grid).
       atlas->ats_reg_seg_map.ats_single_region_per_atlas_segment_flag = 0;
@@ -1581,10 +1621,38 @@ void populate_atlas_from_config(const MultiXLayerConfig *mcfg,
         atlas->ats_reg_seg_map.ats_bottom_right_region_column[i] = col_idx;
         atlas->ats_reg_seg_map.ats_bottom_right_region_row[i] = row_idx;
       }
+
+      // One region per segment, every region used, segments in raster order:
+      // the mapping needs no signalling
+      int raster = (n == num_cols * num_rows);
+      for (int i = 0; raster && i < n; i++) {
+        const struct AtlasRegionToSegmentMapping *m = &atlas->ats_reg_seg_map;
+        if (m->ats_top_left_region_row[i] * num_cols +
+                m->ats_top_left_region_column[i] !=
+            i)
+          raster = 0;
+      }
+      if (raster)
+        atlas->ats_reg_seg_map.ats_single_region_per_atlas_segment_flag = 1;
     }
 
-    // No signalled segment IDs
+    // Segment IDs: the xlayer index unless a layer asks for another one
+    // ("atlas_segment_id"), in which case all IDs are signalled
     atlas->ats_label_seg.ats_signalled_atlas_segment_ids_flag = 0;
+    for (int i = 0; i < n; i++) {
+      if (mcfg->xlayers[i].atlas_segment_id >= 0)
+        atlas->ats_label_seg.ats_signalled_atlas_segment_ids_flag = 1;
+    }
+    if (atlas->ats_label_seg.ats_signalled_atlas_segment_ids_flag) {
+      for (int i = 0; i < n; i++) {
+        const int id = mcfg->xlayers[i].atlas_segment_id >= 0
+                           ? mcfg->xlayers[i].atlas_segment_id
+                           : i;
+        atlas->ats_label_seg.ats_atlas_segment_id[i] = id;
+        atlas->ats_label_seg.AtlasSegmentIndexToID[i] = id;
+        atlas->ats_label_seg.AtlasSegmentIDToIndex[id] = i;
+      }
+    }
 
   } else if (mcfg->atlas_mode == MULTISTREAM_ATLAS ||
              mcfg->atlas_mode == MULTISTREAM_ALPHA_ATLAS) {
