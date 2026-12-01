@@ -1486,81 +1486,61 @@ void populate_atlas_from_config(const MultiXLayerConfig *mcfg,
       atlas->ats_reg_seg_map.ats_single_region_per_atlas_segment_flag = 1;
       atlas->ats_reg_seg_map.ats_num_atlas_segments_minus_1 = n - 1;
     } else {
-      // Explicit positions: derive grid from per-xlayer atlas_pos_x/y.
-      // Collect unique X and Y boundaries to determine columns and rows.
+      // Explicit positions: derive the grid from the per-xlayer position and
+      // size. The columns (rows) are the intervals between all left/right
+      // (top/bottom) edges, so a layer can span several regions.
       reg->ats_uniform_spacing_flag = 0;
 
-      // Collect unique column start positions and widths
-      int col_x[MAX_NUM_XLAYERS];
-      int col_w[MAX_NUM_XLAYERS];
-      int num_cols = 0;
-      int row_y[MAX_NUM_XLAYERS];
-      int row_h[MAX_NUM_XLAYERS];
-      int num_rows = 0;
-
+      int edge_x[2 * MAX_NUM_XLAYERS], edge_y[2 * MAX_NUM_XLAYERS];
+      int nx = 0, ny = 0;
       for (int i = 0; i < n; i++) {
-        int px = mcfg->xlayers[i].atlas_pos_x >= 0
-                     ? mcfg->xlayers[i].atlas_pos_x
-                     : 0;
-        int py = mcfg->xlayers[i].atlas_pos_y >= 0
-                     ? mcfg->xlayers[i].atlas_pos_y
-                     : 0;
-        int w = (int)mcfg->xlayers[i].width;
-        int h = (int)mcfg->xlayers[i].height;
-
-        // Insert unique column
-        int found = 0;
-        for (int c = 0; c < num_cols; c++) {
-          if (col_x[c] == px) {
-            found = 1;
-            break;
-          }
-        }
-        if (!found) {
-          col_x[num_cols] = px;
-          col_w[num_cols] = w;
-          num_cols++;
-        }
-
-        // Insert unique row
-        found = 0;
-        for (int r = 0; r < num_rows; r++) {
-          if (row_y[r] == py) {
-            found = 1;
-            break;
-          }
-        }
-        if (!found) {
-          row_y[num_rows] = py;
-          row_h[num_rows] = h;
-          num_rows++;
+        const int px = mcfg->xlayers[i].atlas_pos_x >= 0
+                           ? mcfg->xlayers[i].atlas_pos_x
+                           : 0;
+        const int py = mcfg->xlayers[i].atlas_pos_y >= 0
+                           ? mcfg->xlayers[i].atlas_pos_y
+                           : 0;
+        const int xe[2] = { px, px + (int)mcfg->xlayers[i].width };
+        const int ye[2] = { py, py + (int)mcfg->xlayers[i].height };
+        for (int k = 0; k < 2; k++) {
+          int found = 0;
+          for (int c = 0; c < nx; c++) found |= (edge_x[c] == xe[k]);
+          if (!found) edge_x[nx++] = xe[k];
+          found = 0;
+          for (int r = 0; r < ny; r++) found |= (edge_y[r] == ye[k]);
+          if (!found) edge_y[ny++] = ye[k];
         }
       }
-
-      // Sort columns by X position (simple insertion sort)
-      for (int i = 1; i < num_cols; i++) {
-        int kx = col_x[i], kw = col_w[i];
+      // Sort the edges (insertion sort)
+      for (int i = 1; i < nx; i++) {
+        const int k = edge_x[i];
         int j = i - 1;
-        while (j >= 0 && col_x[j] > kx) {
-          col_x[j + 1] = col_x[j];
-          col_w[j + 1] = col_w[j];
+        while (j >= 0 && edge_x[j] > k) {
+          edge_x[j + 1] = edge_x[j];
           j--;
         }
-        col_x[j + 1] = kx;
-        col_w[j + 1] = kw;
+        edge_x[j + 1] = k;
       }
-
-      // Sort rows by Y position
-      for (int i = 1; i < num_rows; i++) {
-        int ky = row_y[i], kh = row_h[i];
+      for (int i = 1; i < ny; i++) {
+        const int k = edge_y[i];
         int j = i - 1;
-        while (j >= 0 && row_y[j] > ky) {
-          row_y[j + 1] = row_y[j];
-          row_h[j + 1] = row_h[j];
+        while (j >= 0 && edge_y[j] > k) {
+          edge_y[j + 1] = edge_y[j];
           j--;
         }
-        row_y[j + 1] = ky;
-        row_h[j + 1] = kh;
+        edge_y[j + 1] = k;
+      }
+      const int num_cols = nx - 1;
+      const int num_rows = ny - 1;
+      int col_x[2 * MAX_NUM_XLAYERS], col_w[2 * MAX_NUM_XLAYERS];
+      int row_y[2 * MAX_NUM_XLAYERS], row_h[2 * MAX_NUM_XLAYERS];
+      for (int c = 0; c < num_cols; c++) {
+        col_x[c] = edge_x[c];
+        col_w[c] = edge_x[c + 1] - edge_x[c];
+      }
+      for (int r = 0; r < num_rows; r++) {
+        row_y[r] = edge_y[r];
+        row_h[r] = edge_y[r + 1] - edge_y[r];
       }
 
       reg->ats_num_region_columns_minus_1 = num_cols - 1;
@@ -1592,44 +1572,38 @@ void populate_atlas_from_config(const MultiXLayerConfig *mcfg,
       atlas->ats_reg_seg_map.ats_single_region_per_atlas_segment_flag = 0;
       atlas->ats_reg_seg_map.ats_num_atlas_segments_minus_1 = n - 1;
 
-      // Map each xlayer to its grid cell
+      // Map each xlayer to the regions it covers
+      int raster = (n == num_cols * num_rows);
       for (int i = 0; i < n; i++) {
-        int px = mcfg->xlayers[i].atlas_pos_x >= 0
-                     ? mcfg->xlayers[i].atlas_pos_x
-                     : 0;
-        int py = mcfg->xlayers[i].atlas_pos_y >= 0
-                     ? mcfg->xlayers[i].atlas_pos_y
-                     : 0;
-        int col_idx = 0, row_idx = 0;
+        const int px = mcfg->xlayers[i].atlas_pos_x >= 0
+                           ? mcfg->xlayers[i].atlas_pos_x
+                           : 0;
+        const int py = mcfg->xlayers[i].atlas_pos_y >= 0
+                           ? mcfg->xlayers[i].atlas_pos_y
+                           : 0;
+        int col_idx = 0, row_idx = 0, br_col = 0, br_row = 0;
         for (int c = 0; c < num_cols; c++) {
-          if (col_x[c] == px) {
-            col_idx = c;
-            break;
-          }
+          if (col_x[c] == px) col_idx = c;
+          if (col_x[c] + col_w[c] == px + (int)mcfg->xlayers[i].width)
+            br_col = c;
         }
         for (int r = 0; r < num_rows; r++) {
-          if (row_y[r] == py) {
-            row_idx = r;
-            break;
-          }
+          if (row_y[r] == py) row_idx = r;
+          if (row_y[r] + row_h[r] == py + (int)mcfg->xlayers[i].height)
+            br_row = r;
         }
         atlas->ats_reg_seg_map.ats_top_left_region_column[i] = col_idx;
         atlas->ats_reg_seg_map.ats_top_left_region_row[i] = row_idx;
-        atlas->ats_reg_seg_map.ats_bottom_right_region_column_offset[i] = 0;
-        atlas->ats_reg_seg_map.ats_bottom_right_region_row_offset[i] = 0;
+        atlas->ats_reg_seg_map.ats_bottom_right_region_column_offset[i] =
+            br_col - col_idx;
+        atlas->ats_reg_seg_map.ats_bottom_right_region_row_offset[i] =
+            br_row - row_idx;
         // Derived fields
-        atlas->ats_reg_seg_map.ats_bottom_right_region_column[i] = col_idx;
-        atlas->ats_reg_seg_map.ats_bottom_right_region_row[i] = row_idx;
-      }
-
-      // One region per segment, every region used, segments in raster order:
-      // the mapping needs no signalling
-      int raster = (n == num_cols * num_rows);
-      for (int i = 0; raster && i < n; i++) {
-        const struct AtlasRegionToSegmentMapping *m = &atlas->ats_reg_seg_map;
-        if (m->ats_top_left_region_row[i] * num_cols +
-                m->ats_top_left_region_column[i] !=
-            i)
+        atlas->ats_reg_seg_map.ats_bottom_right_region_column[i] = br_col;
+        atlas->ats_reg_seg_map.ats_bottom_right_region_row[i] = br_row;
+        // One region per segment, in raster order: no signalling needed
+        if (br_col != col_idx || br_row != row_idx ||
+            row_idx * num_cols + col_idx != i)
           raster = 0;
       }
       if (raster)

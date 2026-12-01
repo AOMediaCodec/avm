@@ -989,6 +989,49 @@ TEST(TUAssembler, PopulateAtlasEnhancedRasterGridIsSimple) {
   EXPECT_EQ(atlas.ats_reg_params.ats_uniform_spacing_flag, 0);
 }
 
+TEST(TUAssembler, PopulateAtlasEnhancedLayerSpansRegions) {
+  // One large region on the left, two small ones stacked on the right: the
+  // left layer covers both rows of the grid
+  int ids[] = { 0, 1, 2 };
+  MultiXLayerConfig cfg;
+  MakeMinimalConfig(&cfg, 3, ids);
+  cfg.enable_atlas = 1;
+  cfg.atlas_mode = ENHANCED_ATLAS;
+  cfg.atlas_uniform_spacing = 0;
+  const int x[3] = { 0, 960, 960 }, y[3] = { 0, 0, 268 };
+  const int w[3] = { 960, 320, 320 }, h[3] = { 536, 268, 268 };
+  for (int i = 0; i < 3; i++) {
+    cfg.xlayers[i].atlas_pos_x = x[i];
+    cfg.xlayers[i].atlas_pos_y = y[i];
+    cfg.xlayers[i].width = w[i];
+    cfg.xlayers[i].height = h[i];
+  }
+  AtlasSegmentInfo atlas;
+  populate_atlas_from_config(&cfg, &atlas);
+  const struct AtlasRegionInfo &reg = atlas.ats_reg_params;
+  EXPECT_EQ(reg.ats_uniform_spacing_flag, 0);
+  EXPECT_EQ(reg.ats_num_region_columns_minus_1, 1);
+  EXPECT_EQ(reg.ats_num_region_rows_minus_1, 1);
+  EXPECT_EQ(reg.ats_column_width_minus_1[0], 959);
+  EXPECT_EQ(reg.ats_column_width_minus_1[1], 319);
+  EXPECT_EQ(reg.ats_row_height_minus_1[0], 267);
+  EXPECT_EQ(reg.ats_row_height_minus_1[1], 267);
+  const struct AtlasRegionToSegmentMapping &m = atlas.ats_reg_seg_map;
+  EXPECT_EQ(m.ats_single_region_per_atlas_segment_flag, 0);
+  // Segment 0 covers column 0, rows 0 to 1
+  EXPECT_EQ(m.ats_top_left_region_column[0], 0);
+  EXPECT_EQ(m.ats_top_left_region_row[0], 0);
+  EXPECT_EQ(m.ats_bottom_right_region_column_offset[0], 0);
+  EXPECT_EQ(m.ats_bottom_right_region_row_offset[0], 1);
+  // Segments 1 and 2: one region each, in column 1
+  EXPECT_EQ(m.ats_top_left_region_column[1], 1);
+  EXPECT_EQ(m.ats_top_left_region_row[1], 0);
+  EXPECT_EQ(m.ats_bottom_right_region_row_offset[1], 0);
+  EXPECT_EQ(m.ats_top_left_region_column[2], 1);
+  EXPECT_EQ(m.ats_top_left_region_row[2], 1);
+  EXPECT_EQ(m.ats_bottom_right_region_row_offset[2], 0);
+}
+
 TEST(TUAssembler, PopulateAtlasMultistream) {
   int ids[] = { 0, 1 };
   MultiXLayerConfig cfg;
