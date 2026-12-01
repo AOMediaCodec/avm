@@ -1392,12 +1392,26 @@ static int apply_resize_qp_offset(const AV2_COMP *cpi, int q, int *bottom_index,
   if (dh <= SCALE_NUMERATOR && dv <= SCALE_NUMERATOR) return q;
   int offset = av2_get_resize_qp_offset_hv(dh, dv);
   if (cpi->oxcf.resize_cfg.resize_mode == RESIZE_DYNAMIC &&
-      (int)dh * (int)dv >= (SCALE_NUMERATOR + 3) * (SCALE_NUMERATOR + 3) &&
       cpi->resize_dyn_base_qindex > 0) {
     const int q8_base =
         cpi->resize_dyn_base_qindex -
         ((int)cpi->common.seq_params.bit_depth - AVM_BITS_8) * MAXQ_OFFSET;
-    if (q8_base > 210) {
+    // On anisotropic downscales (dh != dv), area-only QP scaling leaves the
+    // finer-resolution axis under-allocated relative to isotropic/native GOPs.
+    // Apply an additional aspect-ratio-proportional offset (-6 * log2(ar)),
+    // linearly tapered to 0 over q8_base in [210, 235] to prevent low-rate
+    // tail overshoots at coarse QPs.
+    if (dh != dv && q8_base < 235) {
+      const int dh_c = clamp(dh, SCALE_NUMERATOR, 2 * SCALE_NUMERATOR);
+      const int dv_c = clamp(dv, SCALE_NUMERATOR, 2 * SCALE_NUMERATOR);
+      const double ar = (double)AVMMAX(dh_c, dv_c) / (double)AVMMIN(dh_c, dv_c);
+      const double taper =
+          (q8_base > 210) ? 1.0 - AVMMIN((double)(q8_base - 210) / 25.0, 1.0)
+                          : 1.0;
+      offset += (int)rint(-6.0 * log2(ar) * taper);
+    }
+    if ((int)dh * (int)dv >= (SCALE_NUMERATOR + 3) * (SCALE_NUMERATOR + 3) &&
+        q8_base > 210) {
       const double ramp = AVMMIN((double)(q8_base - 210) / 25.0, 1.0);
       const double mod_weight =
           (cpi->oxcf.gf_cfg.lag_in_frames == 0) ? 0.18 : 0.30;
