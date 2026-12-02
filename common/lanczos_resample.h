@@ -60,6 +60,11 @@ void av2_resample_plane_2d_8b_lanczos(const uint8_t *const input, int height,
                                       int subx, int suby, int bd, int denom,
                                       int num, int lanczos_a_hor,
                                       int lanczos_a_ver);
+void av2_resample_plane_2d_8b_lanczos_hv(
+    const uint8_t *const input, int height, int width, int in_stride,
+    uint8_t *output, int height2, int width2, int out_stride, int subx,
+    int suby, int bd, int denom_hor, int num_hor, int denom_ver, int num_ver,
+    int lanczos_a_hor, int lanczos_a_ver);
 void av2_resample_plane_2d_8b_lanczos_c(const uint8_t *const input, int height,
                                         int width, int in_stride,
                                         uint8_t *output, int height2,

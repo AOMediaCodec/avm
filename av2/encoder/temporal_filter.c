@@ -1306,7 +1306,8 @@ double av2_estimate_noise_from_single_plane(const YV12_BUFFER_CONFIG *frame,
 }
 
 int av2_temporal_filter(AV2_COMP *cpi, const int filter_frame_lookahead_idx,
-                        int *show_existing_arf, int tf_resize_denom) {
+                        int *show_existing_arf, int tf_resize_denom_h,
+                        int tf_resize_denom_v) {
   // Basic informaton of the current frame.
   AV2_COMMON *const cm = &cpi->common;
   const GF_GROUP *const gf_group = &cpi->gf_group;
@@ -1328,8 +1329,10 @@ int av2_temporal_filter(AV2_COMP *cpi, const int filter_frame_lookahead_idx,
   int use_resized_tf = 0;
   int tf_w = cpi->oxcf.frm_dim_cfg.width;
   int tf_h = cpi->oxcf.frm_dim_cfg.height;
-  if (tf_resize_denom > SCALE_NUMERATOR) {
-    av2_calculate_scaled_size(&tf_w, &tf_h, tf_resize_denom);
+  if (tf_resize_denom_h > SCALE_NUMERATOR ||
+      tf_resize_denom_v > SCALE_NUMERATOR) {
+    av2_calculate_scaled_size_hv(&tf_w, &tf_h, tf_resize_denom_h,
+                                 tf_resize_denom_v);
     if (tf_w > 0 && tf_h > 0 &&
         (tf_w < cpi->oxcf.frm_dim_cfg.width ||
          tf_h < cpi->oxcf.frm_dim_cfg.height)) {
@@ -1345,8 +1348,13 @@ int av2_temporal_filter(AV2_COMP *cpi, const int filter_frame_lookahead_idx,
   YV12_BUFFER_CONFIG *resized_center_buf =
       use_resized_tf ? &cpi->resize_dyn_tf_bufs[MAX_LAG_BUFFERS - 1] : NULL;
   const double adjust_noise_scale =
-      use_resized_tf ? sqrt((double)tf_resize_denom / (double)SCALE_NUMERATOR)
-                     : 1.0;
+      !use_resized_tf
+          ? 1.0
+          : ((tf_resize_denom_h == tf_resize_denom_v)
+                 ? sqrt((double)tf_resize_denom_h / (double)SCALE_NUMERATOR)
+                 : pow(((double)tf_resize_denom_h * (double)tf_resize_denom_v) /
+                           (double)(SCALE_NUMERATOR * SCALE_NUMERATOR),
+                       0.25));
   tf_setup_filtering_buffer(cpi, filter_frame_lookahead_idx, is_second_arf,
                             resized_center_buf, tf_w, tf_h, adjust_noise_scale,
                             frames, &num_frames_for_filtering,
@@ -1447,13 +1455,16 @@ int av2_temporal_filter(AV2_COMP *cpi, const int filter_frame_lookahead_idx,
     int top_index = 0;
     int bottom_index = 0;
     const uint8_t saved_resize_denom = cpi->resize_scale_denom;
+    const uint8_t saved_resize_denom_v = cpi->resize_scale_denom_v;
     if (use_resized_tf) {
       cpi->resize_scale_denom = SCALE_NUMERATOR;
+      cpi->resize_scale_denom_v = SCALE_NUMERATOR;
     }
     const int q = av2_rc_pick_q_and_bounds(
         cpi, &cpi->rc, cpi->oxcf.frm_dim_cfg.width,
         cpi->oxcf.frm_dim_cfg.height, group_idx, &bottom_index, &top_index);
     cpi->resize_scale_denom = saved_resize_denom;
+    cpi->resize_scale_denom_v = saved_resize_denom_v;
 
     const int ac_q = ROUND_POWER_OF_TWO(
         av2_ac_quant_QTX(q, 0, 0, cpi->common.seq_params.bit_depth),

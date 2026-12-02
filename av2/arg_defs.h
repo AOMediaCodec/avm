@@ -88,6 +88,7 @@ typedef struct av2_codec_arg_definitions {
   arg_def_t resize_mode;
   arg_def_t resize_denominator;
   arg_def_t resize_kf_denominator;
+  arg_def_t resize_aniso_allowed;
   arg_def_t end_usage;
   arg_def_t target_bitrate;
   arg_def_t min_q_level;

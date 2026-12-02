@@ -690,10 +690,12 @@ int av2_compute_rd_mult_based_on_qindex(const AV2_COMP *cpi, int qindex) {
   // cancel integer base_qindex rounding wobble and scale block/mode RDMULT by
   // sqrt(8 / d) so finer partition/residual detail spanning (d / 8)^2 output
   // pixels is not prematurely skipped.
-  if (cpi->resize_scale_denom > SCALE_NUMERATOR &&
+  if ((cpi->resize_scale_denom > SCALE_NUMERATOR ||
+       cpi->resize_scale_denom_v > SCALE_NUMERATOR) &&
       (cpi->common.width != cpi->oxcf.frm_dim_cfg.width ||
        cpi->common.height != cpi->oxcf.frm_dim_cfg.height)) {
-    const int scale_q12 = av2_get_resize_rdmult_q12(cpi->resize_scale_denom);
+    const int scale_q12 = av2_get_resize_rdmult_q12_hv(
+        cpi->resize_scale_denom, cpi->resize_scale_denom_v);
     rdmult = ROUND_POWER_OF_TWO_64(rdmult * scale_q12, 12);
   }
   return (int)(rdmult > 0 ? rdmult : 1);
@@ -741,8 +743,10 @@ int av2_scale_resized_lpf_rdmult(const AV2_COMP *cpi, int rdmult, int is_uv) {
   }
 
   int s_q12 = 4096;
-  if (cpi->resize_scale_denom > SCALE_NUMERATOR) {
-    s_q12 = av2_get_resize_rdmult_q12(cpi->resize_scale_denom);
+  if (cpi->resize_scale_denom > SCALE_NUMERATOR ||
+      cpi->resize_scale_denom_v > SCALE_NUMERATOR) {
+    s_q12 = av2_get_resize_rdmult_q12_hv(cpi->resize_scale_denom,
+                                         cpi->resize_scale_denom_v);
   } else {
     const double area_r = ((double)cm->width * (double)cm->height) /
                           ((double)orig_w * (double)orig_h);

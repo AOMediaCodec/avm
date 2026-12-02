@@ -11,6 +11,7 @@
  */
 
 #include <climits>
+#include <cmath>
 #include <vector>
 #include "avm_dsp/avm_dsp_common.h"
 #include "avm_ports/avm_timer.h"
@@ -724,6 +725,163 @@ TEST_P(ResizeDynamicScreenContentGuardTest, KeepsNativeOnScreenContentTuning) {
 AV2_INSTANTIATE_TEST_SUITE(ResizeDynamicScreenContentGuardTest,
                            ::testing::Values(::libavm_test::kOnePassGood));
 
+// Synthetic strongly anisotropic source: crisp multi-level high-frequency
+// oscillations along one axis paired with smooth gradients along the orthogonal
+// axis and temporal phase/intensity motion, verifying that RESIZE_DYNAMIC
+// activates anisotropic downscaling along the softer axis while keeping the
+// sharper axis at higher (or native) resolution.
+class SyntheticAnisotropicVideoSource : public ::libavm_test::DummyVideoSource {
+ public:
+  static constexpr unsigned int kWidth = 256;
+  static constexpr unsigned int kHeight = 192;
+  static constexpr unsigned int kFrames = 17;
+
+  explicit SyntheticAnisotropicVideoSource(bool h_softer = false)
+      : h_softer_(h_softer) {
+    SetSize(kWidth, kHeight);
+    set_limit(kFrames);
+  }
+
+  ~SyntheticAnisotropicVideoSource() override {}
+
+ protected:
+  void FillFrame() override {
+    if (img_ == NULL) return;
+    uint8_t *y_plane = img_->planes[AVM_PLANE_Y];
+    const int y_stride = img_->stride[AVM_PLANE_Y];
+    const double t = static_cast<double>(frame_);
+    for (unsigned int r = 0; r < height_; ++r) {
+      const double y = static_cast<double>(r);
+      for (unsigned int c = 0; c < width_; ++c) {
+        const double x = static_cast<double>(c);
+        const double soft_coord = h_softer_ ? x : y;
+        const double sharp_coord = h_softer_ ? y : x;
+        const double base = 128.0 +
+                            24.0 * std::sin(0.05 * soft_coord + 0.7 * t) +
+                            18.0 * std::sin(0.03 * soft_coord - 1.1 * t);
+        const double hf = 38.0 * std::sin(1.65 * sharp_coord + 1.15 * t) +
+                          26.0 * std::sin(2.35 * sharp_coord - 1.45 * t);
+        const int val = static_cast<int>(std::lround(base + hf));
+        y_plane[r * y_stride + c] =
+            static_cast<uint8_t>(val < 16 ? 16 : (val > 235 ? 235 : val));
+      }
+    }
+    for (int plane = AVM_PLANE_U; plane <= AVM_PLANE_V; ++plane) {
+      uint8_t *uv_plane = img_->planes[plane];
+      const int uv_stride = img_->stride[plane];
+      const unsigned int uv_h = (height_ + 1) >> 1;
+      const unsigned int uv_w = (width_ + 1) >> 1;
+      for (unsigned int r = 0; r < uv_h; ++r) {
+        memset(uv_plane + r * uv_stride, 128, uv_w);
+      }
+    }
+  }
+
+  bool h_softer_;
+};
+
+class ResizeDynamicAnisotropicTest
+    : public ::libavm_test::CodecTestWithParam<libavm_test::TestMode>,
+      public ::libavm_test::EncoderTest {
+ protected:
+  ResizeDynamicAnisotropicTest() : EncoderTest(GET_PARAM(0)) {}
+  ~ResizeDynamicAnisotropicTest() override {}
+
+  void SetUp() override {
+    InitializeConfig();
+    SetMode(GET_PARAM(1));
+    const avm_rational timebase = { 1, 30 };
+    cfg_.g_timebase = timebase;
+    cfg_.rc_end_usage = AVM_Q;
+    cfg_.g_threads = 1;
+    cfg_.g_lag_in_frames = 17;
+    cfg_.rc_resize_mode = RESIZE_DYNAMIC;
+  }
+
+  void PreEncodeFrameHook(::libavm_test::VideoSource *video,
+                          ::libavm_test::Encoder *encoder) override {
+    if (video->frame() == 0) {
+      encoder->Control(AVME_SET_CPUUSED, 6);
+      encoder->Control(AVME_SET_ENABLEAUTOALTREF, 1);
+      encoder->Control(AV2E_SET_MIN_GF_INTERVAL, 8);
+      encoder->Control(AV2E_SET_MAX_GF_INTERVAL, 8);
+      encoder->Control(AVME_SET_QP, 225);
+    }
+  }
+
+  void DecompressedFrameHook(const avm_image_t &img,
+                             avm_codec_pts_t pts) override {
+    frame_info_list_.push_back(FrameInfo(pts, img.d_w, img.d_h));
+  }
+
+  std::vector<FrameInfo> frame_info_list_;
+};
+
+TEST_P(ResizeDynamicAnisotropicTest, ActivatesAnisotropicOnDirectionalContent) {
+  frame_info_list_.clear();
+  SyntheticAnisotropicVideoSource video(/*h_softer=*/false);
+  ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
+  ASSERT_EQ(frame_info_list_.size(),
+            static_cast<size_t>(SyntheticAnisotropicVideoSource::kFrames));
+  int aniso_v_down_frames = 0;
+  for (size_t i = 0; i < frame_info_list_.size(); ++i) {
+    const unsigned int w = frame_info_list_[i].w;
+    const unsigned int h = frame_info_list_[i].h;
+    if (w * SyntheticAnisotropicVideoSource::kHeight >
+        h * SyntheticAnisotropicVideoSource::kWidth) {
+      ++aniso_v_down_frames;
+    }
+  }
+  EXPECT_GT(aniso_v_down_frames, 0)
+      << "Expected anisotropic vertical downscaling (f1="
+      << frame_info_list_[1].w << "x" << frame_info_list_[1].h
+      << ", f4=" << frame_info_list_[4].w << "x" << frame_info_list_[4].h
+      << ")";
+}
+
+TEST_P(ResizeDynamicAnisotropicTest,
+       ActivatesAnisotropicOnHorizontalSoftContent) {
+  frame_info_list_.clear();
+  SyntheticAnisotropicVideoSource video(/*h_softer=*/true);
+  ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
+  ASSERT_EQ(frame_info_list_.size(),
+            static_cast<size_t>(SyntheticAnisotropicVideoSource::kFrames));
+  int aniso_h_down_frames = 0;
+  for (size_t i = 0; i < frame_info_list_.size(); ++i) {
+    const unsigned int w = frame_info_list_[i].w;
+    const unsigned int h = frame_info_list_[i].h;
+    if (w * SyntheticAnisotropicVideoSource::kHeight <
+        h * SyntheticAnisotropicVideoSource::kWidth) {
+      ++aniso_h_down_frames;
+    }
+  }
+  EXPECT_GT(aniso_h_down_frames, 0)
+      << "Expected anisotropic horizontal downscaling (f1="
+      << frame_info_list_[1].w << "x" << frame_info_list_[1].h
+      << ", f4=" << frame_info_list_[4].w << "x" << frame_info_list_[4].h
+      << ")";
+}
+
+TEST_P(ResizeDynamicAnisotropicTest, DisallowsAnisotropicWhenDisabled) {
+  cfg_.rc_resize_aniso_allowed = 0;
+  frame_info_list_.clear();
+  SyntheticAnisotropicVideoSource video(/*h_softer=*/false);
+  ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
+  ASSERT_EQ(frame_info_list_.size(),
+            static_cast<size_t>(SyntheticAnisotropicVideoSource::kFrames));
+  for (size_t i = 0; i < frame_info_list_.size(); ++i) {
+    const unsigned int w = frame_info_list_[i].w;
+    const unsigned int h = frame_info_list_[i].h;
+    EXPECT_EQ(w * SyntheticAnisotropicVideoSource::kHeight,
+              h * SyntheticAnisotropicVideoSource::kWidth)
+        << "Frame " << i << " unexpectedly used anisotropic scale " << w << "x"
+        << h << " with rc_resize_aniso_allowed=0";
+  }
+}
+
+AV2_INSTANTIATE_TEST_SUITE(ResizeDynamicAnisotropicTest,
+                           ::testing::Values(::libavm_test::kOnePassGood));
+
 #if !CONFIG_SHARED
 TEST(LanczosResampleSimdTest, Resample1DBitExact) {
   ::libavm_test::ACMRandom rnd(::libavm_test::ACMRandom::DeterministicSeed());
@@ -977,6 +1135,58 @@ TEST(LanczosResampleSimdTest, Resample2DBordersAndEdgeCasesBitExact) {
                 << "2D 8b edge mismatch at (" << r << ", " << c
                 << ") out_w=" << dc.out_w << " ext=" << ext;
           }
+        }
+      }
+    }
+  }
+}
+
+TEST(LanczosResampleSimdTest, Resample2D8bAnisotropicBitExact) {
+  ::libavm_test::ACMRandom rnd(::libavm_test::ACMRandom::DeterministicSeed());
+  struct AnisoCase {
+    int in_w, in_h, out_w, out_h, dh, nh, dv, nv;
+  };
+  static const AnisoCase kCases[] = {
+    { 64, 48, 96, 48, 2, 3, 1, 1 },  // 1D horizontal upscale (V noop)
+    { 64, 48, 64, 72, 1, 1, 2, 3 },  // 1D vertical upscale (H noop)
+    { 96, 72, 64, 72, 3, 2, 1, 1 },  // 1D horizontal downscale (V noop)
+    { 96, 72, 96, 48, 1, 1, 3, 2 },  // 1D vertical downscale (H noop)
+    { 64, 48, 80, 84, 4, 5, 4, 7 },  // 2D anisotropic upscale (5/4 x 7/4)
+    { 80, 84, 64, 48, 5, 4, 7, 4 },  // 2D anisotropic downscale (4/5 x 4/7)
+  };
+  for (const auto &tc : kCases) {
+    for (int sub : { 0, 1 }) {
+      const int in_stride = tc.in_w + 5;
+      const int out_stride = tc.out_w + 7;
+      std::vector<uint8_t> src(tc.in_h * in_stride);
+      std::vector<uint8_t> dst_simd(tc.out_h * out_stride, 0);
+      std::vector<uint8_t> dst_c(tc.out_h * out_stride, 0);
+      for (size_t i = 0; i < src.size(); ++i) src[i] = rnd.Rand8();
+
+      av2_resample_plane_2d_8b_lanczos_hv(
+          src.data(), tc.in_h, tc.in_w, in_stride, dst_simd.data(), tc.out_h,
+          tc.out_w, out_stride, sub, sub, 8, tc.dh, tc.nh, tc.dv, tc.nv, 5, 5);
+
+      RationalResampleFilter rfh, rfv;
+      const double horz_x0 =
+          sub ? static_cast<double>('d') : static_cast<double>('c');
+      const double vert_x0 = static_cast<double>('c');
+      ASSERT_EQ(get_resample_filter(tc.nh, tc.dh, 5, horz_x0, EXT_REPEAT,
+                                    WIN_LANCZOS, sub, 14, &rfh),
+                1);
+      ASSERT_EQ(get_resample_filter(tc.nv, tc.dv, 5, vert_x0, EXT_REPEAT,
+                                    WIN_LANCZOS, sub, 14, &rfv),
+                1);
+      ClipProfile clip8 = { 8, 0 };
+      av2_resample_2d_8b_c(src.data(), tc.in_w, tc.in_h, in_stride, &rfh, &rfv,
+                           6, &clip8, dst_c.data(), tc.out_w, tc.out_h,
+                           out_stride);
+      for (int r = 0; r < tc.out_h; ++r) {
+        for (int c = 0; c < tc.out_w; ++c) {
+          ASSERT_EQ(dst_c[r * out_stride + c], dst_simd[r * out_stride + c])
+              << "Anisotropic 8b mismatch at (" << r << ", " << c
+              << ") sub=" << sub << " (" << tc.nh << "/" << tc.dh << " x "
+              << tc.nv << "/" << tc.dv << ")";
         }
       }
     }

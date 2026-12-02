@@ -878,6 +878,14 @@ typedef struct avm_codec_enc_cfg {
    */
   unsigned int rc_resize_kf_denominator;
 
+  /*!\brief Allow anisotropic frame resize.
+   *
+   * When non-zero (default 1), dynamic resize modes may select independent
+   * horizontal and vertical resize denominators (dh, dv). When 0, only
+   * isotropic resize denominators (dh == dv) are allowed.
+   */
+  unsigned int rc_resize_aniso_allowed;
+
   /*!\brief Rate control algorithm to use.
    *
    * Indicates whether the end usage of this stream is to be streamed over
