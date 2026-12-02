@@ -190,6 +190,9 @@ static uint32_t read_ats_multistream_alpha_atlas_info(
 
   ats_basic_info->AtlasWidth = ats_basic_info->ats_atlas_width;
   ats_basic_info->AtlasHeight = ats_basic_info->ats_atlas_height;
+  // The multistream modes carry ats_msi_input_stream_id for every segment (no
+  // presence bit), so record that the stream ids are present.
+  ats_basic_info->ats_stream_id_present = 1;
   ats_basic_info->ats_alpha_segments_present_flag = avm_rb_read_bit(rb);
 
   ats_basic_info->ats_background_info_present_flag = avm_rb_read_bit(rb);
@@ -229,6 +232,8 @@ static uint32_t read_ats_multistream_atlas_info(
 
   ats_basic_info->AtlasWidth = ats_basic_info->ats_atlas_width;
   ats_basic_info->AtlasHeight = ats_basic_info->ats_atlas_height;
+  // As above: ats_msi_input_stream_id is always present in this mode.
+  ats_basic_info->ats_stream_id_present = 1;
 
   ats_basic_info->ats_background_info_present_flag = avm_rb_read_bit(rb);
   if (ats_basic_info->ats_background_info_present_flag == 1) {

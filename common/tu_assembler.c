@@ -1267,13 +1267,8 @@ void populate_global_lcr_from_config(const MultiXLayerConfig *mcfg,
         if (xl->layer_type == AUX_LAYER) {
           ml->lcr_auxiliary_type[m] = xl->auxiliary_type;
         }
-        {
-          const MLayerSourceConfig *ms = &xl->mlayer_sources[m];
-          ml->lcr_view_type[m] =
-              ms->view_type >= 0 ? ms->view_type : xl->view_type;
-          int vid = ms->view_type >= 0 ? ms->view_id : xl->view_id;
-          ml->lcr_view_id[m] = vid >= 0 ? vid : 0;
-        }
+        ml->lcr_view_type[m] = resolve_mlayer_view_type(xl, m);
+        ml->lcr_view_id[m] = resolve_mlayer_view_id(xl, m);
         ml->TLayerCount[m] = xl->num_temporal_layers;
         ml->lcr_tlayer_map[m] = (1 << xl->num_temporal_layers) - 1;
         // Set resolution flag based on scaling mode.
@@ -1305,8 +1300,8 @@ void populate_global_lcr_from_config(const MultiXLayerConfig *mcfg,
       if (xl->layer_type == AUX_LAYER) {
         ml->lcr_auxiliary_type[0] = xl->auxiliary_type;
       }
-      ml->lcr_view_type[0] = xl->view_type;
-      ml->lcr_view_id[0] = xl->view_id >= 0 ? xl->view_id : 0;
+      ml->lcr_view_type[0] = resolve_mlayer_view_type(xl, 0);
+      ml->lcr_view_id[0] = resolve_mlayer_view_id(xl, 0);
       ml->TLayerCount[0] = xl->num_temporal_layers;
       ml->lcr_tlayer_map[0] = (1 << xl->num_temporal_layers) - 1;
       ml->lcr_same_sh_max_resolution_flag[0] = 1;

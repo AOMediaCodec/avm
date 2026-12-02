@@ -1078,6 +1078,18 @@ static avm_codec_err_t decoder_decode(avm_codec_alg_priv_t *ctx,
       continue;
     }
 
+    // A random access point (the TD plus a key OBU, as for the checks above)
+    // starts a new coded video sequence, and the HLS OBUs it needs are resent
+    // in the same temporal unit. Forget the global atlases of the previous
+    // sequence, so AV2D_GET_ATLAS_INFO only reports atlases received since the
+    // last random access point. Local atlases follow the random access points
+    // of their own extended layer and are kept.
+    if (has_td && has_key_obu) {
+      for (int a = 0; a < MAX_NUM_ATLAS_SEG_ID; a++)
+        pbi->atlas_list[GLOBAL_XLAYER_ID][a].valid = 0;
+      pbi->atlas_counter[GLOBAL_XLAYER_ID] = 0;
+    }
+
     // Reset last_frame_unit and last_displayable_frame_unit for this xlayer
     // when a keyframe is present in a TU (identified by the TD). In a combined
     // TU the TD is only in the first frame unit, so last_decoded_xlayer_id
@@ -2027,6 +2039,91 @@ static avm_codec_err_t ctrl_set_row_mt(avm_codec_alg_priv_t *ctx,
   return AVM_CODEC_OK;
 }
 
+// Fills the layer/view fields of an AV2D_GET_LCR_INFO xlayer entry from the
+// embedded layer info of an LCR. The xlayer-level layer_type, auxiliary_type
+// and view_type describe embedded layer 0; mlayers[] holds every embedded layer
+// listed in lcr_mlayer_map, indexed by obu_mlayer_id.
+static void fill_xlayer_embedded_info(avm_xlayer_layer_info_t *xl,
+                                      const struct LCRXLayerInfo *xli,
+                                      int is_global, int atlas_id_present,
+                                      int atlas_id) {
+  xl->lcr_is_global = is_global;
+  xl->atlas_id_present = atlas_id_present;
+  xl->atlas_id = atlas_id_present ? atlas_id : -1;
+  // Signalled only when the LCR has no embedded layer info.
+  xl->xlayer_atlas_segment_id =
+      (is_global && atlas_id_present &&
+       !xli->lcr_embedded_layer_info_present_flag)
+          ? xli->lcr_xlayer_atlas_segment_id
+          : -1;
+  xl->num_mlayers = 0;
+  xl->layer_type = 0;
+  xl->auxiliary_type = -1;
+  xl->view_type = 0;
+  xl->bit_depth = 0;
+  if (xli->lcr_rep_info_present_flag &&
+      xli->rep_params.lcr_format_info_present_flag) {
+    const int bd = av2_get_bitdepth_from_index(
+        (uint32_t)xli->rep_params.lcr_bit_depth_idc);
+    if (bd > 0) xl->bit_depth = bd;
+  }
+  if (!xli->lcr_embedded_layer_info_present_flag) return;
+
+  const struct EmbeddedLayerInfo *ml = &xli->mlayer_params;
+  xl->num_mlayers = ml->MLayerCount;
+  xl->layer_type = ml->lcr_layer_type[0];
+  xl->auxiliary_type =
+      (ml->lcr_layer_type[0] == AUX_LAYER) ? ml->lcr_auxiliary_type[0] : -1;
+  xl->view_type = ml->lcr_view_type[0];
+
+  for (int m = 0; m < AVM_LCR_MAX_MLAYERS && m < MAX_NUM_MLAYERS; m++) {
+    if (!(ml->lcr_mlayer_map & (1 << m))) continue;
+    avm_mlayer_layer_info_t *out = &xl->mlayers[m];
+    out->present = 1;
+    out->layer_type = ml->lcr_layer_type[m];
+    out->auxiliary_type =
+        (ml->lcr_layer_type[m] == AUX_LAYER) ? ml->lcr_auxiliary_type[m] : -1;
+    out->view_type = ml->lcr_view_type[m];
+    out->view_id =
+        (ml->lcr_view_type[m] == VIEW_EXPLICIT) ? ml->lcr_view_id[m] : -1;
+    out->atlas_segment_id =
+        atlas_id_present ? ml->lcr_layer_atlas_segment_id[m] : -1;
+  }
+}
+
+// Fills `out` with the layer info of extended layer `xl` from the activated
+// LCR `lcr`: the local LCR of the layer, or the entry of the layer in a global
+// LCR. Returns 1 when `out` was filled and 0 when the LCR does not describe the
+// layer.
+static int fill_xlayer_from_active_lcr(
+    const struct LayerConfigurationRecord *lcr, int xl,
+    avm_xlayer_layer_info_t *out) {
+  if (!lcr || !lcr->valid) return 0;
+  const struct LCRXLayerInfo *xli = NULL;
+  int present, id;
+  if (lcr->is_global) {
+    const struct GlobalLayerConfigurationRecord *g = &lcr->global_lcr;
+    for (int i = 0; i < g->LcrMaxNumXLayerCount && i < 31; i++) {
+      if (g->LcrXLayerID[i] == xl) {
+        xli = &g->xlayer_info[i];
+        break;
+      }
+    }
+    present = g->lcr_global_atlas_id_present_flag;
+    id = g->lcr_global_atlas_id;
+  } else {
+    xli = &lcr->local_lcr.xlayer_info;
+    present = lcr->local_lcr.lcr_local_atlas_id_present_flag;
+    id = lcr->local_lcr.lcr_local_atlas_id;
+  }
+  if (!xli) return 0;
+  out->xlayer_id = xl;
+  out->max_width = xli->rep_params.lcr_max_pic_width;
+  out->max_height = xli->rep_params.lcr_max_pic_height;
+  fill_xlayer_embedded_info(out, xli, lcr->is_global, present, id);
+  return 1;
+}
+
 static avm_codec_err_t ctrl_get_lcr_info(avm_codec_alg_priv_t *ctx,
                                          va_list args) {
   avm_lcr_info_t *const info = va_arg(args, avm_lcr_info_t *);
@@ -2056,23 +2153,17 @@ static avm_codec_err_t ctrl_get_lcr_info(avm_codec_alg_priv_t *ctx,
     for (int i = 0; i < info->num_xlayers && i < 31; i++) {
       avm_xlayer_layer_info_t *xl = &info->xlayers[i];
       xl->xlayer_id = glcr->LcrXLayerID[i];
+      // Prefer the LCR that the extended layer activated.
+      if (xl->xlayer_id >= 0 && xl->xlayer_id < MAX_NUM_XLAYERS &&
+          fill_xlayer_from_active_lcr(pbi->active_lcr_of_xlayer[xl->xlayer_id],
+                                      xl->xlayer_id, xl))
+        continue;
       const struct LCRXLayerInfo *xli = &glcr->xlayer_info[i];
       xl->max_width = xli->rep_params.lcr_max_pic_width;
       xl->max_height = xli->rep_params.lcr_max_pic_height;
-      if (xli->lcr_embedded_layer_info_present_flag) {
-        const struct EmbeddedLayerInfo *ml = &xli->mlayer_params;
-        xl->num_mlayers = ml->MLayerCount;
-        // Use mlayer 0 for layer_type/auxiliary_type/view_type
-        xl->layer_type = ml->lcr_layer_type[0];
-        xl->auxiliary_type =
-            (ml->lcr_layer_type[0] == 1) ? ml->lcr_auxiliary_type[0] : -1;
-        xl->view_type = ml->lcr_view_type[0];
-      } else {
-        xl->num_mlayers = 0;
-        xl->layer_type = 0;
-        xl->auxiliary_type = -1;
-        xl->view_type = 0;
-      }
+      fill_xlayer_embedded_info(
+          xl, xli, 1, glcr->lcr_global_atlas_id_present_flag,
+          glcr->lcr_global_atlas_id);
     }
     return AVM_CODEC_OK;
   }
@@ -2080,28 +2171,25 @@ static avm_codec_err_t ctrl_get_lcr_info(avm_codec_alg_priv_t *ctx,
   // Fallback: assemble from local LCRs per xlayer
   int count = 0;
   for (int xlid = 0; xlid < GLOBAL_XLAYER_ID && count < 31; xlid++) {
+    avm_xlayer_layer_info_t *xl = &info->xlayers[count];
+    // The LCR that the extended layer activated, else its first valid local
+    // LCR.
+    if (fill_xlayer_from_active_lcr(pbi->active_lcr_of_xlayer[xlid], xlid,
+                                    xl)) {
+      count++;
+      continue;
+    }
     for (int lcr_idx = 0; lcr_idx < MAX_NUM_LCR; lcr_idx++) {
       const struct LayerConfigurationRecord *lcr =
           &pbi->lcr_list[xlid][lcr_idx];
       if (lcr->valid && !lcr->is_global) {
-        avm_xlayer_layer_info_t *xl = &info->xlayers[count];
         xl->xlayer_id = xlid;
         const struct LCRXLayerInfo *xli = &lcr->local_lcr.xlayer_info;
         xl->max_width = xli->rep_params.lcr_max_pic_width;
         xl->max_height = xli->rep_params.lcr_max_pic_height;
-        if (xli->lcr_embedded_layer_info_present_flag) {
-          const struct EmbeddedLayerInfo *ml = &xli->mlayer_params;
-          xl->num_mlayers = ml->MLayerCount;
-          xl->layer_type = ml->lcr_layer_type[0];
-          xl->auxiliary_type =
-              (ml->lcr_layer_type[0] == 1) ? ml->lcr_auxiliary_type[0] : -1;
-          xl->view_type = ml->lcr_view_type[0];
-        } else {
-          xl->num_mlayers = 0;
-          xl->layer_type = 0;
-          xl->auxiliary_type = -1;
-          xl->view_type = 0;
-        }
+        fill_xlayer_embedded_info(
+            xl, xli, 0, lcr->local_lcr.lcr_local_atlas_id_present_flag,
+            lcr->local_lcr.lcr_local_atlas_id);
         count++;
         break;  // found LCR for this xlayer, move to next
       }
@@ -2112,12 +2200,117 @@ static avm_codec_err_t ctrl_get_lcr_info(avm_codec_alg_priv_t *ctx,
   return (count > 0) ? AVM_CODEC_OK : AVM_CODEC_ERROR;
 }
 
+// Fills `info` from the atlas `asi`, which was found on the extended layer
+// `xlid`. Returns 1 when it was filled and 0 when the atlas cannot be reported
+// (for example an empty basic atlas).
+static int fill_atlas_info(const struct AtlasSegmentInfo *asi, int xlid,
+                           avm_atlas_info_t *info) {
+  if (asi->atlas_segment_mode_idc == ENHANCED_ATLAS) {
+    // Enhanced atlas: dimensions and segments from region info + mapping
+    const struct AtlasRegionInfo *reg = &asi->ats_reg_params;
+    const struct AtlasRegionToSegmentMapping *rsm = &asi->ats_reg_seg_map;
+    info->atlas_width = reg->AtlasWidth;
+    info->atlas_height = reg->AtlasHeight;
+    info->num_segments = rsm->ats_num_atlas_segments_minus_1 + 1;
+    // For enhanced atlas, derive segment positions from region mapping
+    for (int s = 0; s < info->num_segments && s < 256; s++) {
+      // Compute segment position from top-left region column/row
+      int col = rsm->ats_top_left_region_column[s];
+      int row = rsm->ats_top_left_region_row[s];
+      int single_br_col = -1, single_br_row = -1;
+      if (rsm->ats_single_region_per_atlas_segment_flag) {
+        // One region per segment, in row-major order; the per segment
+        // columns and rows are not signalled.
+        const int num_cols = reg->ats_num_region_columns_minus_1 + 1;
+        col = single_br_col = s % num_cols;
+        row = single_br_row = s / num_cols;
+      }
+      int seg_x = 0, seg_y = 0;
+      int seg_w = 0, seg_h = 0;
+      // A uniform grid has one region width and height; the per column
+      // and per row arrays are only filled for a non-uniform grid.
+      const int uniform = reg->ats_uniform_spacing_flag;
+      const int uw = reg->ats_region_width_minus_1 + 1;
+      const int uh = reg->ats_region_height_minus_1 + 1;
+      for (int c = 0; c < col; c++)
+        seg_x += uniform ? uw : reg->ats_column_width_minus_1[c] + 1;
+      for (int r = 0; r < row; r++)
+        seg_y += uniform ? uh : reg->ats_row_height_minus_1[r] + 1;
+      int br_col = rsm->ats_bottom_right_region_column[s];
+      int br_row = rsm->ats_bottom_right_region_row[s];
+      if (single_br_col >= 0) {
+        br_col = single_br_col;
+        br_row = single_br_row;
+      }
+      for (int c = col; c <= br_col; c++)
+        seg_w += uniform ? uw : reg->ats_column_width_minus_1[c] + 1;
+      for (int r = row; r <= br_row; r++)
+        seg_h += uniform ? uh : reg->ats_row_height_minus_1[r] + 1;
+      // Use label segment info for xlayer_id mapping
+      const struct AtlasLabelSegmentInfo *lsi = &asi->ats_label_seg;
+      int seg_label_id = lsi->ats_signalled_atlas_segment_ids_flag
+                             ? lsi->AtlasSegmentIndexToID[s]
+                             : s;
+      info->segments[s].xlayer_id = seg_label_id;
+      info->segments[s].segment_id = seg_label_id;
+      info->segments[s].pos_x = seg_x;
+      info->segments[s].pos_y = seg_y;
+      info->segments[s].width = seg_w;
+      info->segments[s].height = seg_h;
+    }
+    return 1;
+  } else if (asi->atlas_segment_mode_idc == BASIC_ATLAS ||
+             asi->atlas_segment_mode_idc == MULTISTREAM_ATLAS ||
+             asi->atlas_segment_mode_idc == MULTISTREAM_ALPHA_ATLAS) {
+    // Basic/multistream atlas: dimensions and segments from basic info
+    const struct AtlasBasicInfo *abi = asi->ats_basic_info;
+    if (!abi) abi = &asi->ats_basic_info_s;
+    if (!abi || (abi->AtlasWidth == 0 && abi->AtlasHeight == 0)) return 0;
+    info->atlas_width = abi->AtlasWidth;
+    info->atlas_height = abi->AtlasHeight;
+    info->num_segments = abi->ats_num_atlas_segments_minus_1 + 1;
+    info->atlas_type_multistream =
+        asi->atlas_segment_mode_idc == MULTISTREAM_ATLAS ||
+        asi->atlas_segment_mode_idc == MULTISTREAM_ALPHA_ATLAS;
+    for (int s = 0; s < info->num_segments && s < 256; s++) {
+      const struct AtlasLabelSegmentInfo *blsi = &asi->ats_label_seg;
+      info->segments[s].segment_id = blsi->ats_signalled_atlas_segment_ids_flag
+                                         ? blsi->AtlasSegmentIndexToID[s]
+                                         : s;
+      info->segments[s].xlayer_id =
+          abi->ats_stream_id_present ? abi->ats_input_stream_id[s] : s;
+      info->segments[s].pos_x = abi->ats_segment_top_left_pos_x[s];
+      info->segments[s].pos_y = abi->ats_segment_top_left_pos_y[s];
+      info->segments[s].width = abi->ats_segment_width[s];
+      info->segments[s].height = abi->ats_segment_height[s];
+    }
+    return 1;
+  } else if (asi->atlas_segment_mode_idc == SINGLE_ATLAS) {
+    // Single atlas: single segment, dimensions from nominal_width/height
+    info->atlas_width = asi->ats_nominal_width_minus1 + 1;
+    info->atlas_height = asi->ats_nominal_height_minus1 + 1;
+    info->num_segments = 1;
+    info->segments[0].xlayer_id = xlid;
+    info->segments[0].segment_id = 0;
+    info->segments[0].pos_x = 0;
+    info->segments[0].pos_y = 0;
+    info->segments[0].width = info->atlas_width;
+    info->segments[0].height = info->atlas_height;
+    return 1;
+  }
+
+  return 0;
+}
+
 static avm_codec_err_t ctrl_get_atlas_info(avm_codec_alg_priv_t *ctx,
                                            va_list args) {
   avm_atlas_info_t *const info = va_arg(args, avm_atlas_info_t *);
   if (!info) return AVM_CODEC_INVALID_PARAM;
 
+  // The caller sets xlayer_id to the extended layer it asks about (-1: any).
+  const int request = info->xlayer_id;
   memset(info, 0, sizeof(*info));
+  info->xlayer_id = request;
 
   if (!ctx->frame_worker) return AVM_CODEC_ERROR;
 
@@ -2125,77 +2318,32 @@ static avm_codec_err_t ctrl_get_atlas_info(avm_codec_alg_priv_t *ctx,
   FrameWorkerData *const frame_worker_data = (FrameWorkerData *)worker->data1;
   AV2Decoder *const pbi = frame_worker_data->pbi;
 
-  // Scan atlas_list for the first valid entry
+  info->multistream_decoder_mode = pbi->multistream_decoder_mode;
+  info->atlas_segment_id = -1;
+  info->atlas_obu_xlayer_id = -1;
+
+  // The atlas that the LCR of the extended layer points to (activated with
+  // the LCR chosen by seq_lcr_id): that of the asked layer, or else that of
+  // the lowest extended layer that has one.
+  const int first = request >= 0 ? request : 0;
+  const int last = request >= 0 ? request : MAX_NUM_XLAYERS - 1;
+  for (int xl = first; xl <= last && xl < MAX_NUM_XLAYERS; xl++) {
+    const struct AtlasSegmentInfo *asi = pbi->active_atlas_of_xlayer[xl];
+    if (asi && asi->valid && fill_atlas_info(asi, asi->obu_xlayer_id, info)) {
+      info->atlas_segment_id = asi->atlas_segment_id;
+      info->atlas_obu_xlayer_id = asi->obu_xlayer_id;
+      return AVM_CODEC_OK;
+    }
+  }
+
+  // No LCR points to an atlas: the first valid entry of atlas_list.
   for (int xlid = 0; xlid < MAX_NUM_XLAYERS; xlid++) {
     for (int seg_idx = 0; seg_idx < MAX_NUM_ATLAS_SEG_ID; seg_idx++) {
       const struct AtlasSegmentInfo *asi = &pbi->atlas_list[xlid][seg_idx];
       if (!asi->valid) continue;
-
-      if (asi->atlas_segment_mode_idc == ENHANCED_ATLAS) {
-        // Enhanced atlas: dimensions and segments from region info + mapping
-        const struct AtlasRegionInfo *reg = &asi->ats_reg_params;
-        const struct AtlasRegionToSegmentMapping *rsm = &asi->ats_reg_seg_map;
-        info->atlas_width = reg->AtlasWidth;
-        info->atlas_height = reg->AtlasHeight;
-        info->num_segments = rsm->ats_num_atlas_segments_minus_1 + 1;
-        // For enhanced atlas, derive segment positions from region mapping
-        for (int s = 0; s < info->num_segments && s < 256; s++) {
-          // Compute segment position from top-left region column/row
-          int col = rsm->ats_top_left_region_column[s];
-          int row = rsm->ats_top_left_region_row[s];
-          int seg_x = 0, seg_y = 0;
-          int seg_w = 0, seg_h = 0;
-          for (int c = 0; c < col; c++)
-            seg_x += reg->ats_column_width_minus_1[c] + 1;
-          for (int r = 0; r < row; r++)
-            seg_y += reg->ats_row_height_minus_1[r] + 1;
-          int br_col = rsm->ats_bottom_right_region_column[s];
-          int br_row = rsm->ats_bottom_right_region_row[s];
-          for (int c = col; c <= br_col; c++)
-            seg_w += reg->ats_column_width_minus_1[c] + 1;
-          for (int r = row; r <= br_row; r++)
-            seg_h += reg->ats_row_height_minus_1[r] + 1;
-          // Use label segment info for xlayer_id mapping
-          const struct AtlasLabelSegmentInfo *lsi = &asi->ats_label_seg;
-          int seg_label_id = lsi->ats_signalled_atlas_segment_ids_flag
-                                 ? lsi->AtlasSegmentIndexToID[s]
-                                 : s;
-          info->segments[s].xlayer_id = seg_label_id;
-          info->segments[s].pos_x = seg_x;
-          info->segments[s].pos_y = seg_y;
-          info->segments[s].width = seg_w;
-          info->segments[s].height = seg_h;
-        }
-        return AVM_CODEC_OK;
-      } else if (asi->atlas_segment_mode_idc == BASIC_ATLAS ||
-                 asi->atlas_segment_mode_idc == MULTISTREAM_ATLAS ||
-                 asi->atlas_segment_mode_idc == MULTISTREAM_ALPHA_ATLAS) {
-        // Basic/multistream atlas: dimensions and segments from basic info
-        const struct AtlasBasicInfo *abi = asi->ats_basic_info;
-        if (!abi) abi = &asi->ats_basic_info_s;
-        if (!abi || (abi->AtlasWidth == 0 && abi->AtlasHeight == 0)) continue;
-        info->atlas_width = abi->AtlasWidth;
-        info->atlas_height = abi->AtlasHeight;
-        info->num_segments = abi->ats_num_atlas_segments_minus_1 + 1;
-        for (int s = 0; s < info->num_segments && s < 256; s++) {
-          info->segments[s].xlayer_id =
-              abi->ats_stream_id_present ? abi->ats_input_stream_id[s] : s;
-          info->segments[s].pos_x = abi->ats_segment_top_left_pos_x[s];
-          info->segments[s].pos_y = abi->ats_segment_top_left_pos_y[s];
-          info->segments[s].width = abi->ats_segment_width[s];
-          info->segments[s].height = abi->ats_segment_height[s];
-        }
-        return AVM_CODEC_OK;
-      } else if (asi->atlas_segment_mode_idc == SINGLE_ATLAS) {
-        // Single atlas: single segment, dimensions from nominal_width/height
-        info->atlas_width = asi->ats_nominal_width_minus1 + 1;
-        info->atlas_height = asi->ats_nominal_height_minus1 + 1;
-        info->num_segments = 1;
-        info->segments[0].xlayer_id = xlid;
-        info->segments[0].pos_x = 0;
-        info->segments[0].pos_y = 0;
-        info->segments[0].width = info->atlas_width;
-        info->segments[0].height = info->atlas_height;
+      if (fill_atlas_info(asi, xlid, info)) {
+        info->atlas_segment_id = asi->atlas_segment_id;
+        info->atlas_obu_xlayer_id = xlid;
         return AVM_CODEC_OK;
       }
     }

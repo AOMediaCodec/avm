@@ -97,12 +97,14 @@ TEST_F(AtlasTest, MultistreamAtlasRoundtrip) {
   basic.ats_background_red_value = 128;
   basic.ats_background_green_value = 64;
   basic.ats_background_blue_value = 32;
-  basic.ats_input_stream_id[0] = 0;
+  // Stream ids that differ from the segment indices, so confusing the two
+  // would be caught.
+  basic.ats_input_stream_id[0] = 5;
   basic.ats_segment_top_left_pos_x[0] = 0;
   basic.ats_segment_top_left_pos_y[0] = 0;
   basic.ats_segment_width[0] = 1920;
   basic.ats_segment_height[0] = 2160;
-  basic.ats_input_stream_id[1] = 1;
+  basic.ats_input_stream_id[1] = 2;
   basic.ats_segment_top_left_pos_x[1] = 1920;
   basic.ats_segment_top_left_pos_y[1] = 0;
   basic.ats_segment_width[1] = 1920;
@@ -127,6 +129,8 @@ TEST_F(AtlasTest, MultistreamAtlasRoundtrip) {
 
   const AtlasBasicInfo *db = dst->ats_basic_info;
   ASSERT_NE(db, nullptr);
+  // Multistream atlases always carry stream ids (there is no presence bit).
+  EXPECT_EQ(db->ats_stream_id_present, 1);
   EXPECT_EQ(db->ats_atlas_width, 3840);
   EXPECT_EQ(db->ats_atlas_height, 2160);
   EXPECT_EQ(db->ats_num_atlas_segments_minus_1, 1);
@@ -134,9 +138,9 @@ TEST_F(AtlasTest, MultistreamAtlasRoundtrip) {
   EXPECT_EQ(db->ats_background_red_value, 128);
   EXPECT_EQ(db->ats_background_green_value, 64);
   EXPECT_EQ(db->ats_background_blue_value, 32);
-  EXPECT_EQ(db->ats_input_stream_id[0], 0);
+  EXPECT_EQ(db->ats_input_stream_id[0], 5);
   EXPECT_EQ(db->ats_segment_width[0], 1920);
-  EXPECT_EQ(db->ats_input_stream_id[1], 1);
+  EXPECT_EQ(db->ats_input_stream_id[1], 2);
   EXPECT_EQ(db->ats_segment_top_left_pos_x[1], 1920);
   EXPECT_EQ(db->ats_segment_width[1], 1920);
 }
@@ -177,6 +181,7 @@ TEST_F(AtlasTest, MultistreamAlphaAtlasRoundtrip) {
   const AtlasSegmentInfo *dst = &pbi_->atlas_list[xlayer_id][0];
   ASSERT_TRUE(dst->valid);
   EXPECT_EQ(dst->atlas_segment_mode_idc, MULTISTREAM_ALPHA_ATLAS);
+  EXPECT_EQ(dst->ats_basic_info->ats_stream_id_present, 1);
   EXPECT_EQ(dst->ats_basic_info->ats_alpha_segments_present_flag, 1);
   EXPECT_EQ(dst->ats_basic_info->ats_alpha_segment_flag[0], 1);
 }

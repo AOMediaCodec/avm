@@ -479,6 +479,12 @@ typedef struct AV2Decoder {
    * active atlas segment for a coded video sequence
    */
   struct AtlasSegmentInfo *active_atlas_segment_info;
+  // The atlas activated by the LCR of each extended layer (NULL: none). Set
+  // when the LCR is activated, so the atlas query can answer per xlayer.
+  const struct AtlasSegmentInfo *active_atlas_of_xlayer[MAX_NUM_XLAYERS];
+  // The LCR activated by the sequence header of each extended layer (NULL:
+  // none), chosen by seq_lcr_id. Set when the LCR is activated.
+  const struct LayerConfigurationRecord *active_lcr_of_xlayer[MAX_NUM_XLAYERS];
 
   /*!
    * list of sequence headers

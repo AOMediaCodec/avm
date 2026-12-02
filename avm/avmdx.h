@@ -162,10 +162,35 @@ typedef struct avm_screen_content_tools_info {
   int force_integer_mv;
 } avm_screen_content_tools_info;
 
+/*!\brief Maximum number of embedded layers described per xlayer. */
+#define AVM_LCR_MAX_MLAYERS 8
+
+/*!\brief Per-embedded-layer info exposed by AV2D_GET_LCR_INFO.
+ *
+ * Indexed by obu_mlayer_id in avm_xlayer_layer_info_t::mlayers.
+ */
+typedef struct avm_mlayer_layer_info {
+  int present;        /**< 1 if this embedded layer is listed in the LCR */
+  int layer_type;     /**< 0=texture, 1=auxiliary, 2=stereo, 3=dependent */
+  int auxiliary_type; /**< 0=alpha, 1=depth, 2=segmentation, 3=gain_map
+                           (-1 if N/A) */
+  int view_type;      /**< 0=unspecified, 1=center, 2=left, 3=right,
+                            4=explicit */
+  int view_id;        /**< View id when view_type is 4=explicit, else -1 */
+  /*! lcr_layer_atlas_segment_id: the atlas segment that this embedded layer
+   * is drawn in, or -1 when the LCR carries no atlas id (atlas_id_present of
+   * the xlayer is 0).
+   */
+  int atlas_segment_id;
+} avm_mlayer_layer_info_t;
+
 /*!\brief Per-xlayer layer info exposed by AV2D_GET_LCR_INFO.
  *
  * Mirrors the key fields from the internal LCR structures for each
  * extended layer. Populated from Global or Local LCR OBU data.
+ * layer_type, auxiliary_type and view_type describe embedded layer 0; the
+ * per-embedded-layer values (which can differ, e.g. a left and a right view
+ * carried as two embedded layers) are in mlayers[].
  */
 typedef struct avm_xlayer_layer_info {
   int xlayer_id;      /**< Extended layer ID (0-30) */
@@ -177,6 +202,25 @@ typedef struct avm_xlayer_layer_info {
   int max_width;      /**< lcr_max_pic_width from RepresentationInfo */
   int max_height;     /**< lcr_max_pic_height from RepresentationInfo */
   int num_mlayers;    /**< Number of embedded (media) layers */
+  int bit_depth;      /**< Bit depth of the layer (8, 10 or 12) from
+                           lcr_bit_depth_idc, 0 if the LCR does not signal it */
+  /*! 1 if the LCR that describes this layer carries an atlas id
+   * (lcr_global_atlas_id_present_flag for a global LCR,
+   * lcr_local_atlas_id_present_flag for a local one), else 0.
+   */
+  int atlas_id_present;
+  /*! The atlas id of that LCR (lcr_global_atlas_id or lcr_local_atlas_id),
+   * -1 when atlas_id_present is 0.
+   */
+  int atlas_id;
+  /*! 1 if the LCR that describes this layer is a global LCR, 0 if local. */
+  int lcr_is_global;
+  /*! lcr_xlayer_atlas_segment_id (global LCR only): the atlas segment of the
+   * whole extended layer, -1 when not signalled.
+   */
+  int xlayer_atlas_segment_id;
+  /*! Per-embedded-layer info, indexed by obu_mlayer_id. */
+  avm_mlayer_layer_info_t mlayers[AVM_LCR_MAX_MLAYERS];
 } avm_xlayer_layer_info_t;
 
 /*!\brief LCR info exposed by AV2D_GET_LCR_INFO.
@@ -199,12 +243,47 @@ typedef struct avm_atlas_info {
   int atlas_height; /**< Canvas height */
   int num_segments; /**< Number of atlas segments */
   struct {
-    int xlayer_id; /**< Which xlayer this segment belongs to */
+    /*! The extended layer (stream) that the atlas names for this segment: the
+     * stream id of a multistream or Basic atlas, the extended layer that the
+     * atlas is on for a Single atlas. Not meaningful for an Enhanced atlas,
+     * which has no stream ids (there it holds the same value as segment_id).
+     */
+    int xlayer_id;
+    /*! The id of the segment itself, in every atlas mode: the explicit
+     * ats_atlas_segment_id when ats_signaled_atlas_segment_ids_flag is 1, else
+     * the index of the segment. This is the value that
+     * lcr_layer_atlas_segment_id of an LCR refers to.
+     */
+    int segment_id;
     int pos_x;     /**< Top-left X position in canvas */
     int pos_y;     /**< Top-left Y position in canvas */
     int width;     /**< Segment width */
     int height;    /**< Segment height */
   } segments[256]; /**< Per-segment info (MAX_NUM_ATLAS_SEGMENTS) */
+  /*! 1 if the atlas reported above is a MULTISTREAM_ATLAS or a
+   * MULTISTREAM_ALPHA_ATLAS, 0 otherwise (also 0 when no atlas is reported).
+   */
+  int atlas_type_multistream;
+  /*! The spec's MultiStreamDecoderMode: 1 only when an MSDO is in effect (set
+   * at a random access point whose temporal unit has an MSDO, and kept until
+   * the next random access point), 0 otherwise. A stream whose multiple
+   * extended layers are signalled only by a global LCR has it at 0. Valid
+   * even when the call returns an error because no atlas is available.
+   */
+  int multistream_decoder_mode;
+  /*! Input, set by the caller before the call: the extended layer whose atlas
+   * is asked for (the atlas that the LCR chosen by its sequence header points
+   * to), or -1 for the atlas of the lowest extended layer that has one. When
+   * no LCR points to an atlas, the first valid atlas received is reported. Note
+   * that a zeroed structure asks for extended layer 0.
+   */
+  int xlayer_id;
+  /*! Output: the atlas_segment_id of the atlas reported, -1 if none. */
+  int atlas_segment_id;
+  /*! Output: the obu_xlayer_id on which that atlas was signalled
+   * (GLOBAL_XLAYER_ID, 31, for a global atlas), -1 if none.
+   */
+  int atlas_obu_xlayer_id;
 } avm_atlas_info_t;
 
 /*!\brief Structure to hold the external reference frame pointer.

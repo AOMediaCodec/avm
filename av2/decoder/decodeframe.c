@@ -7142,12 +7142,26 @@ static void activate_atlas_segment(AV2Decoder *pbi) {
   int xlayer_id;
   int atlas_lcr_id;
   xlayer_id = cm->lcr_params.xlayer_id;
+  bool search_atlas = true;
   if (cm->lcr_params.is_global) {
     atlas_lcr_id = cm->lcr_params.global_lcr.lcr_global_atlas_id;
-  } else {
+  } else if (cm->lcr_params.local_lcr.lcr_local_atlas_id_present_flag) {
     atlas_lcr_id = cm->lcr_params.local_lcr.lcr_local_atlas_id;
+  } else {
+    atlas_lcr_id = 0;
+    search_atlas = false;
+    const int global_id = cm->lcr_params.local_lcr.lcr_global_id;
+    if (global_id != 0) {
+      const LayerConfigurationRecord *glcr =
+          &pbi->lcr_list[GLOBAL_XLAYER_ID][global_id];
+      if (glcr->valid && glcr->is_global) {
+        atlas_lcr_id = glcr->global_lcr.lcr_global_atlas_id;
+        xlayer_id = GLOBAL_XLAYER_ID;
+        search_atlas = true;
+      }
+    }
   }
-  for (int i = 0; i < pbi->atlas_counter[xlayer_id]; i++) {
+  for (int i = 0; search_atlas && i < pbi->atlas_counter[xlayer_id]; i++) {
     if (pbi->atlas_list[xlayer_id][i].atlas_segment_id == atlas_lcr_id) {
       pbi->active_atlas_segment_info = &pbi->atlas_list[xlayer_id][i];
       atlas_found = true;
@@ -7158,6 +7172,12 @@ static void activate_atlas_segment(AV2Decoder *pbi) {
     cm->atlas_params = *pbi->active_atlas_segment_info;
   } else {
     memset(&cm->atlas_params, 0, sizeof(struct AtlasSegmentInfo));
+  }
+  // Remember the atlas of the extended layer whose sequence header activated
+  // this LCR (the atlas query reports it).
+  if (cm->xlayer_id >= 0 && cm->xlayer_id < MAX_NUM_XLAYERS) {
+    pbi->active_atlas_of_xlayer[cm->xlayer_id] =
+        atlas_found ? pbi->active_atlas_segment_info : NULL;
   }
 }
 
@@ -7204,6 +7224,8 @@ static void activate_layer_configuration_record(AV2Decoder *pbi,
                          "unit and not re-signalled");
     }
     pbi->active_lcr = lcr;
+    if (cm->xlayer_id >= 0 && cm->xlayer_id < MAX_NUM_XLAYERS)
+      pbi->active_lcr_of_xlayer[cm->xlayer_id] = lcr;
     cm->lcr_params = *pbi->active_lcr;
 
     // Conformance: when monotonic_output_order_flag is 0 in any activated
