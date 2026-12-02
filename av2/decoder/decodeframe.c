@@ -8025,7 +8025,14 @@ static int read_uncompressed_header(AV2Decoder *pbi, OBU_TYPE obu_type,
 
   features->cross_frame_context = CROSS_FRAME_CONTEXT_FORWARD;
 
-  if (!seq_params->single_picture_header_flag) {
+  if (seq_params->single_picture_header_flag) {
+    // For a single picture, OrderHintBits is 0 and the frame is a closed
+    // loop key frame. Thus order_hint and the display order hint are 0.
+    current_frame->order_hint = 0;
+    current_frame->display_order_hint = 0;
+    current_frame->display_order_hint_restricted = 0;
+    current_frame->frame_number = 0;
+  } else {
     if (obu_type == OBU_CLOSED_LOOP_KEY) {
       pbi->olk_encountered = 0;
     } else if (obu_type == OBU_OPEN_LOOP_KEY) {
