@@ -141,8 +141,8 @@ static int av2_ci_params_identical(const ContentInterpretation *ci1,
 }
 
 // A grouped CI can precede the first frame of its own xlayer, or its
-// xlayer can have no frame at all. A changed CI must find a qualifying
-// CLK/OLK in this TU before the next temporal delimiter or end of input.
+// xlayer can have no frame at all. A qualifying CLK/OLK or a RAS at decoder
+// entry must establish a changed CI before the delimiter or end of input.
 bool av2_ci_temporal_unit_complete(const AV2Decoder *pbi) {
   for (int x = 0; x < MAX_NUM_XLAYERS; ++x) {
     if (pbi->ci_tu[x].changed_layers_awaiting_key) return false;
@@ -162,32 +162,35 @@ void av2_update_layer_ci_at_frame_header(AV2Decoder *pbi, OBU_TYPE obu_type) {
     return;
   }
   CiTemporalUnitState *const ci = &pbi->ci_tu[xlayer];
-  const bool start = !ci->layers_with_key_dependency &&
-                     (obu_type == OBU_CLOSED_LOOP_KEY ||
-                      (pbi->random_accessed && (obu_type == OBU_OPEN_LOOP_KEY ||
-                                                obu_type == OBU_RAS_FRAME)));
-  if (obu_type == OBU_CLOSED_LOOP_KEY || obu_type == OBU_OPEN_LOOP_KEY) {
+  const bool ras_entry = pbi->random_accessed && obu_type == OBU_RAS_FRAME;
+  const bool initialize_all_layers =
+      !ci->layers_with_key_dependency &&
+      (obu_type == OBU_CLOSED_LOOP_KEY ||
+       (pbi->random_accessed && obu_type == OBU_OPEN_LOOP_KEY) || ras_entry);
+  if (obu_type == OBU_CLOSED_LOOP_KEY || obu_type == OBU_OPEN_LOOP_KEY ||
+      ras_entry) {
     for (unsigned m = layer; m <= max_layer; ++m) {
       if (is_mlayer_transitively_dependent(&cm->seq_params, m, layer))
         ci->layers_with_key_dependency |= 1u << m;
     }
     ci->changed_layers_awaiting_key &= ~ci->layers_with_key_dependency;
   }
-  // Frame units are ordered by mlayer. Any key that could establish CI
+  // Frame units are ordered by mlayer. Any frame that could establish CI
   // for this layer or a lower one has now been seen.
   if (ci->changed_layers_awaiting_key & ((2u << layer) - 1)) {
     avm_internal_error(&cm->error, AVM_CODEC_CORRUPT_FRAME,
                        "Content interpretation changed without a key frame");
     return;
   }
-  // At entry to a CVS establish all layers, including independent layers
-  // without frames in this TU. A later explicit CI in this TU takes priority.
-  if (!start &&
+  // At a CLK or decoder entry establish all layers, including independent
+  // layers without frames in this TU. A later explicit CI in this TU takes
+  // priority.
+  if (!initialize_all_layers &&
       !(ci->signaled_layers & ci->layers_with_key_dependency & (1u << layer)))
     return;
   for (unsigned m = 0; m <= max_layer; ++m) {
     if ((ci->signaled_layers & (1u << m)) ||
-        (!start &&
+        (!initialize_all_layers &&
          !is_mlayer_transitively_dependent(&cm->seq_params, m, layer)))
       continue;
     ContentInterpretation *const dst = &cm->ci_params_per_layer[m];

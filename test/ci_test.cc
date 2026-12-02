@@ -137,6 +137,35 @@ TEST_F(CiTest, ClkReinitializesIndependentAndAbsentLayers) {
   EXPECT_EQ(cm->ci_params_per_layer[2].timing_info.time_scale, 30u);
 }
 
+TEST_F(CiTest, RasRandomAccessEstablishesSignaledAndInheritedCi) {
+  AV2_COMMON *const cm = &pbi_->common;
+  cm->seq_params.max_mlayer_id = 1;
+  pbi_->random_accessed = true;
+  ASSERT_NO_FATAL_FAILURE(ParseTimingCi(0, 0, 30));
+  av2_update_layer_ci_at_frame_header(pbi_, OBU_RAS_FRAME);
+  ASSERT_EQ(cm->error.error_code, AVM_CODEC_OK);
+  EXPECT_TRUE(av2_ci_temporal_unit_complete(pbi_));
+  EXPECT_EQ(cm->ci_params_per_layer[0].timing_info.time_scale, 30u);
+  EXPECT_EQ(cm->ci_params_per_layer[1].timing_info.time_scale, 30u);
+}
+
+TEST_F(CiTest, SequentialRasRequiresPreviouslyEstablishedCi) {
+  ASSERT_NO_FATAL_FAILURE(ParseTimingCi(0, 0, 30));
+  av2_update_layer_ci_at_frame_header(pbi_, OBU_CLOSED_LOOP_KEY);
+  ASSERT_EQ(pbi_->common.error.error_code, AVM_CODEC_OK);
+
+  memset(pbi_->ci_tu, 0, sizeof(pbi_->ci_tu));
+  ASSERT_NO_FATAL_FAILURE(ParseTimingCi(0, 0, 30));
+  av2_update_layer_ci_at_frame_header(pbi_, OBU_RAS_FRAME);
+  ASSERT_EQ(pbi_->common.error.error_code, AVM_CODEC_OK);
+  EXPECT_TRUE(av2_ci_temporal_unit_complete(pbi_));
+
+  memset(pbi_->ci_tu, 0, sizeof(pbi_->ci_tu));
+  ASSERT_NO_FATAL_FAILURE(ParseTimingCi(0, 0, 60));
+  av2_update_layer_ci_at_frame_header(pbi_, OBU_RAS_FRAME);
+  EXPECT_EQ(pbi_->common.error.error_code, AVM_CODEC_CORRUPT_FRAME);
+}
+
 TEST_F(CiTest, GroupedCiUsesKeyAndActiveDependencyMapOfItsOwnXlayer) {
   AV2_COMMON *cm = &pbi_->common;
   cm->seq_params.max_mlayer_id = 1;
