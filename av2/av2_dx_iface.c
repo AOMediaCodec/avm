@@ -54,6 +54,7 @@ struct avm_codec_alg_priv {
   int skip_film_grain;
   int64_t random_access_point_index;
   int bru_opt_mode;
+  unsigned int msdo_atlas_id;  // AV2D_SET_MSDO_ATLAS_ID
   unsigned int row_mt;
   int selected_ops_id;
   int selected_op_index;
@@ -476,6 +477,7 @@ static avm_codec_err_t init_decoder(avm_codec_alg_priv_t *ctx) {
   frame_worker_data->pbi->row_mt = ctx->row_mt;
   frame_worker_data->pbi->is_fwd_kf_present = 0;
   frame_worker_data->pbi->enable_subgop_stats = ctx->enable_subgop_stats;
+  frame_worker_data->pbi->msdo_atlas_id = (int)ctx->msdo_atlas_id;
   frame_worker_data->pbi->is_arf_frame_present = 0;
 
   memcpy(frame_worker_data->pbi->common.ibp_directional_weights,
@@ -1941,6 +1943,21 @@ static avm_codec_err_t ctrl_set_random_access(avm_codec_alg_priv_t *ctx,
   return AVM_CODEC_OK;
 }
 
+static avm_codec_err_t ctrl_set_msdo_atlas_id(avm_codec_alg_priv_t *ctx,
+                                              va_list args) {
+  const unsigned int id = va_arg(args, unsigned int);
+  if (id >= MAX_NUM_ATLAS_SEG_ID) return AVM_CODEC_INVALID_PARAM;
+  ctx->msdo_atlas_id = id;
+
+  if (ctx->frame_worker) {
+    AVxWorker *const worker = ctx->frame_worker;
+    FrameWorkerData *const frame_worker_data = (FrameWorkerData *)worker->data1;
+    frame_worker_data->pbi->msdo_atlas_id = (int)id;
+  }
+
+  return AVM_CODEC_OK;
+}
+
 static avm_codec_err_t ctrl_set_bru_opt_mode(avm_codec_alg_priv_t *ctx,
                                              va_list args) {
   ctx->bru_opt_mode = va_arg(args, int);
@@ -2331,6 +2348,9 @@ static avm_codec_err_t ctrl_get_atlas_info(avm_codec_alg_priv_t *ctx,
   const int request = info->xlayer_id;
   memset(info, 0, sizeof(*info));
   info->xlayer_id = request;
+  info->atlas_segment_mode_idc = -1;
+  info->atlas_segment_id = -1;
+  info->atlas_obu_xlayer_id = -1;
 
   if (!ctx->frame_worker) return AVM_CODEC_ERROR;
 
@@ -2338,10 +2358,7 @@ static avm_codec_err_t ctrl_get_atlas_info(avm_codec_alg_priv_t *ctx,
   FrameWorkerData *const frame_worker_data = (FrameWorkerData *)worker->data1;
   AV2Decoder *const pbi = frame_worker_data->pbi;
 
-  info->atlas_segment_mode_idc = -1;
   info->multistream_decoder_mode = pbi->multistream_decoder_mode;
-  info->atlas_segment_id = -1;
-  info->atlas_obu_xlayer_id = -1;
 
   // The atlas that the LCR of the extended layer points to (activated with
   // the LCR chosen by seq_lcr_id): that of the asked layer, or else that of
@@ -2356,26 +2373,30 @@ static avm_codec_err_t ctrl_get_atlas_info(avm_codec_alg_priv_t *ctx,
       return AVM_CODEC_OK;
     }
   }
-  // The multistream atlas of an MSDO is the global atlas (Annex D); no LCR
-  // needs to point to it. With an MSDO in effect, it is the first valid
-  // multistream atlas on the global extended layer.
-  if (pbi->multistream_decoder_mode) {
-    for (int seg_idx = 0; seg_idx < MAX_NUM_ATLAS_SEG_ID; seg_idx++) {
+  // The multistream atlas of an MSDO is a global atlas (Annex D). When an MSDO
+  // is in effect and no LCR is activated for any extended layer, it is the
+  // global atlas whose atlas_segment_id is msdo_atlas_id
+  // (AV2D_SET_MSDO_ATLAS_ID, default 0). There is no fallback to another atlas:
+  // the call fails when that atlas is not stored or is not a multistream atlas.
+  int lcr_activated = pbi->active_lcr != NULL;
+  for (int xl = 0; xl < MAX_NUM_XLAYERS && !lcr_activated; xl++)
+    lcr_activated = pbi->active_lcr_of_xlayer[xl] != NULL;
+  if (pbi->multistream_decoder_mode && !lcr_activated) {
+    for (int i = 0; i < pbi->atlas_counter[GLOBAL_XLAYER_ID]; i++) {
       const struct AtlasSegmentInfo *asi =
-          &pbi->atlas_list[GLOBAL_XLAYER_ID][seg_idx];
-      if (!asi->valid ||
-          (asi->atlas_segment_mode_idc != MULTISTREAM_ATLAS &&
-           asi->atlas_segment_mode_idc != MULTISTREAM_ALPHA_ATLAS))
-        continue;
-      if (fill_atlas_info(asi, GLOBAL_XLAYER_ID, info)) {
-        info->atlas_segment_id = asi->atlas_segment_id;
-        info->atlas_obu_xlayer_id = GLOBAL_XLAYER_ID;
-        return AVM_CODEC_OK;
-      }
+          &pbi->atlas_list[GLOBAL_XLAYER_ID][i];
+      if (!asi->valid || asi->atlas_segment_id != pbi->msdo_atlas_id) continue;
+      if ((asi->atlas_segment_mode_idc != MULTISTREAM_ATLAS &&
+           asi->atlas_segment_mode_idc != MULTISTREAM_ALPHA_ATLAS) ||
+          !fill_atlas_info(asi, GLOBAL_XLAYER_ID, info))
+        return AVM_CODEC_ERROR;
+      info->atlas_segment_id = asi->atlas_segment_id;
+      info->atlas_obu_xlayer_id = GLOBAL_XLAYER_ID;
+      return AVM_CODEC_OK;
     }
   }
 
-  // No atlas applies: no LCR points to one and there is no MSDO atlas.
+  // No atlas applies: no LCR points to one and there is no atlas for an MSDO.
   return AVM_CODEC_ERROR;
 }
 
@@ -2409,6 +2430,7 @@ static avm_codec_ctrl_fn_map_t decoder_ctrl_maps[] = {
   { AV2D_SET_SKIP_FILM_GRAIN, ctrl_set_skip_film_grain },
   { AV2D_SET_RANDOM_ACCESS, ctrl_set_random_access },
   { AV2D_SET_BRU_OPT_MODE, ctrl_set_bru_opt_mode },
+  { AV2D_SET_MSDO_ATLAS_ID, ctrl_set_msdo_atlas_id },
   { AV2D_ENABLE_SUBGOP_STATS, ctrl_enable_subgop_stats },
 
   // Getters

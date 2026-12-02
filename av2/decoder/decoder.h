@@ -639,6 +639,11 @@ typedef struct AV2Decoder {
    */
   int multistream_decoder_mode;
   /*!
+   * atlas_segment_id of the global atlas that belongs to an MSDO when no LCR is
+   * activated (AV2D_SET_MSDO_ATLAS_ID, 0 to 7, default 0).
+   */
+  int msdo_atlas_id;
+  /*!
    * Indicates if the MSDO OBU is read.
    */
   int msdo_is_present_in_tu;

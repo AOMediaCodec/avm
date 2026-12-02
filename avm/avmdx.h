@@ -570,6 +570,19 @@ enum avm_dec_control_id {
   /*!\brief Codec control function to advance output_frames_offset by given step
    */
   AVMD_INCR_OUTPUT_FRAMES_OFFSET,
+
+  /*!\brief Codec control function to set the atlas_segment_id of the global
+   * atlas that belongs to an MSDO, unsigned int parameter (0 to 7, default 0).
+   *
+   * It is used only when an MSDO is in effect and no LCR is activated (there
+   * is no LCR OBU in the bitstream, or none has been activated): then
+   * AV2D_GET_ATLAS_INFO returns the multistream atlas (MULTISTREAM_ATLAS or
+   * MULTISTREAM_ALPHA_ATLAS) on the global extended layer whose
+   * atlas_segment_id is this value, and returns an error when there is none.
+   * It is ignored when an LCR is activated: the atlas that the LCR points to
+   * is used. Returns AVM_CODEC_INVALID_PARAM for a value above 7.
+   */
+  AV2D_SET_MSDO_ATLAS_ID,
 };
 
 /*!\cond */
@@ -632,6 +645,9 @@ AVM_CTRL_USE_TYPE(AVMD_INCR_OUTPUT_FRAMES_OFFSET, int)
 
 AVM_CTRL_USE_TYPE(AV2D_ENABLE_SUBGOP_STATS, unsigned int)
 #define AVMD_CTRL_AV2D_ENABLE_SUBGOP_STATS
+
+AVM_CTRL_USE_TYPE(AV2D_SET_MSDO_ATLAS_ID, unsigned int)
+#define AVM_CTRL_AV2D_SET_MSDO_ATLAS_ID
 
 AVM_CTRL_USE_TYPE(AV2D_GET_DISPLAY_SIZE, int *)
 #define AVM_CTRL_AV2D_GET_DISPLAY_SIZE

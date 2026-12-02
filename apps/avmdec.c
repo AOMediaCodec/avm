@@ -182,6 +182,10 @@ static const arg_def_t selectlocalopsarg = ARG_DEF(
     "(format: xlayer_id,ops_id,op_index, e.g., --select-local-ops=0,1,0)");
 static const arg_def_t outallarg = ARG_DEF(
     NULL, "all-layers", 0, "Output all decoded frames of a scalable bitstream");
+static const arg_def_t msdoatlasidarg = ARG_DEF(
+    NULL, "msdo-atlas-id", 1,
+    "atlas_segment_id (0-7, default 0) of the global atlas that belongs to an "
+    "MSDO when no LCR is activated");
 static const arg_def_t skipfilmgrain =
     ARG_DEF(NULL, "skip-film-grain", 0, "Skip film grain application");
 static const arg_def_t randomaccess =
@@ -226,6 +230,7 @@ static const arg_def_t *all_args[] = { &help,
                                        &selectopsarg,
                                        &selectlocalopsarg,
                                        &outallarg,
+                                       &msdoatlasidarg,
                                        &skipfilmgrain,
                                        &randomaccess,
                                        &bruoptmodearg,
@@ -1326,6 +1331,7 @@ static int main_loop(int argc, const char **argv_) {
   int local_ops_selections[31][3];
   int num_local_ops_selections = 0;
   int output_all_layers = 0;
+  unsigned int msdo_atlas_id = 0;  // --msdo-atlas-id
   int skip_film_grain = 0;
   int atlas_composite = 0;
   char xlayer_config_path[PATH_MAX] = { 0 };
@@ -1559,6 +1565,11 @@ static int main_loop(int argc, const char **argv_) {
       num_local_ops_selections++;
     } else if (arg_match(&arg, &outallarg, argi)) {
       output_all_layers = 1;
+    } else if (arg_match(&arg, &msdoatlasidarg, argi)) {
+      msdo_atlas_id = arg_parse_uint(&arg);
+      if (msdo_atlas_id > 7)
+        die("Error: --msdo-atlas-id=%u is not supported, it must be 0 to 7.\n",
+            msdo_atlas_id);
     } else if (arg_match(&arg, &skipfilmgrain, argi)) {
       skip_film_grain = 1;
     } else if (arg_match(&arg, &randomaccess, argi)) {
@@ -1805,6 +1816,13 @@ static int main_loop(int argc, const char **argv_) {
   if (AVM_CODEC_CONTROL_TYPECHECKED(&decoder, AV2D_SET_OUTPUT_ALL_LAYERS,
                                     output_all_layers)) {
     fprintf(stderr, "Failed to set output_all_layers: %s\n",
+            avm_codec_error(&decoder));
+    goto fail;
+  }
+
+  if (AVM_CODEC_CONTROL_TYPECHECKED(&decoder, AV2D_SET_MSDO_ATLAS_ID,
+                                    msdo_atlas_id)) {
+    fprintf(stderr, "Failed to set msdo_atlas_id: %s\n",
             avm_codec_error(&decoder));
     goto fail;
   }

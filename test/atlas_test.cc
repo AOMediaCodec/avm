@@ -15,7 +15,9 @@
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
 
 #include "av2/encoder/atlas_syntax.h"
+#include "avm/avm_decoder.h"
 #include "avm/avm_integer.h"
+#include "avm/avmdx.h"
 #include "common/tu_assembler.h"
 #include "common/xlayer_config.h"
 #include "common/xlayer_config_parse.h"
@@ -854,6 +856,38 @@ TEST_F(AtlasTest, TuAssemblerAlphaAtlasTwoPairs) {
   }
   EXPECT_EQ(db->ats_atlas_width, 500);
   EXPECT_EQ(db->ats_atlas_height, 100);
+}
+
+// AV2D_SET_MSDO_ATLAS_ID takes an atlas_segment_id: 0 to 7 are accepted, any
+// other value is rejected.
+TEST(MsdoAtlasIdTest, ControlRange) {
+  avm_codec_ctx_t dec;
+  ASSERT_EQ(AVM_CODEC_OK,
+            avm_codec_dec_init(&dec, avm_codec_av2_dx(), NULL, 0));
+  for (unsigned int id = 0; id < 8; id++)
+    EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&dec, AV2D_SET_MSDO_ATLAS_ID, id))
+        << "id " << id;
+  EXPECT_EQ(AVM_CODEC_INVALID_PARAM,
+            avm_codec_control(&dec, AV2D_SET_MSDO_ATLAS_ID, 8u));
+  EXPECT_EQ(AVM_CODEC_INVALID_PARAM,
+            avm_codec_control(&dec, AV2D_SET_MSDO_ATLAS_ID, 255u));
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_destroy(&dec));
+}
+
+// With no OBU decoded yet there is no MSDO and no atlas, whatever the atlas id
+// asked for: AV2D_GET_ATLAS_INFO fails and reports no atlas.
+TEST(MsdoAtlasIdTest, NoAtlasBeforeAnyObu) {
+  avm_codec_ctx_t dec;
+  ASSERT_EQ(AVM_CODEC_OK,
+            avm_codec_dec_init(&dec, avm_codec_av2_dx(), NULL, 0));
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_control(&dec, AV2D_SET_MSDO_ATLAS_ID, 3u));
+  avm_atlas_info_t info;
+  memset(&info, 0, sizeof(info));
+  info.xlayer_id = -1;
+  EXPECT_NE(AVM_CODEC_OK, avm_codec_control(&dec, AV2D_GET_ATLAS_INFO, &info));
+  EXPECT_EQ(info.atlas_segment_id, -1);
+  EXPECT_EQ(info.atlas_segment_mode_idc, -1);
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_destroy(&dec));
 }
 
 }  // namespace
