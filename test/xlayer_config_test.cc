@@ -2027,6 +2027,125 @@ TEST(XLayerConfigParse, PerMlayerViewOverrides) {
   EXPECT_EQ(cfg.xlayers[0].mlayer_sources[0].view_id, -1);
 }
 
+TEST(XLayerConfigValidate, MsdoNeedsTwoToFourXlayers) {
+  for (int n = 1; n <= 5; n++) {
+    MultiXLayerConfig cfg;
+    xlayer_config_init(&cfg);
+    cfg.num_xlayers = n;
+    cfg.enable_msdo = 1;
+    for (int i = 0; i < n; i++) {
+      cfg.xlayers[i].xlayer_id = i;
+      snprintf(cfg.xlayers[i].input_filename, PATH_MAX, "x%d.raw", i);
+    }
+    EXPECT_EQ(validate_multi_xlayer_config(&cfg) == 0, n >= 2 && n <= 4)
+        << "num_xlayers = " << n;
+  }
+}
+
+TEST(XLayerConfigValidate, DohConstraintRequiredWithoutMonotonicOrder) {
+  MultiXLayerConfig cfg;
+  xlayer_config_init(&cfg);
+  cfg.num_xlayers = 2;
+  for (int i = 0; i < 2; i++) {
+    cfg.xlayers[i].xlayer_id = i;
+    snprintf(cfg.xlayers[i].input_filename, PATH_MAX, "x%d.raw", i);
+  }
+  cfg.enable_msdo = 1;
+  cfg.enable_global_lcr = 1;
+
+  cfg.monotonic_output_order = 1;
+  cfg.lcr_doh_constraint_flag = 0;
+  EXPECT_EQ(validate_multi_xlayer_config(&cfg), 0);  // monotonic: no constraint
+
+  cfg.monotonic_output_order = 0;
+  EXPECT_NE(validate_multi_xlayer_config(&cfg), 0);  // needs the DOH flag
+
+  cfg.lcr_doh_constraint_flag = 1;
+  EXPECT_EQ(validate_multi_xlayer_config(&cfg), 0);
+}
+
+TEST(XLayerConfigParse, AlphaForKey) {
+  const char *json = R"({
+    "atlas": { "enable": true, "mode": 4 },
+    "xlayers": [
+      { "xlayer_id": 0, "input": "t.raw", "width": 360, "height": 480 },
+      { "xlayer_id": 1, "input": "a.raw", "width": 360, "height": 480,
+        "layer_type": "auxiliary", "auxiliary_type": "alpha", "alpha_for": 0 }
+    ]
+  })";
+  const char *path = WriteTempJson(json);
+  ASSERT_NE(path, nullptr);
+  MultiXLayerConfig cfg;
+  ASSERT_EQ(parse_multi_xlayer_config(path, &cfg), 0);
+  EXPECT_EQ(cfg.xlayers[0].alpha_for, -1);
+  EXPECT_EQ(cfg.xlayers[1].alpha_for, 0);
+  EXPECT_EQ(cfg.atlas_mode, MULTISTREAM_ALPHA_ATLAS);
+}
+
+static void MakeAlphaConfig(MultiXLayerConfig *cfg) {
+  xlayer_config_init(cfg);
+  cfg->num_xlayers = 2;
+  for (int i = 0; i < 2; i++) {
+    cfg->xlayers[i].xlayer_id = i;
+    snprintf(cfg->xlayers[i].input_filename, PATH_MAX, "x%d.raw", i);
+  }
+  cfg->xlayers[1].layer_type = AUX_LAYER;
+  cfg->xlayers[1].auxiliary_type = LCR_ALPHA_AUX;
+  cfg->xlayers[1].alpha_for = 0;
+  cfg->enable_atlas = 1;
+  cfg->atlas_mode = MULTISTREAM_ALPHA_ATLAS;
+}
+
+TEST(XLayerConfigValidate, AlphaAtlasValid) {
+  MultiXLayerConfig cfg;
+  MakeAlphaConfig(&cfg);
+  EXPECT_EQ(validate_multi_xlayer_config(&cfg), 0);
+}
+
+TEST(XLayerConfigValidate, AlphaForNeedsAlphaAtlasMode) {
+  MultiXLayerConfig cfg;
+  MakeAlphaConfig(&cfg);
+  cfg.atlas_mode = MULTISTREAM_ATLAS;
+  EXPECT_NE(validate_multi_xlayer_config(&cfg), 0);
+}
+
+TEST(XLayerConfigValidate, AlphaForNeedsAlphaAuxiliaryLayer) {
+  MultiXLayerConfig cfg;
+  MakeAlphaConfig(&cfg);
+  cfg.xlayers[1].layer_type = TEXTURE_LAYER;
+  EXPECT_NE(validate_multi_xlayer_config(&cfg), 0);
+  cfg.xlayers[1].layer_type = AUX_LAYER;
+  cfg.xlayers[1].auxiliary_type = LCR_DEPTH_AUX;
+  EXPECT_NE(validate_multi_xlayer_config(&cfg), 0);
+}
+
+TEST(XLayerConfigValidate, AlphaForNeedsExistingTexture) {
+  MultiXLayerConfig cfg;
+  MakeAlphaConfig(&cfg);
+  cfg.xlayers[1].alpha_for = 5;  // no such xlayer
+  EXPECT_NE(validate_multi_xlayer_config(&cfg), 0);
+  cfg.xlayers[1].alpha_for = 1;  // itself, which is an alpha xlayer
+  EXPECT_NE(validate_multi_xlayer_config(&cfg), 0);
+}
+
+TEST(XLayerConfigValidate, OneAlphaPerTexture) {
+  MultiXLayerConfig cfg;
+  MakeAlphaConfig(&cfg);
+  cfg.num_xlayers = 3;
+  cfg.xlayers[2] = cfg.xlayers[1];
+  cfg.xlayers[2].xlayer_id = 2;
+  snprintf(cfg.xlayers[2].input_filename, PATH_MAX, "x2.raw");
+  EXPECT_NE(validate_multi_xlayer_config(&cfg), 0);  // two alphas for xlayer 0
+}
+
+TEST(XLayerConfigValidate, AlphaAtlasNeedsAnAlphaXlayer) {
+  MultiXLayerConfig cfg;
+  MakeAlphaConfig(&cfg);
+  cfg.xlayers[1].alpha_for = -1;
+  EXPECT_NE(validate_multi_xlayer_config(&cfg), 0);
+}
+
+
 TEST(XLayerConfigParse, IntentNamesAndIntegers) {
   const char *json = R"({
     "xlayers": [

@@ -21,6 +21,7 @@
 #include "avm/avmcx.h"
 #include "avm_dsp/bitwriter_buffer.h"
 #include "av2/common/level.h"
+#include "av2/encoder/atlas_syntax.h"
 #include "av2/common/obu_util.h"
 
 // Ensure the buffer has room for 'needed' more bytes
@@ -257,6 +258,8 @@ int tu_assembler_write_global_lcr(TUAssembler *ta) {
   avm_wb_write_bit(&wb, glcr->lcr_seq_profile_tier_level_info_present_flag);
   avm_wb_write_bit(&wb, glcr->lcr_global_payload_present_flag);
   avm_wb_write_bit(&wb, glcr->lcr_dependent_xlayers_flag);
+  // The flag is 0 by default: the atlas written by this tool is not
+  // referenced by the global LCR (intended).
   avm_wb_write_bit(&wb, glcr->lcr_global_atlas_id_present_flag);
   avm_wb_write_literal(&wb, glcr->lcr_global_purpose_id, 7);
   avm_wb_write_bit(&wb, glcr->lcr_doh_constraint_flag);
@@ -344,7 +347,8 @@ int tu_assembler_write_local_lcr(TUAssembler *ta, int xlayer_idx) {
                        3);          // lcr_global_id
   avm_wb_write_literal(&wb, 1, 3);  // lcr_local_id (matches encoder.c:938)
   avm_wb_write_bit(&wb, 1);         // lcr_profile_tier_level_info_present_flag
-  avm_wb_write_bit(&wb, 0);         // lcr_local_atlas_id_present_flag
+  avm_wb_write_bit(&wb, 0);         // lcr_local_atlas_id_present_flag (the
+                                    // atlas is not referenced by the LCR)
 
   // PTL — reuse same data as Global LCR seq_ptl for this xlayer
   avm_wb_write_literal(&wb, glcr->seq_ptl[xlayer_idx].lcr_seq_profile_idc, 5);
@@ -373,8 +377,32 @@ int tu_assembler_write_local_lcr(TUAssembler *ta, int xlayer_idx) {
   return append_bytes(ta, lcr_buf, obu_payload_size);
 }
 
+static int derive_aggregate_level(const MultiXLayerConfig *mcfg,
+                                  uint32_t xlayer_map);
+
 int tu_assembler_write_msdo(TUAssembler *ta) {
   if (!ta->msdo_enabled) return 0;
+
+  // The MSDO signals 2 to 4 streams (num_streams_minus2 is at most 2).
+  if (ta->num_xlayers < 2 || ta->num_xlayers > 4) {
+    fprintf(stderr, "Error: an MSDO needs 2 to 4 xlayers, got %d\n",
+            ta->num_xlayers);
+    return -1;
+  }
+
+  // Fill the MSDO from the xlayer config, the same source as the global LCR,
+  // so that the two agree: the per-stream maximum profile, level and tier are
+  // those of the xlayer, and the multistream profile, level and tier cover all
+  // of them.
+  const MultiXLayerConfig *cfg = ta->config;
+  unsigned int max_profile = 0, max_tier = 0;
+  uint32_t xlayer_map = 0;
+  for (int i = 0; i < ta->num_xlayers; i++) {
+    const XLayerEncConfig *xl = &cfg->xlayers[i];
+    if (xl->profile > max_profile) max_profile = xl->profile;
+    if (xl->tier > max_tier) max_tier = xl->tier;
+    xlayer_map |= 1u << xl->xlayer_id;
+  }
 
   // Write MSDO OBU — ported from stream_multiplexer.cc
   uint8_t msdo_buf[128];
@@ -389,19 +417,21 @@ int tu_assembler_write_msdo(TUAssembler *ta) {
 
   // MSDO payload
   avm_wb_write_literal(&wb, ta->num_xlayers - 2, 3);  // num_streams - 2
-  avm_wb_write_literal(&wb, MAIN_420_10_IP1, PROFILE_BITS);
-  avm_wb_write_literal(&wb, SEQ_LEVEL_4_0, LEVEL_BITS);
-  avm_wb_write_bit(&wb, 0);  // tier
+  avm_wb_write_literal(&wb, max_profile, PROFILE_BITS);  // multistream_profile
+  avm_wb_write_literal(&wb, derive_aggregate_level(cfg, xlayer_map),
+                       LEVEL_BITS);  // multistream_level_idx
+  avm_wb_write_bit(&wb, max_tier);   // multistream_tier
 
   // Even allocation flag
   avm_wb_write_bit(&wb, 1);  // multistream_even_allocation_flag
 
   // Per-stream info
   for (int i = 0; i < ta->num_xlayers; i++) {
+    const XLayerEncConfig *xl = &cfg->xlayers[i];
     avm_wb_write_literal(&wb, ta->xlayer_ids[i], XLAYER_BITS);
-    avm_wb_write_literal(&wb, 0, PROFILE_BITS);
-    avm_wb_write_literal(&wb, SEQ_LEVEL_4_0, LEVEL_BITS);
-    avm_wb_write_bit(&wb, 0);  // tier
+    avm_wb_write_literal(&wb, xl->profile, PROFILE_BITS);  // sub_stream_max_*
+    avm_wb_write_literal(&wb, xl->level, LEVEL_BITS);
+    avm_wb_write_bit(&wb, xl->tier);
   }
 
   // doh_constraint_flag
@@ -711,73 +741,9 @@ int tu_assembler_write_atlas(TUAssembler *ta) {
   avm_wb_write_literal(&wb, 0, 3);                 // mlayer
   avm_wb_write_literal(&wb, GLOBAL_XLAYER_ID, 5);  // xlayer
 
-  // Atlas payload — mirrors av2_write_atlas_segment_info_obu()
-  avm_wb_write_literal(&wb, atlas->atlas_segment_id, 3);
-  avm_wb_write_uvlc(&wb, atlas->atlas_segment_mode_idc);
-
-  int num_segments = 0;
-  if (atlas->atlas_segment_mode_idc == ENHANCED_ATLAS) {
-    // Write region info
-    struct AtlasRegionInfo *reg = &atlas->ats_reg_params;
-    avm_wb_write_uvlc(&wb, reg->ats_num_region_columns_minus_1);
-    avm_wb_write_uvlc(&wb, reg->ats_num_region_rows_minus_1);
-    avm_wb_write_bit(&wb, reg->ats_uniform_spacing_flag);
-    if (!reg->ats_uniform_spacing_flag) {
-      for (int i = 0; i <= reg->ats_num_region_columns_minus_1; i++)
-        avm_wb_write_uvlc(&wb, reg->ats_column_width_minus_1[i]);
-      for (int i = 0; i <= reg->ats_num_region_rows_minus_1; i++)
-        avm_wb_write_uvlc(&wb, reg->ats_row_height_minus_1[i]);
-    } else {
-      avm_wb_write_uvlc(&wb, reg->ats_region_width_minus_1);
-      avm_wb_write_uvlc(&wb, reg->ats_region_height_minus_1);
-    }
-
-    // Write region to segment mapping
-    struct AtlasRegionToSegmentMapping *map = &atlas->ats_reg_seg_map;
-    avm_wb_write_bit(&wb, map->ats_single_region_per_atlas_segment_flag);
-    if (!map->ats_single_region_per_atlas_segment_flag) {
-      avm_wb_write_uvlc(&wb, map->ats_num_atlas_segments_minus_1);
-      int ns = map->ats_num_atlas_segments_minus_1 + 1;
-      for (int i = 0; i < ns; i++) {
-        avm_wb_write_uvlc(&wb, map->ats_top_left_region_column[i]);
-        avm_wb_write_uvlc(&wb, map->ats_top_left_region_row[i]);
-        avm_wb_write_uvlc(&wb, map->ats_bottom_right_region_column_offset[i]);
-        avm_wb_write_uvlc(&wb, map->ats_bottom_right_region_row_offset[i]);
-      }
-      num_segments = ns;
-    } else {
-      num_segments = reg->NumRegionsInAtlas;
-      map->ats_num_atlas_segments_minus_1 = num_segments - 1;
-    }
-  } else if (atlas->atlas_segment_mode_idc == MULTISTREAM_ATLAS) {
-    // Write basic info for multistream
-    struct AtlasBasicInfo *basic = &atlas->ats_basic_info_s;
-    avm_wb_write_bit(&wb, basic->ats_stream_id_present);
-    avm_wb_write_uvlc(&wb, basic->ats_atlas_width);
-    avm_wb_write_uvlc(&wb, basic->ats_atlas_height);
-    avm_wb_write_uvlc(&wb, basic->ats_num_atlas_segments_minus_1);
-
-    int ns = basic->ats_num_atlas_segments_minus_1 + 1;
-    for (int i = 0; i < ns; i++) {
-      if (basic->ats_stream_id_present)
-        avm_wb_write_literal(&wb, basic->ats_input_stream_id[i], 5);
-      avm_wb_write_uvlc(&wb, basic->ats_segment_top_left_pos_x[i]);
-      avm_wb_write_uvlc(&wb, basic->ats_segment_top_left_pos_y[i]);
-      avm_wb_write_uvlc(&wb, basic->ats_segment_width[i]);
-      avm_wb_write_uvlc(&wb, basic->ats_segment_height[i]);
-    }
-    num_segments = ns;
-  }
-
-  // Label segment info
-  avm_wb_write_bit(&wb,
-                   atlas->ats_label_seg.ats_signalled_atlas_segment_ids_flag);
-  if (atlas->ats_label_seg.ats_signalled_atlas_segment_ids_flag) {
-    for (int i = 0; i < num_segments; i++) {
-      avm_wb_write_literal(&wb, atlas->ats_label_seg.ats_atlas_segment_id[i],
-                           ATLAS_LABEL_SEG_ID_BITS);
-    }
-  }
+  // Atlas payload: the same writer the library encoder uses, so that all atlas
+  // modes are written with the specified syntax.
+  av2_write_atlas_segment_info(atlas, &wb);
 
   // Extension + trailing bits
   avm_wb_write_bit(&wb, 0);  // ats_extension_present_flag
@@ -1460,6 +1426,14 @@ void populate_atlas_from_config(const MultiXLayerConfig *mcfg,
 
   atlas->valid = 1;
   atlas->obu_xlayer_id = GLOBAL_XLAYER_ID;
+  // Note: whether this atlas is used depends on the LCR. See
+  // tu_assembler_write_global_lcr() for lcr_global_atlas_id_present_flag (and
+  // tu_assembler_write_local_lcr() for lcr_local_atlas_id_present_flag). While
+  // the flag is 0 (the default, intended), the ATS with atlas_segment_id = 1
+  // is not used even though it is coded into the bitstream: no LCR refers to
+  // it, so no atlas is activated for the extended layers. If an MSDO is used
+  // and this atlas is mode 3 or 4, the decoder may use it as the first valid
+  // atlas in its list (not selected by atlas_segment_id).
   atlas->atlas_segment_id = 1;
   atlas->atlas_segment_mode_idc = mcfg->atlas_mode;
 
@@ -1612,26 +1586,58 @@ void populate_atlas_from_config(const MultiXLayerConfig *mcfg,
     // No signalled segment IDs
     atlas->ats_label_seg.ats_signalled_atlas_segment_ids_flag = 0;
 
-  } else if (mcfg->atlas_mode == MULTISTREAM_ATLAS) {
-    // Multistream Atlas: per-segment positions from xlayer config
+  } else if (mcfg->atlas_mode == MULTISTREAM_ATLAS ||
+             mcfg->atlas_mode == MULTISTREAM_ALPHA_ATLAS) {
+    // Multistream Atlas: per-segment positions from xlayer config.
+    // MULTISTREAM_ALPHA_ATLAS: an alpha xlayer (alpha_for >= 0) is written as
+    // the segment just before its texture segment, with the position and size
+    // of the texture; it is not placed on its own.
+    const int alpha_mode = mcfg->atlas_mode == MULTISTREAM_ALPHA_ATLAS;
     struct AtlasBasicInfo *basic = &atlas->ats_basic_info_s;
     atlas->ats_basic_info = basic;
 
     basic->ats_stream_id_present = 1;
-    basic->ats_num_atlas_segments_minus_1 = n - 1;
+
+    // Segment list: seg_xlayer = config index of the stream, seg_rect = config
+    // index of the xlayer whose position and size the segment uses.
+    int seg_xlayer[MAX_NUM_ATLAS_SEGMENTS], seg_rect[MAX_NUM_ATLAS_SEGMENTS];
+    int seg_alpha[MAX_NUM_ATLAS_SEGMENTS];
+    int ns = 0;
+    for (int i = 0; i < n; i++) {
+      if (alpha_mode && mcfg->xlayers[i].alpha_for >= 0) continue;
+      if (alpha_mode) {
+        for (int j = 0; j < n; j++) {
+          if (mcfg->xlayers[j].alpha_for == mcfg->xlayers[i].xlayer_id) {
+            seg_xlayer[ns] = j;
+            seg_rect[ns] = i;
+            seg_alpha[ns++] = 1;
+            break;
+          }
+        }
+      }
+      seg_xlayer[ns] = i;
+      seg_rect[ns] = i;
+      seg_alpha[ns++] = 0;
+    }
+    basic->ats_num_atlas_segments_minus_1 = ns - 1;
+    for (int k = 0; k < ns; k++) basic->ats_alpha_segment_flag[k] = seg_alpha[k];
+    for (int k = 0; k < ns; k++) {
+      if (seg_alpha[k]) basic->ats_alpha_segments_present_flag = 1;
+    }
 
     // Derive or use explicit atlas dimensions
     if (mcfg->atlas_width > 0) {
       basic->ats_atlas_width = mcfg->atlas_width;
       basic->ats_atlas_height = mcfg->atlas_height;
     } else {
-      // Auto-derive: horizontal tiling
+      // Auto-derive: horizontal tiling of the segments that are placed
       int total_w = 0;
       int max_h = 0;
-      for (int i = 0; i < n; i++) {
-        total_w += (int)mcfg->xlayers[i].width;
-        if ((int)mcfg->xlayers[i].height > max_h)
-          max_h = (int)mcfg->xlayers[i].height;
+      for (int k = 0; k < ns; k++) {
+        if (seg_alpha[k]) continue;  // shares the rectangle of its texture
+        total_w += (int)mcfg->xlayers[seg_rect[k]].width;
+        if ((int)mcfg->xlayers[seg_rect[k]].height > max_h)
+          max_h = (int)mcfg->xlayers[seg_rect[k]].height;
       }
       basic->ats_atlas_width = total_w;
       basic->ats_atlas_height = max_h;
@@ -1641,20 +1647,27 @@ void populate_atlas_from_config(const MultiXLayerConfig *mcfg,
 
     // Per-segment info
     int auto_x = 0;
-    for (int i = 0; i < n; i++) {
-      basic->ats_input_stream_id[i] = mcfg->xlayers[i].xlayer_id;
-      basic->ats_segment_width[i] = (int)mcfg->xlayers[i].width;
-      basic->ats_segment_height[i] = (int)mcfg->xlayers[i].height;
+    for (int k = 0; k < ns; k++) {
+      const XLayerEncConfig *rect = &mcfg->xlayers[seg_rect[k]];
+      basic->ats_input_stream_id[k] = mcfg->xlayers[seg_xlayer[k]].xlayer_id;
+      basic->ats_segment_width[k] = (int)rect->width;
+      basic->ats_segment_height[k] = (int)rect->height;
 
-      if (mcfg->xlayers[i].atlas_pos_x >= 0) {
-        basic->ats_segment_top_left_pos_x[i] = mcfg->xlayers[i].atlas_pos_x;
-        basic->ats_segment_top_left_pos_y[i] = mcfg->xlayers[i].atlas_pos_y;
+      int pos_x, pos_y;
+      if (rect->atlas_pos_x >= 0) {
+        pos_x = rect->atlas_pos_x;
+        pos_y = rect->atlas_pos_y;
+      } else if (seg_alpha[k]) {
+        pos_x = auto_x;  // the texture that follows is placed here
+        pos_y = 0;
       } else {
         // Auto-place: horizontal tiling
-        basic->ats_segment_top_left_pos_x[i] = auto_x;
-        basic->ats_segment_top_left_pos_y[i] = 0;
+        pos_x = auto_x;
+        pos_y = 0;
       }
-      auto_x += (int)mcfg->xlayers[i].width;
+      basic->ats_segment_top_left_pos_x[k] = pos_x;
+      basic->ats_segment_top_left_pos_y[k] = pos_y;
+      if (!seg_alpha[k]) auto_x += (int)rect->width;
     }
 
     // No signalled segment IDs

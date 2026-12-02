@@ -175,6 +175,8 @@ list(
   "${AVM_ROOT}/common/args_helper.h"
   "${AVM_ROOT}/common/args.c"
   "${AVM_ROOT}/common/args.h"
+  "${AVM_ROOT}/common/atlas_compose.c"
+  "${AVM_ROOT}/common/atlas_compose.h"
   "${AVM_ROOT}/common/av2_config.c"
   "${AVM_ROOT}/common/av2_config.h"
   "${AVM_ROOT}/common/md5_utils.h"

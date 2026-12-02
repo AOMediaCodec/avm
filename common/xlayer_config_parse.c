@@ -314,6 +314,12 @@ static int parse_xlayer_entry(const cJSON *entry, XLayerEncConfig *xlcfg) {
     xlcfg->auxiliary_type = parse_auxiliary_type(at);
   }
 
+  xlcfg->alpha_for = json_get_int(entry, "alpha_for", -1);
+  if (xlcfg->alpha_for < -1 || xlcfg->alpha_for > 30) {
+    fprintf(stderr, "Error: xlayer %d alpha_for %d out of range (0-30)\n",
+            xlcfg->xlayer_id, xlcfg->alpha_for);
+    return -1;
+  }
   {
     char vsec[64];
     snprintf(vsec, sizeof(vsec), "xlayer %d", xlcfg->xlayer_id);
@@ -567,6 +573,7 @@ static int parse_xlayer_entry(const cJSON *entry, XLayerEncConfig *xlcfg) {
       "auxiliary_type",
       "view_type",
       "view_id",
+      "alpha_for",
       "num_temporal_layers",
       "num_embedded_layers",
       "color_primaries",
@@ -1275,6 +1282,74 @@ int validate_multi_xlayer_config(const MultiXLayerConfig *cfg) {
       return -1;
     }
     seen[id] = 1;
+  }
+
+  // An MSDO signals 2 to 4 streams (num_streams_minus2 is at most 2).
+  if (cfg->enable_msdo && (cfg->num_xlayers < 2 || cfg->num_xlayers > 4)) {
+    fprintf(stderr, "Error: an MSDO needs 2 to 4 xlayers, got %d\n",
+            cfg->num_xlayers);
+    return -1;
+  }
+  // The MSDO and the global LCR must signal the DOH constraint when the
+  // output order is not monotonic.
+  if (!cfg->monotonic_output_order && !cfg->lcr_doh_constraint_flag &&
+      (cfg->enable_msdo || cfg->enable_global_lcr)) {
+    fprintf(stderr,
+            "Error: \"doh_constraint\" must be true when "
+            "monotonic_output_order is false\n");
+    return -1;
+  }
+
+  // MULTISTREAM_ALPHA_ATLAS: each alpha xlayer names its texture xlayer with
+  // alpha_for. The alpha segment is written just before its texture segment.
+  {
+    const int alpha_atlas =
+        cfg->enable_atlas && cfg->atlas_mode == MULTISTREAM_ALPHA_ATLAS;
+    int num_alpha = 0;
+    for (int i = 0; i < cfg->num_xlayers; i++) {
+      const XLayerEncConfig *xl = &cfg->xlayers[i];
+      if (xl->alpha_for < 0) continue;
+      num_alpha++;
+      if (!alpha_atlas) {
+        fprintf(stderr,
+                "Error: xlayer %d alpha_for requires the atlas mode "
+                "MULTISTREAM_ALPHA_ATLAS\n",
+                xl->xlayer_id);
+        return -1;
+      }
+      if (xl->layer_type != AUX_LAYER || xl->auxiliary_type != LCR_ALPHA_AUX) {
+        fprintf(stderr,
+                "Error: xlayer %d alpha_for requires layer_type \"auxiliary\" "
+                "with auxiliary_type \"alpha\"\n",
+                xl->xlayer_id);
+        return -1;
+      }
+      int texture_found = 0, alphas_of_texture = 0;
+      for (int j = 0; j < cfg->num_xlayers; j++) {
+        if (cfg->xlayers[j].xlayer_id == xl->alpha_for) {
+          texture_found = (cfg->xlayers[j].alpha_for < 0);
+        }
+        if (cfg->xlayers[j].alpha_for == xl->alpha_for) alphas_of_texture++;
+      }
+      if (!texture_found) {
+        fprintf(stderr,
+                "Error: xlayer %d alpha_for %d is not a texture xlayer of this "
+                "config\n",
+                xl->xlayer_id, xl->alpha_for);
+        return -1;
+      }
+      if (alphas_of_texture > 1) {
+        fprintf(stderr, "Error: more than one alpha xlayer for xlayer %d\n",
+                xl->alpha_for);
+        return -1;
+      }
+    }
+    if (alpha_atlas && num_alpha == 0) {
+      fprintf(stderr,
+              "Error: atlas mode MULTISTREAM_ALPHA_ATLAS needs at least one "
+              "alpha xlayer (alpha_for)\n");
+      return -1;
+    }
   }
 
   if (!cfg->allow_nonconforming && validate_conformance(cfg) != 0) {
