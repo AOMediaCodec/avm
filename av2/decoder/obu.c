@@ -24,6 +24,7 @@
 #include "av2/common/common.h"
 #include "av2/common/obu_util.h"
 #include "av2/common/level.h"
+#include "av2/common/quant_common.h"
 #include "av2/common/timing.h"
 #include "av2/decoder/decoder.h"
 #include "av2/decoder/decodeframe.h"
@@ -205,7 +206,10 @@ int av2_get_stream_index(const AV2_COMMON *cm, int xlayer_id) {
 
 void av2_store_xlayer_context(AV2Decoder *pbi, AV2_COMMON *cm, int xlayer_id) {
   int stream_idx = av2_get_stream_index(cm, xlayer_id);
-  if (stream_idx < 0) return;  // Invalid or GLOBAL_XLAYER_ID
+  if (stream_idx < 0 || pbi->stream_info == NULL ||
+      stream_idx >= pbi->stream_info_num_allocated) {
+    return;  // Invalid or GLOBAL_XLAYER_ID
+  }
 
   for (int i = 0; i < REF_FRAMES; i++) {
     pbi->stream_info[stream_idx].ref_frame_map_buf[i] = cm->ref_frame_map[i];
@@ -230,7 +234,22 @@ void av2_store_xlayer_context(AV2Decoder *pbi, AV2_COMMON *cm, int xlayer_id) {
   pbi->stream_info[stream_idx].ops_counter_buf = pbi->ops_counter;
 
   for (int i = 0; i < NUM_CUSTOM_QMS; i++) {
-    pbi->stream_info[stream_idx].qm_list_buf[i] = pbi->qm_list[i];
+    struct quantization_matrix_set *dst =
+        &pbi->stream_info[stream_idx].qm_list_buf[i];
+    struct quantization_matrix_set *src = &pbi->qm_list[i];
+    if (dst->quantizer_matrix != NULL &&
+        dst->quantizer_matrix != src->quantizer_matrix) {
+      av2_free_qmset(dst->quantizer_matrix);
+    }
+    *dst = *src;
+    src->qm_from_leading = 0;
+    src->qm_id = -1;
+    src->qm_tlayer_id = -1;
+    src->qm_mlayer_id = -1;
+    src->is_user_defined_qm = false;
+    src->quantizer_matrix = NULL;
+    src->quantizer_matrix_allocated = false;
+    src->quantizer_matrix_num_planes = -1;
     pbi->stream_info[stream_idx].qm_protected_buf[i] = pbi->qm_protected[i];
   }
   pbi->stream_info[stream_idx].olk_encountered_buf = pbi->olk_encountered;
@@ -271,11 +290,9 @@ void av2_store_xlayer_context(AV2Decoder *pbi, AV2_COMMON *cm, int xlayer_id) {
 void av2_restore_xlayer_context(AV2Decoder *pbi, AV2_COMMON *cm,
                                 int xlayer_id) {
   int stream_idx = av2_get_stream_index(cm, xlayer_id);
-  if (stream_idx < 0) return;  // Invalid or GLOBAL_XLAYER_ID
-
-  // Check if stream_info is valid
-  if (pbi->stream_info == NULL) {
-    return;
+  if (stream_idx < 0 || pbi->stream_info == NULL ||
+      stream_idx >= pbi->stream_info_num_allocated) {
+    return;  // Invalid or GLOBAL_XLAYER_ID
   }
 
   for (int i = 0; i < REF_FRAMES; i++) {
@@ -300,7 +317,17 @@ void av2_restore_xlayer_context(AV2Decoder *pbi, AV2_COMMON *cm,
       pbi->stream_info[stream_idx].active_atlas_segment_info_buf;
   pbi->ops_counter = pbi->stream_info[stream_idx].ops_counter_buf;
   for (int i = 0; i < NUM_CUSTOM_QMS; i++) {
-    pbi->qm_list[i] = pbi->stream_info[stream_idx].qm_list_buf[i];
+    struct quantization_matrix_set *dst = &pbi->qm_list[i];
+    struct quantization_matrix_set *src =
+        &pbi->stream_info[stream_idx].qm_list_buf[i];
+    if (dst->quantizer_matrix != NULL &&
+        dst->quantizer_matrix != src->quantizer_matrix) {
+      av2_free_qmset(dst->quantizer_matrix);
+    }
+    *dst = *src;
+    src->is_user_defined_qm = false;
+    src->quantizer_matrix = NULL;
+    src->quantizer_matrix_allocated = false;
     pbi->qm_protected[i] = pbi->stream_info[stream_idx].qm_protected_buf[i];
   }
   pbi->olk_encountered = pbi->stream_info[stream_idx].olk_encountered_buf;
@@ -368,7 +395,9 @@ static void save_msdo_config(const AV2Decoder *pbi, MsdoConfig *config) {
   config->multistream_tier_idx = pbi->common.msdo_params.multistream_tier_idx;
   config->multistream_level_idx = pbi->common.msdo_params.multistream_level_idx;
   config->num_streams = cm->num_streams;
-  memcpy(config->stream_ids, cm->stream_ids, cm->num_streams * sizeof(int));
+  if (cm->num_streams > 0) {
+    memcpy(config->stream_ids, cm->stream_ids, cm->num_streams * sizeof(int));
+  }
 }
 
 /*!
@@ -485,15 +514,22 @@ static uint32_t read_multi_stream_decoder_operation_obu(
   // Check if configuration changed
   MsdoConfig new_config;
   save_msdo_config(pbi, &new_config);
-  bool config_changed =
-      !has_previous || !msdo_config_equal(&prev_config, &new_config);
+  bool config_changed = !has_previous ||
+                        !msdo_config_equal(&prev_config, &new_config) ||
+                        pbi->stream_info_num_allocated != num_streams;
 
   // Flush remaining frames from all active streams before switching config
   if (pbi->stream_info != NULL && config_changed) {
+    cm->num_streams = prev_config.num_streams;
+    if (prev_config.num_streams > 0) {
+      memcpy(cm->stream_ids, prev_config.stream_ids,
+             prev_config.num_streams * sizeof(int));
+    }
     flush_all_xlayer_frames(pbi, cm, true);
-    avm_free(pbi->stream_info);
-    pbi->stream_info = NULL;
-    pbi->glcr_stream_info_num_allocated = 0;
+    cm->num_streams = new_config.num_streams;
+    memcpy(cm->stream_ids, new_config.stream_ids,
+           new_config.num_streams * sizeof(int));
+    av2_dec_free_stream_info(pbi);
 
     // Reset xlayer_id_map so only the new segment's layers are active
     for (int i = 0; i < AVM_MAX_NUM_STREAMS; i++) {
@@ -507,6 +543,7 @@ static uint32_t read_multi_stream_decoder_operation_obu(
     pbi->stream_info =
         (StreamInfo *)avm_malloc(num_streams * sizeof(StreamInfo));
     if (pbi->stream_info == NULL) {
+      pbi->stream_info_num_allocated = 0;
       avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
                          "Memory allocation failed for pbi->stream_info\n");
     }
@@ -514,6 +551,7 @@ static uint32_t read_multi_stream_decoder_operation_obu(
     for (int i = 0; i < num_streams; i++) {
       init_stream_info(&pbi->stream_info[i]);
     }
+    pbi->stream_info_num_allocated = num_streams;
   }
 
   pbi->msdo_is_present_in_tu = 1;
@@ -2397,9 +2435,7 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
         // Flush and reset like a config change
         if (pbi->stream_info != NULL) {
           flush_all_xlayer_frames(pbi, cm, true);
-          avm_free(pbi->stream_info);
-          pbi->stream_info = NULL;
-          pbi->glcr_stream_info_num_allocated = 0;
+          av2_dec_free_stream_info(pbi);
         }
         cm->num_streams = 0;
         for (int i = 0; i < AVM_MAX_NUM_STREAMS; i++) pbi->xlayer_id_map[i] = 0;
@@ -2738,10 +2774,9 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
         // Allocate or reallocate stream_info if Global LCR triggers
         // multi-stream mode and more space is needed.
         if (cm->xlayer_id == GLOBAL_XLAYER_ID && pbi->glcr_is_present_in_tu &&
-            !pbi->msdo_is_present_in_tu &&
-            pbi->glcr_num_xlayers > pbi->glcr_stream_info_num_allocated) {
+            pbi->glcr_num_xlayers > pbi->stream_info_num_allocated) {
           const int num_streams = pbi->glcr_num_xlayers;
-          const int old_count = pbi->glcr_stream_info_num_allocated;
+          const int old_count = pbi->stream_info_num_allocated;
           StreamInfo *new_info =
               (StreamInfo *)avm_malloc(num_streams * sizeof(StreamInfo));
           if (new_info == NULL) {
@@ -2750,15 +2785,18 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
                                "(GLCR)\n");
           }
           memset(new_info, 0, num_streams * sizeof(StreamInfo));
-          if (pbi->stream_info != NULL && old_count > 0) {
-            memcpy(new_info, pbi->stream_info, old_count * sizeof(StreamInfo));
+          if (pbi->stream_info != NULL) {
+            if (old_count > 0) {
+              memcpy(new_info, pbi->stream_info,
+                     old_count * sizeof(StreamInfo));
+            }
             avm_free(pbi->stream_info);
           }
           for (int i = old_count; i < num_streams; i++) {
             init_stream_info(&new_info[i]);
           }
           pbi->stream_info = new_info;
-          pbi->glcr_stream_info_num_allocated = num_streams;
+          pbi->stream_info_num_allocated = num_streams;
         }
         if (pbi->sbe_state.extraction_enabled &&
             cm->xlayer_id == GLOBAL_XLAYER_ID && pbi->glcr_is_present_in_tu) {
