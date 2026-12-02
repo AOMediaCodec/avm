@@ -249,6 +249,9 @@ const av2_codec_arg_definitions_t g_av2_codec_arg_defs = {
       ARG_DEF(NULL, "resize-denominator", 1, "Frame resize denominator"),
   .resize_kf_denominator = ARG_DEF(NULL, "resize-kf-denominator", 1,
                                    "Frame resize keyframe denominator"),
+  .resize_aniso_allowed =
+      ARG_DEF(NULL, "resize-aniso-allowed", 1,
+              "Allow anisotropic frame resize (0: off, 1: on (default))"),
   .end_usage =
       ARG_DEF_ENUM(NULL, "end-usage", 1, "Rate control mode", end_usage_enum),
   .target_bitrate = ARG_DEF(NULL, "target-bitrate", 1, "Bitrate (kbps)"),

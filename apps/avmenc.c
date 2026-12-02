@@ -198,6 +198,7 @@ const arg_def_t *rc_args[] = { &g_av2_codec_arg_defs.dropframe_thresh,
                                &g_av2_codec_arg_defs.resize_mode,
                                &g_av2_codec_arg_defs.resize_denominator,
                                &g_av2_codec_arg_defs.resize_kf_denominator,
+                               &g_av2_codec_arg_defs.resize_aniso_allowed,
                                &g_av2_codec_arg_defs.end_usage,
                                &g_av2_codec_arg_defs.target_bitrate,
                                &g_av2_codec_arg_defs.min_q_level,
@@ -1167,6 +1168,9 @@ static int parse_stream_params(struct AvxEncoderConfig *global,
     } else if (arg_match(&arg, &g_av2_codec_arg_defs.resize_kf_denominator,
                          argi)) {
       config->cfg.rc_resize_kf_denominator = arg_parse_uint(&arg);
+    } else if (arg_match(&arg, &g_av2_codec_arg_defs.resize_aniso_allowed,
+                         argi)) {
+      config->cfg.rc_resize_aniso_allowed = arg_parse_uint(&arg);
     } else if (arg_match(&arg, &g_av2_codec_arg_defs.end_usage, argi)) {
       config->cfg.rc_end_usage = arg_parse_enum_or_int(&arg);
     } else if (arg_match(&arg, &g_av2_codec_arg_defs.target_bitrate, argi)) {

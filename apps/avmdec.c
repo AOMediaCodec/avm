@@ -190,17 +190,19 @@ static INLINE int lanczos_scale(avm_image_t *src, avm_image_t *dst, int bd) {
       (src->fmt != AVM_IMG_FMT_I42016 && src->fmt != AVM_IMG_FMT_I420))
     return -1;
 
-  int scale_q = -1;
-  int scale_p = -1;
-  av2_derive_scale_factor(dst->d_w, src->d_w, &scale_p, &scale_q);
-  if (scale_p <= 0 || scale_q <= 0) return -1;
+  int scale_q = 1;
+  int scale_p = 1;
+  if (dst->d_w != src->d_w) {
+    av2_derive_scale_factor(dst->d_w, src->d_w, &scale_p, &scale_q);
+    if (scale_p <= 0 || scale_q <= 0) return -1;
+  }
 
-  int scale_q_h = -1;
-  int scale_p_h = -1;
-  av2_derive_scale_factor(dst->d_h, src->d_h, &scale_p_h, &scale_q_h);
-  if (scale_p_h <= 0 || scale_q_h <= 0) return -1;
-  // NOTE: the ratios must be the same horizontally and vertically in this lib
-  if (scale_p != scale_p_h || scale_q != scale_q_h) return -1;
+  int scale_q_h = 1;
+  int scale_p_h = 1;
+  if (dst->d_h != src->d_h) {
+    av2_derive_scale_factor(dst->d_h, src->d_h, &scale_p_h, &scale_q_h);
+    if (scale_p_h <= 0 || scale_q_h <= 0) return -1;
+  }
 
   for (int i = 0; i < 3; ++i) {
     const int is_uv = (i > 0);
@@ -214,16 +216,16 @@ static INLINE int lanczos_scale(avm_image_t *src, avm_image_t *dst, int bd) {
     const int dst_w = get_plane_size_i420(dst->d_w, is_uv);
 
     if (src->fmt == AVM_IMG_FMT_I420) {
-      av2_resample_plane_2d_8b_lanczos(
+      av2_resample_plane_2d_8b_lanczos_hv(
           src->planes[i], src_h, src_w, src->stride[i], dst->planes[i], dst_h,
           dst_w, dst->stride[i], is_uv ? 1 : 0, is_uv ? 1 : 0, bd, scale_q,
-          scale_p, lanczos_a_hor, lanczos_a_ver);
+          scale_p, scale_q_h, scale_p_h, lanczos_a_hor, lanczos_a_ver);
     } else {
-      av2_resample_plane_2d_lanczos(
+      av2_resample_plane_2d_lanczos_hv(
           (uint16_t *)src->planes[i], src_h, src_w, src->stride[i] / 2,
           (uint16_t *)dst->planes[i], dst_h, dst_w, dst->stride[i] / 2,
-          is_uv ? 1 : 0, is_uv ? 1 : 0, bd, scale_q, scale_p, lanczos_a_hor,
-          lanczos_a_ver);
+          is_uv ? 1 : 0, is_uv ? 1 : 0, bd, scale_q, scale_p, scale_q_h,
+          scale_p_h, lanczos_a_hor, lanczos_a_ver);
     }
   }
   return 0;

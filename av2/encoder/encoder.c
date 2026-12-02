@@ -1116,10 +1116,13 @@ static void init_config(struct AV2_COMP *cpi, AV2EncoderConfig *oxcf) {
   resize_pending_params->width = 0;
   resize_pending_params->height = 0;
   cpi->resize_scale_denom = SCALE_NUMERATOR;
+  cpi->resize_scale_denom_v = SCALE_NUMERATOR;
   cpi->resize_subgop_denom = 0;
   cpi->resize_prev_subgop_denom = 0;
   cpi->resize_dyn_gf_ready = 0;
   cpi->resize_dyn_prev_denom = 0;
+  cpi->resize_dyn_prev_aniso_h = 0;
+  cpi->resize_dyn_prev_aniso_v = 0;
   cpi->resize_dyn_have_ema_mc = 0;
   cpi->resize_dyn_have_ema_dist = 0;
   cpi->resize_dyn_causal_hold = 0;
@@ -1144,6 +1147,7 @@ static void init_config(struct AV2_COMP *cpi, AV2EncoderConfig *oxcf) {
   cpi->resize_dyn_sharp_blocks = 0;
   cpi->resize_dyn_kf_predecided = 0;
   cpi->resize_dyn_kf_denom = SCALE_NUMERATOR;
+  cpi->resize_dyn_kf_denom_v = SCALE_NUMERATOR;
   memset(cpi->resize_dyn_tf_bufs, 0, sizeof(cpi->resize_dyn_tf_bufs));
 
   // Setup identity scale factor
@@ -3279,10 +3283,12 @@ static void gdf_optimizer(AV2_COMP *cpi, AV2_COMMON *cm, GdfStripeBuf *bufs,
   // - Below 720p coded area, scale only the ~6-bit frame header by full
   //   Parseval s_q12^3 (~(8/d)^1.5) while keeping per-block flags at baseline.
   if (cpi->oxcf.resize_cfg.resize_mode == RESIZE_DYNAMIC &&
-      cpi->resize_scale_denom > SCALE_NUMERATOR &&
+      (cpi->resize_scale_denom > SCALE_NUMERATOR ||
+       cpi->resize_scale_denom_v > SCALE_NUMERATOR) &&
       (cm->width < cpi->oxcf.frm_dim_cfg.width ||
        cm->height < cpi->oxcf.frm_dim_cfg.height)) {
-    const int s_q12 = av2_get_resize_rdmult_q12(cpi->resize_scale_denom);
+    const int s_q12 = av2_get_resize_rdmult_q12_hv(cpi->resize_scale_denom,
+                                                   cpi->resize_scale_denom_v);
     const int64_t rm1 = AVMMAX(ROUND_POWER_OF_TWO_64(rdmult * s_q12, 12), 1);
     const int64_t rm2 = AVMMAX(ROUND_POWER_OF_TWO_64(rm1 * s_q12, 12), 1);
     if ((int64_t)rec_width * rec_height >= 1280 * 720) {

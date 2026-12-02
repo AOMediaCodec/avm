@@ -95,6 +95,8 @@ void av2_resize_and_extend_frame_nonnormative(const YV12_BUFFER_CONFIG *src,
 // Calculates the scaled dimensions from the given original dimensions and the
 // resize scale denominator.
 void av2_calculate_scaled_size(int *width, int *height, int resize_denom);
+void av2_calculate_scaled_size_hv(int *width, int *height, int resize_denom_h,
+                                  int resize_denom_v);
 
 #define UPSCALE_NORMATIVE_TAPS 8
 extern const int16_t av2_resize_filter_normative[1 << RS_SUBPEL_BITS]

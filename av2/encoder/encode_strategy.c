@@ -1137,19 +1137,21 @@ static int denoise_and_encode(AV2_COMP *const cpi, uint8_t *const dest,
   if (apply_filtering) {
     // TODO(bohanli): figure out why we need frame_type in cm here.
     cm->current_frame.frame_type = frame_params->frame_type;
-    int tf_resize_denom = SCALE_NUMERATOR;
+    int tf_resize_denom_h = SCALE_NUMERATOR;
+    uint8_t tf_resize_denom_v = SCALE_NUMERATOR;
     if (oxcf->resize_cfg.resize_mode == RESIZE_DYNAMIC) {
       const FRAME_UPDATE_TYPE ut = gf_group->update_type[gf_group->index];
       const int is_unfiltered_intnl_arf =
           (ut == INTNL_ARF_UPDATE) &&
           !(arf_src_index >= (gf_group->is_user_specified ? 5 : 7));
       if (!is_unfiltered_intnl_arf) {
-        tf_resize_denom = av2_predecide_dynamic_tf_resize_denom(
-            cpi, frame_input, frame_params);
+        tf_resize_denom_h = av2_predecide_dynamic_tf_resize_denom(
+            cpi, frame_input, frame_params, &tf_resize_denom_v);
       }
     }
-    const int code_arf = av2_temporal_filter(
-        cpi, arf_src_index, &show_existing_alt_ref, tf_resize_denom);
+    const int code_arf =
+        av2_temporal_filter(cpi, arf_src_index, &show_existing_alt_ref,
+                            tf_resize_denom_h, tf_resize_denom_v);
 
     cm->implicit_output_picture = cm->allow_direct_use;
     if (cpi->oxcf.ref_frm_cfg.add_sef_for_hidden_frames) {
