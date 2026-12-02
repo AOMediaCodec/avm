@@ -2373,31 +2373,11 @@ typedef struct {
 /*!\cond */
 
 typedef struct {
-  // Some misc info
-  int q;
-  int order;
-
-  // MV counters
-  int inter_count;
-  int intra_count;
-  int default_mvs;
-  int mv_joint_count[4];
-  int last_bit_zero;
-  int last_bit_nonzero;
-
-  // Keep track of the rates
-  int total_mv_rate;
-  int hp_total_mv_rate;
-  int lp_total_mv_rate;
-
-  // Texture info
-  int horz_text;
-  int vert_text;
-  int diag_text;
-
-  // precision
-  int precision_count[NUM_MV_PRECISIONS];
-  // Whether the current struct contains valid data
+  // Pixels of NEWMV inter blocks coded at the frame's maximum MV precision
+  // vs. stepped down to a coarser precision.
+  int max_prec_pixels;
+  int lower_prec_pixels;
+  // Whether the current struct contains valid data.
   int valid;
 } MV_STATS;
 
