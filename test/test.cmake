@@ -48,6 +48,7 @@ list(
   "${AVM_ROOT}/test/video_source.h"
   "${AVM_ROOT}/test/xlayer_config_test.cc"
   "${AVM_ROOT}/test/tu_assembler_test.cc"
+  "${AVM_ROOT}/test/atlas_compose_test.cc"
   "${AVM_ROOT}/common/xlayer_config_parse.c"
   "${AVM_ROOT}/common/tu_assembler.c")
 

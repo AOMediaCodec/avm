@@ -88,6 +88,9 @@ typedef struct XLayerEncConfig {
   int auxiliary_type;  // LCR_ALPHA_AUX, LCR_DEPTH_AUX, etc. (if AUX_LAYER)
   int view_type;       // VIEW_UNSPECIFIED, VIEW_LEFT, VIEW_RIGHT, etc.
   int view_id;         // lcr_view_id, only written for VIEW_EXPLICIT (-1 = unset)
+  // For an auxiliary alpha xlayer in a MULTISTREAM_ALPHA_ATLAS: the xlayer_id
+  // of the texture xlayer it is the alpha matte of (-1 = not an alpha xlayer).
+  int alpha_for;
   int num_temporal_layers;
   int num_embedded_layers;
   // Color info
@@ -252,6 +255,7 @@ static inline void xlayer_config_init(MultiXLayerConfig *cfg) {
     cfg->xlayers[i].num_embedded_layers = 1;
     cfg->xlayers[i].view_type = VIEW_UNSPECIFIED;
     cfg->xlayers[i].view_id = -1;
+    cfg->xlayers[i].alpha_for = -1;
     for (int j = 0; j < MAX_NUM_MLAYERS; j++) {
       cfg->xlayers[i].mlayer_sources[j].input_source_idx = -1;
       cfg->xlayers[i].mlayer_sources[j].atlas_pos_x = -1;

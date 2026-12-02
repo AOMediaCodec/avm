@@ -152,6 +152,7 @@ Each entry in the `xlayers` array configures one extended layer:
 | `auxiliary_type` | string | `"alpha"` | Only when `layer_type` is `"auxiliary"`: `"alpha"`, `"depth"`, `"segmentation"`, `"gain_map"` |
 | `view_type` | string | `"unspecified"` | `"unspecified"`, `"center"`, `"left"`, `"right"`, `"explicit"`. Also accepted per entry of `embedded_layers`, where it overrides the xlayer value for that mlayer (e.g. left and right eye as two mlayers). |
 | `view_id` | int | -1 (unset) | View id, 0-255. A layer and its auxiliary layer (alpha, depth) share the id of the view they belong to. Written to the LCR only for `view_type` `"explicit"`; giving `view_id` without `view_type` implies `"explicit"`, and with another `view_type` it is ignored (warning). Also accepted per `embedded_layers` entry. |
+| `alpha_for` | int | -1 | For an auxiliary alpha xlayer in atlas mode 4: the `xlayer_id` of the texture xlayer it is the alpha matte of (see "Atlas") |
 | `qp` | int | -1 | Fixed QP (0-255). -1 = use global default. |
 | `bitrate` | int | -1 | Target bitrate in kbps. -1 = use QP mode. |
 | `cpu_used` | int | -1 | Encoder speed preset (0=slowest, 9=fastest). -1 = default (5). |
@@ -417,6 +418,30 @@ single canvas.
 
 When `uniform_spacing` is `false`, each xlayer must specify `atlas_pos_x`
 and `atlas_pos_y`.
+
+Atlas modes written by the assembler: `0` Enhanced, `3` Multistream (each
+xlayer is a segment, with the stream id, position and size; the atlas is
+placed at `GLOBAL_XLAYER_ID`), and `4` Multistream with alpha.
+
+**Mode 4 (alpha):** an xlayer with `"layer_type": "auxiliary"`,
+`"auxiliary_type": "alpha"` and `"alpha_for": <texture xlayer_id>` is the
+alpha matte of that texture. In the atlas it is written as the segment just
+before its texture segment (whatever their order in `xlayers`), flagged as
+alpha, with the position and size of the texture, and it is not placed on its
+own. The canvas size is derived from the textures. Rules checked when the
+config is read: `alpha_for` is only allowed in mode 4, on an auxiliary alpha
+xlayer, naming an existing texture xlayer; a texture has at most one alpha
+xlayer; and mode 4 needs at least one alpha xlayer.
+
+```json
+"atlas": { "enable": true, "mode": 4 },
+"xlayers": [
+  { "xlayer_id": 0, "input": "texture.y4m", "width": 360, "height": 480,
+    "layer_type": "texture", "view_type": "center" },
+  { "xlayer_id": 1, "input": "alpha.y4m", "width": 360, "height": 480,
+    "layer_type": "auxiliary", "auxiliary_type": "alpha", "alpha_for": 0 }
+]
+```
 
 ### Input Sources
 

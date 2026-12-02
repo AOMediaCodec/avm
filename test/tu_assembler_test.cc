@@ -16,6 +16,7 @@
 
 #include "avm/avm_integer.h"
 #include "av2/common/enums.h"
+#include "avm_dsp/bitreader_buffer.h"
 #include "common/tu_assembler.h"
 #include "common/xlayer_config.h"
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
@@ -582,6 +583,112 @@ TEST(TUAssembler, WriteMsdoObu) {
   EXPECT_EQ(xlayer_id, GLOBAL_XLAYER_ID);
 
   tu_assembler_free(&ta);
+}
+
+// Reads the fields of the MSDO payload written by tu_assembler_write_msdo().
+struct MsdoFields {
+  int num_streams_minus2, profile, level, tier, even_allocation;
+  int sub_id[4], sub_profile[4], sub_level[4], sub_tier[4];
+  int doh;
+};
+
+static void RbIgnoreError(void *, avm_codec_err_t, const char *) {}
+
+static MsdoFields ReadMsdo(const TUAssembler &ta) {
+  int type, ext_flag, xlayer_id;
+  size_t payload_size;
+  const int consumed = ParseObuAt(ta.buffer, ta.size, 0, &type, &ext_flag,
+                                  &xlayer_id, &payload_size);
+  EXPECT_GT(consumed, 0);
+  const uint8_t *payload = ta.buffer + consumed - payload_size;
+  struct avm_read_bit_buffer rb = { payload, payload + payload_size, 0, nullptr,
+                                    RbIgnoreError };
+  MsdoFields f;
+  memset(&f, 0, sizeof(f));
+  f.num_streams_minus2 = avm_rb_read_literal(&rb, 3);
+  f.profile = avm_rb_read_literal(&rb, PROFILE_BITS);
+  f.level = avm_rb_read_literal(&rb, LEVEL_BITS);
+  f.tier = avm_rb_read_bit(&rb);
+  f.even_allocation = avm_rb_read_bit(&rb);
+  if (!f.even_allocation) avm_rb_read_literal(&rb, 3);
+  for (int i = 0; i < f.num_streams_minus2 + 2 && i < 4; i++) {
+    f.sub_id[i] = avm_rb_read_literal(&rb, XLAYER_BITS);
+    f.sub_profile[i] = avm_rb_read_literal(&rb, PROFILE_BITS);
+    f.sub_level[i] = avm_rb_read_literal(&rb, LEVEL_BITS);
+    f.sub_tier[i] = avm_rb_read_bit(&rb);
+  }
+  f.doh = avm_rb_read_bit(&rb);
+  return f;
+}
+
+// The MSDO carries the profile, level and tier of the xlayers from the config
+// and agrees with the global LCR built from the same config.
+TEST(TUAssembler, MsdoFieldsFollowXlayerConfig) {
+  int ids[] = { 0, 3 };
+  MultiXLayerConfig cfg;
+  MakeMinimalConfig(&cfg, 2, ids);
+  cfg.enable_msdo = 1;
+  cfg.xlayers[0].profile = MAIN_420_10_IP1;
+  cfg.xlayers[0].level = SEQ_LEVEL_4_0;
+  cfg.xlayers[0].tier = 0;
+  cfg.xlayers[1].profile = MAIN_422_10_IP1;
+  cfg.xlayers[1].level = SEQ_LEVEL_5_0;
+  cfg.xlayers[1].tier = 1;
+  cfg.lcr_doh_constraint_flag = 1;
+
+  TUAssembler ta;
+  ASSERT_EQ(tu_assembler_init(&ta, &cfg), 0);
+  ASSERT_EQ(tu_assembler_write_msdo(&ta), 0);
+  const MsdoFields f = ReadMsdo(ta);
+  tu_assembler_free(&ta);
+
+  EXPECT_EQ(f.num_streams_minus2, 0);
+  EXPECT_EQ(f.sub_id[0], 0);
+  EXPECT_EQ(f.sub_id[1], 3);
+  // Per-stream maximum profile, level and tier are those of the xlayer.
+  EXPECT_EQ(f.sub_profile[0], MAIN_420_10_IP1);
+  EXPECT_EQ(f.sub_level[0], SEQ_LEVEL_4_0);
+  EXPECT_EQ(f.sub_tier[0], 0);
+  EXPECT_EQ(f.sub_profile[1], MAIN_422_10_IP1);
+  EXPECT_EQ(f.sub_level[1], SEQ_LEVEL_5_0);
+  EXPECT_EQ(f.sub_tier[1], 1);
+  // The multistream profile covers every stream (>= sub_stream_max_profile).
+  EXPECT_GE(f.profile, f.sub_profile[0]);
+  EXPECT_GE(f.profile, f.sub_profile[1]);
+  EXPECT_EQ(f.tier, 1);
+  EXPECT_EQ(f.doh, 1);
+
+  // Agreement with the global LCR (spec 6.8): same per-stream values, same
+  // aggregate level and tier, same DOH constraint.
+  GlobalLayerConfigurationRecord glcr;
+  populate_global_lcr_from_config(&cfg, &glcr);
+  for (int i = 0; i < 2; i++) {
+    EXPECT_EQ(f.sub_profile[i], glcr.seq_ptl[i].lcr_seq_profile_idc);
+    EXPECT_EQ(f.sub_level[i], glcr.seq_ptl[i].lcr_max_level_idx);
+    EXPECT_EQ(f.sub_tier[i], glcr.seq_ptl[i].lcr_tier_flag);
+  }
+  EXPECT_EQ(f.level, glcr.aggregate_ptl.lcr_aggregate_level_idx);
+  EXPECT_EQ(f.tier, glcr.aggregate_ptl.lcr_max_tier_flag);
+  EXPECT_EQ(f.doh, glcr.lcr_doh_constraint_flag);
+}
+
+// An MSDO signals 2 to 4 streams only.
+TEST(TUAssembler, MsdoNeedsTwoToFourXlayers) {
+  int ids[] = { 0, 1, 2, 3, 4 };
+  for (int n = 1; n <= 5; n++) {
+    MultiXLayerConfig cfg;
+    MakeMinimalConfig(&cfg, n, ids);
+    cfg.enable_msdo = 1;
+    TUAssembler ta;
+    ASSERT_EQ(tu_assembler_init(&ta, &cfg), 0);
+    EXPECT_EQ(tu_assembler_write_msdo(&ta) == 0, n >= 2 && n <= 4)
+        << "num_xlayers = " << n;
+    if (n >= 2 && n <= 4) {
+      const MsdoFields f = ReadMsdo(ta);
+      EXPECT_EQ(f.num_streams_minus2, n - 2);
+    }
+    tu_assembler_free(&ta);
+  }
 }
 
 TEST(TUAssembler, MsdoSkippedWhenDisabled) {

@@ -15,6 +15,10 @@
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
 
 #include "av2/encoder/atlas_syntax.h"
+#include "avm/avm_integer.h"
+#include "common/tu_assembler.h"
+#include "common/xlayer_config.h"
+#include "common/xlayer_config_parse.h"
 #include "av2/decoder/decoder.h"
 #include "av2/decoder/decodeframe.h"
 #include "avm_dsp/bitwriter_buffer.h"
@@ -697,6 +701,159 @@ TEST_F(AtlasTest, EnhancedAtlas4x4) {
   uint32_t read = av2_read_atlas_segment_info_obu(pbi_, 0, &rb);
   ASSERT_EQ(read, written);
   EXPECT_EQ(pbi_->atlas_list[0][0].ats_reg_params.NumRegionsInAtlas, 16);
+}
+
+// The atlas OBU that the TU assembler writes from an xlayer config is read back
+// by the decoder with the values of the config. (The assembler used to write
+// the multistream atlas with the layout of the Basic atlas.)
+TEST_F(AtlasTest, TuAssemblerMultistreamAtlasIsReadByDecoder) {
+  MultiXLayerConfig cfg;
+  xlayer_config_init(&cfg);
+  cfg.num_xlayers = 2;
+  const int ids[2] = { 3, 6 };  // stream ids that differ from segment indices
+  for (int i = 0; i < 2; i++) {
+    cfg.xlayers[i].xlayer_id = ids[i];
+    cfg.xlayers[i].width = 480;
+    cfg.xlayers[i].height = 270;
+  }
+  cfg.enable_atlas = 1;
+  cfg.atlas_mode = MULTISTREAM_ATLAS;
+
+  TUAssembler ta;
+  ASSERT_EQ(tu_assembler_init(&ta, &cfg), 0);
+  ASSERT_EQ(tu_assembler_write_atlas(&ta), 0);
+
+  uint64_t obu_size = 0;
+  size_t length_field_size = 0;
+  ASSERT_EQ(avm_uleb_decode(ta.buffer, ta.size, &obu_size, &length_field_size),
+            0);
+  const size_t header_size = 2;  // OBU header with extension
+  const uint8_t *payload = ta.buffer + length_field_size + header_size;
+  struct avm_read_bit_buffer rb = { payload, payload + obu_size - header_size,
+                                    0, nullptr, rb_error_handler };
+  av2_read_atlas_segment_info_obu(pbi_, GLOBAL_XLAYER_ID, &rb);
+
+  const AtlasSegmentInfo *dst = &pbi_->atlas_list[GLOBAL_XLAYER_ID][0];
+  ASSERT_TRUE(dst->valid);
+  EXPECT_EQ(dst->atlas_segment_mode_idc, MULTISTREAM_ATLAS);
+  const AtlasBasicInfo *db = dst->ats_basic_info;
+  ASSERT_NE(db, nullptr);
+  EXPECT_EQ(db->ats_atlas_width, 960);
+  EXPECT_EQ(db->ats_atlas_height, 270);
+  EXPECT_EQ(db->ats_num_atlas_segments_minus_1, 1);
+  EXPECT_EQ(db->ats_input_stream_id[0], 3);
+  EXPECT_EQ(db->ats_input_stream_id[1], 6);
+  EXPECT_EQ(db->ats_segment_top_left_pos_x[0], 0);
+  EXPECT_EQ(db->ats_segment_top_left_pos_x[1], 480);
+  EXPECT_EQ(db->ats_segment_width[1], 480);
+  EXPECT_EQ(db->ats_segment_height[1], 270);
+  tu_assembler_free(&ta);
+}
+
+// Reads the atlas OBU written by the TU assembler with the decoder's reader.
+static void ReadAssemblerAtlas(AV2Decoder *pbi, const TUAssembler &ta) {
+  uint64_t obu_size = 0;
+  size_t length_field_size = 0;
+  ASSERT_EQ(avm_uleb_decode(ta.buffer, ta.size, &obu_size, &length_field_size),
+            0);
+  const size_t header_size = 2;  // OBU header with extension
+  const uint8_t *payload = ta.buffer + length_field_size + header_size;
+  struct avm_read_bit_buffer rb = { payload, payload + obu_size - header_size,
+                                    0, nullptr, rb_error_handler };
+  av2_read_atlas_segment_info_obu(pbi, GLOBAL_XLAYER_ID, &rb);
+}
+
+static void SetXLayer(MultiXLayerConfig *cfg, int i, int id, int w, int h) {
+  cfg->xlayers[i].xlayer_id = id;
+  cfg->xlayers[i].width = w;
+  cfg->xlayers[i].height = h;
+  snprintf(cfg->xlayers[i].input_filename, PATH_MAX, "x%d.raw", id);
+}
+
+// MULTISTREAM_ALPHA_ATLAS: an alpha xlayer (alpha_for) is written as the
+// segment just before its texture, flagged as alpha, with the position and
+// size of the texture, even when it is listed after the texture in the config.
+TEST_F(AtlasTest, TuAssemblerAlphaAtlasPairsAlphaBeforeTexture) {
+  MultiXLayerConfig cfg;
+  xlayer_config_init(&cfg);
+  cfg.num_xlayers = 2;
+  SetXLayer(&cfg, 0, 0, 360, 480);  // texture
+  SetXLayer(&cfg, 1, 1, 360, 480);  // alpha of xlayer 0
+  cfg.xlayers[1].layer_type = AUX_LAYER;
+  cfg.xlayers[1].auxiliary_type = LCR_ALPHA_AUX;
+  cfg.xlayers[1].alpha_for = 0;
+  cfg.enable_atlas = 1;
+  cfg.atlas_mode = MULTISTREAM_ALPHA_ATLAS;
+  ASSERT_EQ(validate_multi_xlayer_config(&cfg), 0);
+
+  TUAssembler ta;
+  ASSERT_EQ(tu_assembler_init(&ta, &cfg), 0);
+  ASSERT_EQ(tu_assembler_write_atlas(&ta), 0);
+  ReadAssemblerAtlas(pbi_, ta);
+  tu_assembler_free(&ta);
+
+  const AtlasSegmentInfo *dst = &pbi_->atlas_list[GLOBAL_XLAYER_ID][0];
+  ASSERT_TRUE(dst->valid);
+  EXPECT_EQ(dst->atlas_segment_mode_idc, MULTISTREAM_ALPHA_ATLAS);
+  const AtlasBasicInfo *db = dst->ats_basic_info;
+  ASSERT_NE(db, nullptr);
+  EXPECT_EQ(db->ats_atlas_width, 360);  // the alpha is not placed on its own
+  EXPECT_EQ(db->ats_atlas_height, 480);
+  EXPECT_EQ(db->ats_num_atlas_segments_minus_1, 1);
+  EXPECT_EQ(db->ats_alpha_segments_present_flag, 1);
+  EXPECT_EQ(db->ats_input_stream_id[0], 1);  // alpha first
+  EXPECT_EQ(db->ats_alpha_segment_flag[0], 1);
+  EXPECT_EQ(db->ats_input_stream_id[1], 0);  // then its texture (last: no flag)
+  for (int k = 0; k < 2; k++) {
+    EXPECT_EQ(db->ats_segment_top_left_pos_x[k], 0);
+    EXPECT_EQ(db->ats_segment_top_left_pos_y[k], 0);
+    EXPECT_EQ(db->ats_segment_width[k], 360);
+    EXPECT_EQ(db->ats_segment_height[k], 480);
+  }
+}
+
+// Two textures with an alpha each, in a different order in the config.
+TEST_F(AtlasTest, TuAssemblerAlphaAtlasTwoPairs) {
+  MultiXLayerConfig cfg;
+  xlayer_config_init(&cfg);
+  cfg.num_xlayers = 4;
+  SetXLayer(&cfg, 0, 2, 200, 100);  // texture B
+  SetXLayer(&cfg, 1, 5, 300, 100);  // alpha of texture A (xlayer 7)
+  SetXLayer(&cfg, 2, 7, 300, 100);  // texture A
+  SetXLayer(&cfg, 3, 9, 200, 100);  // alpha of texture B (xlayer 2)
+  for (int i : { 1, 3 }) {
+    cfg.xlayers[i].layer_type = AUX_LAYER;
+    cfg.xlayers[i].auxiliary_type = LCR_ALPHA_AUX;
+  }
+  cfg.xlayers[1].alpha_for = 7;
+  cfg.xlayers[3].alpha_for = 2;
+  cfg.enable_atlas = 1;
+  cfg.atlas_mode = MULTISTREAM_ALPHA_ATLAS;
+  ASSERT_EQ(validate_multi_xlayer_config(&cfg), 0);
+
+  TUAssembler ta;
+  ASSERT_EQ(tu_assembler_init(&ta, &cfg), 0);
+  ASSERT_EQ(tu_assembler_write_atlas(&ta), 0);
+  ReadAssemblerAtlas(pbi_, ta);
+  tu_assembler_free(&ta);
+
+  const AtlasBasicInfo *db =
+      pbi_->atlas_list[GLOBAL_XLAYER_ID][0].ats_basic_info;
+  ASSERT_NE(db, nullptr);
+  EXPECT_EQ(db->ats_num_atlas_segments_minus_1, 3);
+  // Segments follow the textures in config order: [alpha, texture] pairs.
+  const int stream_id[4] = { 9, 2, 5, 7 };
+  const int alpha[4] = { 1, 0, 1, 0 };
+  const int pos_x[4] = { 0, 0, 200, 200 };  // texture B at 0, texture A at 200
+  const int width[4] = { 200, 200, 300, 300 };
+  for (int k = 0; k < 4; k++) {
+    EXPECT_EQ(db->ats_input_stream_id[k], stream_id[k]) << "segment " << k;
+    if (k < 3) EXPECT_EQ(db->ats_alpha_segment_flag[k], alpha[k]) << k;
+    EXPECT_EQ(db->ats_segment_top_left_pos_x[k], pos_x[k]) << "segment " << k;
+    EXPECT_EQ(db->ats_segment_width[k], width[k]) << "segment " << k;
+  }
+  EXPECT_EQ(db->ats_atlas_width, 500);
+  EXPECT_EQ(db->ats_atlas_height, 100);
 }
 
 }  // namespace

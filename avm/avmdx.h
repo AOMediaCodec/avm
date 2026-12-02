@@ -259,11 +259,29 @@ typedef struct avm_atlas_info {
     int pos_y;     /**< Top-left Y position in canvas */
     int width;     /**< Segment width */
     int height;    /**< Segment height */
+    /*! 1 if this segment is an alpha matte for the next segment (its
+     * texture); only set for MULTISTREAM_ALPHA_ATLAS. 0 otherwise.
+     */
+    int alpha_segment_flag;
   } segments[256]; /**< Per-segment info (MAX_NUM_ATLAS_SEGMENTS) */
-  /*! 1 if the atlas reported above is a MULTISTREAM_ATLAS or a
-   * MULTISTREAM_ALPHA_ATLAS, 0 otherwise (also 0 when no atlas is reported).
+  /*! ats_atlas_segment_mode_idc of the atlas reported above: 0 ENHANCED_ATLAS,
+   * 1 BASIC_ATLAS, 2 SINGLE_ATLAS, 3 MULTISTREAM_ATLAS, 4
+   * MULTISTREAM_ALPHA_ATLAS. -1 when no atlas is reported (the call fails).
    */
-  int atlas_type_multistream;
+  int atlas_segment_mode_idc;
+  /*! MULTISTREAM_ATLAS and MULTISTREAM_ALPHA_ATLAS only: 1 if the atlas signals
+   * a background colour (ats_msi_background_info_present_flag), 0 otherwise.
+   * 0 for the other modes.
+   */
+  int background_present;
+  /*! MULTISTREAM_ATLAS and MULTISTREAM_ALPHA_ATLAS only: the background colour
+   * components, 8-bit BT.709 R'G'B' values. They are 16 each when the atlas
+   * does not signal a background (the value the specification infers). 0 for
+   * the other modes.
+   */
+  int background_red;
+  int background_green;
+  int background_blue;
   /*! The spec's MultiStreamDecoderMode: 1 only when an MSDO is in effect (set
    * at a random access point whose temporal unit has an MSDO, and kept until
    * the next random access point), 0 otherwise. A stream whose multiple
@@ -273,9 +291,11 @@ typedef struct avm_atlas_info {
   int multistream_decoder_mode;
   /*! Input, set by the caller before the call: the extended layer whose atlas
    * is asked for (the atlas that the LCR chosen by its sequence header points
-   * to), or -1 for the atlas of the lowest extended layer that has one. When
-   * no LCR points to an atlas, the first valid atlas received is reported. Note
-   * that a zeroed structure asks for extended layer 0.
+   * to), or -1 for the atlas of the lowest extended layer that has one. With
+   * an MSDO in effect (multistream_decoder_mode), if no LCR points to an
+   * atlas, the first valid multistream atlas on the global extended layer is
+   * reported (Annex D). Otherwise the call returns an error. Note that a
+   * zeroed structure asks for extended layer 0.
    */
   int xlayer_id;
   /*! Output: the atlas_segment_id of the atlas reported, -1 if none. */

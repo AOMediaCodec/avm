@@ -29,6 +29,7 @@
 
 #include "avm/avm_decoder.h"
 #include "avm/avmdx.h"
+#include "common/atlas_compose.h"
 #include "avm_ports/avm_timer.h"
 #include "avm_ports/mem_ops.h"
 #include "avm/avm_frame_buffer.h"
@@ -401,7 +402,8 @@ static int raw_read_frame(FILE *infile, uint8_t **buffer, size_t *bytes_read,
 }
 
 static int read_frame(struct AvxDecInputContext *input, uint8_t **buf,
-                      size_t *bytes_in_buffer, size_t *buffer_size) {
+                      size_t *bytes_in_buffer, size_t *buffer_size,
+                      int whole_tu) {
   switch (input->avm_input_ctx->file_type) {
 #if CONFIG_WEBM_IO
     case FILE_TYPE_WEBM:
@@ -415,8 +417,10 @@ static int read_frame(struct AvxDecInputContext *input, uint8_t **buf,
       return ivf_read_frame(input->avm_input_ctx->file, buf, bytes_in_buffer,
                             buffer_size, NULL);
     case FILE_TYPE_OBU:
-      return obudec_read_frame_unit(input->obu_ctx, buf, bytes_in_buffer,
-                                    buffer_size);
+      return whole_tu ? obudec_read_temporal_unit(input->obu_ctx, buf,
+                                                  bytes_in_buffer, buffer_size)
+                      : obudec_read_frame_unit(input->obu_ctx, buf,
+                                               bytes_in_buffer, buffer_size);
     default: return 1;
   }
 }
@@ -909,12 +913,40 @@ static int get_lcr_info(avm_codec_ctx_t *ctx, int xlayer_id,
   return 0;
 }
 
+// ---- Annex D composition of a multistream atlas ----
+//
+// Used with --atlas-composite when the atlas is a MULTISTREAM_ATLAS or a
+// MULTISTREAM_ALPHA_ATLAS and an MSDO is in effect. All the segments of the
+// atlas are composed onto one canvas, one composite frame per temporal unit.
+// The frames come from the output of the decoder: the frame of a segment is
+// the one of the lowest embedded layer of its xlayer in the temporal unit, and
+// an xlayer with no frame in a temporal unit keeps its previous frame.
+typedef struct AnnexDState {
+  avm_atlas_info_t atlas;  // the atlas read when this mode was chosen
+  avm_image_t *canvas;
+  avm_image_t *last[MAX_NUM_XLAYERS];    // frame to compose for each xlayer
+  avm_image_t *tu_img[MAX_NUM_XLAYERS];  // copy of the frame of this TU
+  int in_atlas[MAX_NUM_XLAYERS];         // xlayer is named by a segment
+  int warned_layers[MAX_NUM_XLAYERS];    // warned about dropped embedded layers
+  int warned_unused[MAX_NUM_XLAYERS];    // warned about an xlayer not in atlas
+  int warned_failed;
+  int failed_tus;  // temporal units that could not be composed
+  int warned_reload;  // warned that the atlas is re-read for every TU
+  int tus_composed;   // temporal units composed so far
+  int warned_no_atlas;  // warned that no multistream atlas applies
+  int returned;  // the composite of this round was returned
+} AnnexDState;
+
 // Whether two atlas descriptions give the same layout.
 static int atlas_info_equal(const avm_atlas_info_t *a,
                             const avm_atlas_info_t *b) {
   if (a->atlas_width != b->atlas_width || a->atlas_height != b->atlas_height ||
       a->num_segments != b->num_segments ||
-      a->atlas_type_multistream != b->atlas_type_multistream)
+      a->atlas_segment_mode_idc != b->atlas_segment_mode_idc ||
+      a->background_present != b->background_present ||
+      a->background_red != b->background_red ||
+      a->background_green != b->background_green ||
+      a->background_blue != b->background_blue)
     return 0;
   const int n = a->num_segments < 256 ? a->num_segments : 256;
   for (int i = 0; i < n; i++) {
@@ -923,7 +955,8 @@ static int atlas_info_equal(const avm_atlas_info_t *a,
         a->segments[i].pos_y != b->segments[i].pos_y ||
         a->segments[i].width != b->segments[i].width ||
         a->segments[i].height != b->segments[i].height ||
-        a->segments[i].segment_id != b->segments[i].segment_id)
+        a->segments[i].segment_id != b->segments[i].segment_id ||
+        a->segments[i].alpha_segment_flag != b->segments[i].alpha_segment_flag)
       return 0;
   }
   return 1;
@@ -973,6 +1006,203 @@ static void reread_xlayer_atlases(avm_codec_ctx_t *decoder,
   }
 }
 
+// Copies `src` into *dst, (re)allocating *dst when the format or size differ.
+static int copy_image(avm_image_t **dst, const avm_image_t *src) {
+  if (*dst && ((*dst)->fmt != src->fmt || (*dst)->d_w != src->d_w ||
+               (*dst)->d_h != src->d_h)) {
+    avm_img_free(*dst);
+    *dst = NULL;
+  }
+  if (!*dst) {
+    *dst = avm_img_alloc(NULL, src->fmt, src->d_w, src->d_h, 16);
+    if (!*dst) return -1;
+  }
+  avm_image_t *d = *dst;
+  d->bit_depth = src->bit_depth;
+  d->monochrome = src->monochrome;
+  d->csp = src->csp;
+  d->range = src->range;
+  d->cp = src->cp;
+  d->tc = src->tc;
+  d->mc = src->mc;
+  const int bps = (src->fmt & AVM_IMG_FMT_HIGHBITDEPTH) ? 2 : 1;
+  for (int p = 0; p < 3; p++) {
+    const int rows = avm_img_plane_height(src, p);
+    const size_t bytes = (size_t)avm_img_plane_width(src, p) * bps;
+    for (int r = 0; r < rows; r++) {
+      memcpy(d->planes[p] + (size_t)r * d->stride[p],
+             src->planes[p] + (size_t)r * src->stride[p], bytes);
+    }
+  }
+  return 0;
+}
+
+// Returns the composite frame of the next temporal unit, then NULL. It takes
+// all the frames the decoder has ready (the output of one temporal unit) and
+// returns NULL when there is none.
+static avm_image_t *annexd_next_frame(AnnexDState *st, avm_codec_ctx_t *decoder,
+                                      avm_codec_iter_t *iter) {
+  if (st->returned) {
+    st->returned = 0;
+    return NULL;
+  }
+  // The atlas is read again for every temporal unit: an atlas segment OBU is
+  // not guaranteed to be unique for its xlayer and atlas_segment_id, so a later
+  // one can replace the atlas the composition started with.
+  if (!st->warned_reload) {
+    st->warned_reload = 1;
+    fprintf(stderr,
+            "Warning: the atlas is read again for every temporal unit, because "
+            "the uniqueness of an atlas segment (ATS) OBU is not guaranteed: an "
+            "ATS with the same ids can be sent again with a different "
+            "content.\n");
+  }
+  {
+    avm_atlas_info_t cur;
+    const int have_cur =
+        get_atlas_info(decoder, -1, &cur) &&
+        (cur.atlas_segment_mode_idc == MULTISTREAM_ATLAS ||
+         cur.atlas_segment_mode_idc == MULTISTREAM_ALPHA_ATLAS) &&
+        cur.num_segments > 0;
+    if (!have_cur) {
+      // The MSDO or its atlas no longer applies (for example a new coded video
+      // sequence without an MSDO); the last atlas is still used.
+      if (!st->warned_no_atlas) {
+        st->warned_no_atlas = 1;
+        fprintf(stderr,
+                "Warning: no multistream atlas applies from temporal unit %d "
+                "(the MSDO or the atlas is no longer present); the last atlas "
+                "is still used.\n",
+                st->tus_composed);
+      }
+    } else {
+      st->warned_no_atlas = 0;
+    }
+    if (have_cur && !atlas_info_equal(&st->atlas, &cur)) {
+      if (st->canvas && ((int)st->canvas->d_w != cur.atlas_width ||
+                         (int)st->canvas->d_h != cur.atlas_height)) {
+        fprintf(stderr,
+                "Warning: the canvas size of the output stays %ux%u; the "
+                "size of the new atlas is not applied.\n",
+                st->canvas->d_w, st->canvas->d_h);
+      }
+      st->atlas = cur;
+      memset(st->in_atlas, 0, sizeof(st->in_atlas));
+      for (int si = 0; si < cur.num_segments && si < 256; si++) {
+        const int sx = cur.segments[si].xlayer_id;
+        if (sx >= 0 && sx < MAX_NUM_XLAYERS) st->in_atlas[sx] = 1;
+      }
+    }
+  }
+  const avm_atlas_info_t *at = &st->atlas;
+
+  int tu_count[MAX_NUM_XLAYERS] = { 0 };
+  unsigned int tu_mask[MAX_NUM_XLAYERS] = { 0 };
+  int tu_min_ml[MAX_NUM_XLAYERS];
+  for (int i = 0; i < MAX_NUM_XLAYERS; i++) tu_min_ml[i] = -1;
+
+  int got = 0;
+  avm_image_t *img;
+  while ((img = avm_codec_get_frame(decoder, iter))) {
+    const int xl = img->xlayer_id, ml = img->mlayer_id;
+    if (xl < 0 || xl >= MAX_NUM_XLAYERS) continue;
+    if (!st->in_atlas[xl]) {
+      if (!st->warned_unused[xl]) {
+        st->warned_unused[xl] = 1;
+        fprintf(stderr,
+                "Warning: xlayer %d is not named by a segment of the atlas; "
+                "its frames are not saved.\n",
+                xl);
+      }
+      continue;
+    }
+    tu_count[xl]++;
+    if (ml >= 0 && ml < 32) tu_mask[xl] |= 1u << ml;
+    // Compose the lowest embedded layer present in the temporal unit.
+    if (tu_min_ml[xl] < 0 || ml < tu_min_ml[xl]) {
+      if (copy_image(&st->tu_img[xl], img) != 0)
+        die("Error: failed to allocate a frame copy for composition\n");
+      tu_min_ml[xl] = ml;
+    }
+    got = 1;
+  }
+  if (!got) return NULL;
+  st->tus_composed++;
+
+  for (int xl = 0; xl < MAX_NUM_XLAYERS; xl++) {
+    if (tu_count[xl] > 1 && !st->warned_layers[xl]) {
+      st->warned_layers[xl] = 1;
+      char ids[64] = { 0 };
+      size_t len = 0;
+      for (int m = 0; m < 32 && len + 4 < sizeof(ids); m++) {
+        if (tu_mask[xl] & (1u << m))
+          len += snprintf(ids + len, sizeof(ids) - len, "%s%d", len ? ", " : "",
+                          m);
+      }
+      fprintf(stderr,
+              "Warning: xlayer %d has embedded layers %s; only the lowest "
+              "embedded layer of each temporal unit is composed, the others "
+              "are not saved. Decode without --atlas-composite (e.g. "
+              "--all-layers --num-streams=N) to save them.\n",
+              xl, ids);
+    }
+    if (tu_min_ml[xl] >= 0) {
+      avm_image_t *t = st->last[xl];
+      st->last[xl] = st->tu_img[xl];
+      st->tu_img[xl] = t;
+    }
+  }
+
+  // The frame of each segment: the latest frame of its xlayer (the previous
+  // frame is repeated for an xlayer with no frame in this temporal unit).
+  const avm_image_t *seg[256];
+  const int n = at->num_segments < 256 ? at->num_segments : 256;
+  for (int i = 0; i < n; i++) {
+    const int xl = at->segments[i].xlayer_id;
+    seg[i] = (xl >= 0 && xl < MAX_NUM_XLAYERS) ? st->last[xl] : NULL;
+  }
+
+  if (!st->canvas) {
+    // The canvas takes the highest bit depth of the texture segments (the
+    // alpha mattes have their own) and the format of the first texture.
+    unsigned int depth = 0;
+    const avm_image_t *ref = NULL;
+    for (int i = 0; i < n; i++) {
+      if (!seg[i] || at->segments[i].alpha_segment_flag) continue;
+      if (seg[i]->bit_depth > depth) depth = seg[i]->bit_depth;
+      if (!ref) ref = seg[i];
+    }
+    if (!ref) return NULL;  // no texture frame yet
+    st->canvas =
+        avm_img_alloc(NULL, ref->fmt, at->atlas_width, at->atlas_height, 32);
+    if (!st->canvas)
+      die("Error: failed to allocate the %dx%d composite canvas\n",
+          at->atlas_width, at->atlas_height);
+    st->canvas->bit_depth = depth;
+    st->canvas->monochrome = ref->monochrome;
+    st->canvas->csp = ref->csp;
+    st->canvas->range = ref->range;
+    st->canvas->cp = ref->cp;
+    st->canvas->tc = ref->tc;
+    st->canvas->mc = ref->mc;
+  }
+
+  if (atlas_compose_frame(at, seg, st->canvas) != 0) {
+    st->failed_tus++;
+    if (!st->warned_failed) {
+      st->warned_failed = 1;
+      fprintf(stderr,
+              "Error: the frames of a temporal unit cannot be composed (for "
+              "example, texture segments with different chroma formats); no "
+              "composite frame is written for it. The total is reported at "
+              "the end.\n");
+    }
+    return NULL;
+  }
+  st->returned = 1;
+  return st->canvas;
+}
+
 static int main_loop(int argc, const char **argv_) {
   avm_codec_ctx_t decoder;
   char *fn = NULL;
@@ -1016,6 +1246,21 @@ static int main_loop(int argc, const char **argv_) {
   CompositeGroup *comp_groups = NULL;
   int num_comp_groups = 0;
   int comp_groups_built = 0;
+  // Annex D composition of a multistream atlas (used when an MSDO is in
+  // effect).
+  int annexd_mode = 0;
+  // The Annex D composition was used at least once. Until an atlas with an MSDO
+  // is found, the frames are written as they are (the stream may start without
+  // them); once found, the last atlas is kept: the decoder forgets a global
+  // atlas at a random access point, and a stream may not send it again.
+  int annexd_used = 0;
+  int warned_atlas_no_msdo = 0;
+  // Size and format of the first frame written, to warn when the frames that
+  // follow (the composite) differ: the Y4M header cannot change.
+  unsigned int out_w = 0, out_h = 0, out_bd = 0;
+  int out_fmt = 0, out_mono = 0, warned_out_format = 0;
+  AnnexDState annexd;
+  memset(&annexd, 0, sizeof(annexd));
   avm_atlas_info_t dec_atlas_info;
   memset(&dec_atlas_info, 0, sizeof(dec_atlas_info));
   // The atlas of each extended layer (the one its LCR points to), for the
@@ -1495,9 +1740,14 @@ static int main_loop(int argc, const char **argv_) {
     goto fail;
   }
 
+  // Composition works on whole temporal units, so feed the decoder one
+  // temporal unit at a time (OBU files).
+  const int whole_tu = atlas_composite;
+
   if (arg_skip) fprintf(stderr, "Skipping first %d frames.\n", arg_skip);
   while (arg_skip) {
-    if (read_frame(&input, &buf, &bytes_in_buffer, &buffer_size)) break;
+    if (read_frame(&input, &buf, &bytes_in_buffer, &buffer_size, whole_tu))
+      break;
     arg_skip--;
   }
 
@@ -1528,7 +1778,7 @@ static int main_loop(int argc, const char **argv_) {
 
     frame_avail = 0;
     if (!stop_after || frame_in < stop_after) {
-      if (!read_frame(&input, &buf, &bytes_in_buffer, &buffer_size)) {
+      if (!read_frame(&input, &buf, &bytes_in_buffer, &buffer_size, whole_tu)) {
         frame_avail = 1;
         // frame_in counts number of frame units i.e. multiple tile
         // groups that compose one frame count as 1.
@@ -1579,7 +1829,7 @@ static int main_loop(int argc, const char **argv_) {
     got_data = 0;
 
     // Deferred composite group building from decoder LCR/Atlas info
-    if (atlas_composite && !comp_groups_built) {
+    if (atlas_composite && !comp_groups_built && !annexd_mode) {
       avm_lcr_info_t lcr_info;
       memset(&lcr_info, 0, sizeof(lcr_info));
       memset(&dec_atlas_info, 0, sizeof(dec_atlas_info));
@@ -1588,21 +1838,77 @@ static int main_loop(int argc, const char **argv_) {
       if (have_lcr) *lcr_all = lcr_info;
       int have_atlas = get_atlas_info(&decoder, -1, &dec_atlas_info);
 
-      // A multistream atlas is only used together with an MSDO. Without one
-      // (multistream_decoder_mode is 0), ignore the atlas and use no atlas
-      // segmentation information.
-      if (have_atlas && dec_atlas_info.atlas_type_multistream &&
+      // A multistream atlas is only used together with an MSDO. The query
+      // returns it without an MSDO only when an LCR points to it; that use is
+      // not supported, so ignore the atlas and use no atlas segmentation
+      // information.
+      if (have_atlas &&
+          (dec_atlas_info.atlas_segment_mode_idc == MULTISTREAM_ATLAS ||
+           dec_atlas_info.atlas_segment_mode_idc == MULTISTREAM_ALPHA_ATLAS) &&
           !dec_atlas_info.multistream_decoder_mode) {
-        fprintf(stderr,
-                "Warning: the atlas is a MULTISTREAM_ATLAS or "
-                "MULTISTREAM_ALPHA_ATLAS but there is no MSDO "
-                "(multistream_decoder_mode is 0); the atlas is ignored and no "
-                "atlas segmentation information is used.\n");
+        if (!warned_atlas_no_msdo) {
+          warned_atlas_no_msdo = 1;
+          fprintf(stderr,
+                  "Warning: an LCR points to a MULTISTREAM_ATLAS or "
+                  "MULTISTREAM_ALPHA_ATLAS but there is no MSDO "
+                  "(multistream_decoder_mode is 0); the atlas is ignored and "
+                  "no atlas segmentation information is used.\n");
+        }
         memset(&dec_atlas_info, 0, sizeof(dec_atlas_info));
         have_atlas = 0;
       }
 
-      if (have_lcr && lcr_info.num_xlayers > 0) {
+      // A multistream atlas with an MSDO: compose all its segments onto one
+      // canvas as in Annex D, one composite frame per temporal unit. The atlas
+      // gives the layout, so no LCR is needed. This needs monotonic output
+      // order, so that the frames the decoder returns after a temporal unit
+      // belong to it.
+      if (have_atlas &&
+          (dec_atlas_info.atlas_segment_mode_idc == MULTISTREAM_ATLAS ||
+           dec_atlas_info.atlas_segment_mode_idc == MULTISTREAM_ALPHA_ATLAS) &&
+          dec_atlas_info.multistream_decoder_mode) {
+        unsigned int mono_flag = 0;
+        const int size_differs =
+            out_w != 0 && (dec_atlas_info.atlas_width != (int)out_w ||
+                           dec_atlas_info.atlas_height != (int)out_h);
+        if (size_differs) {
+          fprintf(stderr,
+                  "Warning: the atlas canvas is %dx%d but the frames already "
+                  "written are %ux%u (the Y4M header cannot change); the "
+                  "composition is not started and the frames are written as "
+                  "they are.\n",
+                  dec_atlas_info.atlas_width, dec_atlas_info.atlas_height,
+                  out_w, out_h);
+        } else if (!AVM_CODEC_CONTROL_TYPECHECKED(
+                       &decoder, AV2D_GET_MONOTONIC_OUTPUT_ORDER,
+                       &mono_flag) &&
+                   mono_flag) {
+          annexd_mode = 1;
+          annexd_used = 1;
+          annexd.returned = 0;
+          annexd.atlas = dec_atlas_info;
+          memset(annexd.in_atlas, 0, sizeof(annexd.in_atlas));
+          for (int si = 0; si < dec_atlas_info.num_segments && si < 256; si++) {
+            const int sx = dec_atlas_info.segments[si].xlayer_id;
+            if (sx >= 0 && sx < MAX_NUM_XLAYERS) annexd.in_atlas[sx] = 1;
+          }
+          fprintf(stderr,
+                  "Annex D composition: %dx%d canvas, %d segment(s), one "
+                  "composite frame per temporal unit\n",
+                  dec_atlas_info.atlas_width, dec_atlas_info.atlas_height,
+                  dec_atlas_info.num_segments);
+          if (!outfile && !noblit && single_file && !do_md5 && num_streams == 1)
+            outfile = open_outfile(outfile_name);
+        } else {
+          fprintf(stderr,
+                  "Warning: the Annex D composition needs monotonic output "
+                  "order; using the composition by groups instead.\n");
+        }
+      }
+
+      if (annexd_mode) {
+        // Nothing else to set up.
+      } else if (have_lcr && lcr_info.num_xlayers > 0) {
         int xlids[MAX_COMPOSITE_LAYERS], mlids[MAX_COMPOSITE_LAYERS];
         int lts[MAX_COMPOSITE_LAYERS], ats_arr[MAX_COMPOSITE_LAYERS];
         int vts[MAX_COMPOSITE_LAYERS], vids[MAX_COMPOSITE_LAYERS];
@@ -1707,6 +2013,13 @@ static int main_loop(int argc, const char **argv_) {
             }
           }
         }
+      } else if (!have_atlas) {
+        // Neither an LCR nor an atlas yet: the stream can start without them
+        // (an MSDO and an atlas may come at a later random access point).
+        // atlas_composite stays set, the block runs again for the next
+        // temporal unit, and the frames are written as they are meanwhile.
+        if (!outfile && !noblit && single_file && !do_md5 && num_streams == 1)
+          outfile = open_outfile(outfile_name);
       } else {
         // No LCR info available — atlas composite not possible
         fprintf(stderr,
@@ -1721,13 +2034,14 @@ static int main_loop(int argc, const char **argv_) {
 
     // The group path asks for the atlas of each extended layer again for every
     // temporal unit, because an atlas can change (or appear) later.
-    if (atlas_composite && comp_groups_built) {
+    if (atlas_composite && comp_groups_built && !annexd_mode) {
       reread_xlayer_atlases(&decoder, lcr_all, xlayer_atlas,
                             xlayer_atlas_valid, group_tus);
       group_tus++;
     }
 
-    while ((img = avm_codec_get_frame(&decoder, &iter))) {
+    while ((img = annexd_mode ? annexd_next_frame(&annexd, &decoder, &iter)
+                              : avm_codec_get_frame(&decoder, &iter))) {
       // frame_out does not include hidden frames.
       ++frame_out;
       if (frame_in < frame_out) {  // No OBUs for show_existing_frame.
@@ -1814,7 +2128,7 @@ static int main_loop(int argc, const char **argv_) {
         }
 
         // Atlas composite mode: place decoded xlayer into its group's canvas
-        if (atlas_composite && comp_groups_built) {
+        if (atlas_composite && comp_groups_built && !annexd_mode) {
           int xlid = img->xlayer_id;
 
           // Find this xlayer's composite group by xlayer_id
@@ -2151,6 +2465,25 @@ static int main_loop(int argc, const char **argv_) {
 
         avm_input_ctx.width = img->d_w;
         avm_input_ctx.height = img->d_h;
+        if (atlas_composite && single_file) {
+          if (out_w == 0) {
+            out_w = img->d_w;
+            out_h = img->d_h;
+            out_bd = img->bit_depth;
+            out_fmt = (int)img->fmt;
+            out_mono = img->monochrome;
+          } else if (!warned_out_format &&
+                     (img->d_w != out_w || img->d_h != out_h ||
+                      img->bit_depth != out_bd || (int)img->fmt != out_fmt ||
+                      img->monochrome != out_mono)) {
+            warned_out_format = 1;
+            fprintf(stderr,
+                    "Warning: a frame is %ux%u (bit depth %u) but the first "
+                    "frame written is %ux%u (bit depth %u); the output file "
+                    "keeps the header of the first one.\n",
+                    img->d_w, img->d_h, img->bit_depth, out_w, out_h, out_bd);
+          }
+        }
 
         int num_planes = (opt_raw && img->monochrome) ? 1 : 3;
         int xlayer_id = 0;
@@ -2322,10 +2655,20 @@ static int main_loop(int argc, const char **argv_) {
     fprintf(stderr, "\n");
   }
 
+  // No multistream atlas with an MSDO and no LCR was ever found: nothing was
+  // composed and the frames were written as they are.
+  if (atlas_composite && !comp_groups_built && !annexd_used) {
+    fprintf(stderr,
+            "Warning: no LCR info and no multistream atlas with an MSDO in the "
+            "bitstream, atlas composite disabled. Per-layer output was "
+            "written.\n");
+    atlas_composite = 0;
+  }
+
   // Output summary report
   if (!noblit && outfile_pattern && strcmp(outfile_pattern, "-") != 0) {
     fprintf(stderr, "\nDecode complete:\n");
-    if (atlas_composite && comp_groups_built) {
+    if (atlas_composite && comp_groups_built && !annexd_mode) {
       for (int g = 0; g < num_comp_groups; g++) {
         fprintf(stderr, "  Output: %s (%d frames)\n", comp_groups[g].label,
                 comp_groups[g].frame_count);
@@ -2340,8 +2683,14 @@ static int main_loop(int argc, const char **argv_) {
     } else {
       fprintf(stderr, "  Output: %s (%d frames)\n", outfile_name, frame_out);
     }
-    if (total_decode_errors > 0) {
-      fprintf(stderr, "  Errors: %d\n", total_decode_errors);
+    if (annexd.failed_tus > 0) {
+      fprintf(stderr,
+              "  Composition failures: %d temporal unit(s) not composed\n",
+              annexd.failed_tus);
+    }
+    if (total_decode_errors + annexd.failed_tus > 0) {
+      fprintf(stderr, "  Errors: %d\n",
+              total_decode_errors + annexd.failed_tus);
     } else {
       fprintf(stderr, "  Errors: 0\n");
     }
@@ -2349,6 +2698,9 @@ static int main_loop(int argc, const char **argv_) {
 
   if (frames_corrupted) {
     fprintf(stderr, "WARNING: %d frames corrupted.\n", frames_corrupted);
+  } else if (annexd.failed_tus > 0) {
+    fprintf(stderr, "Error: %d temporal unit(s) could not be composed.\n",
+            annexd.failed_tus);
   } else {
     ret = EXIT_SUCCESS;
   }
@@ -2425,6 +2777,11 @@ fail2:
   if (img_shifted) avm_img_free(img_shifted);
   free(xlayer_atlas);
   free(lcr_all);
+  if (annexd.canvas) avm_img_free(annexd.canvas);
+  for (int xl = 0; xl < MAX_NUM_XLAYERS; xl++) {
+    if (annexd.last[xl]) avm_img_free(annexd.last[xl]);
+    if (annexd.tu_img[xl]) avm_img_free(annexd.tu_img[xl]);
+  }
   if (comp_groups) {
     for (int g = 0; g < num_comp_groups; g++) {
       if (comp_groups[g].canvas) avm_img_free(comp_groups[g].canvas);

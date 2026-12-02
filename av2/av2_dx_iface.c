@@ -1079,8 +1079,8 @@ static avm_codec_err_t decoder_decode(avm_codec_alg_priv_t *ctx,
     }
 
     // A random access point (the TD plus a key OBU, as for the checks above)
-    // starts a new coded video sequence, and the HLS OBUs it needs are resent
-    // in the same temporal unit. Forget the global atlases of the previous
+    // starts a new coded video sequence, and the HLS OBUs it needs are resent in
+    // the same temporal unit. Forget the global atlases of the previous
     // sequence, so AV2D_GET_ATLAS_INFO only reports atlases received since the
     // last random access point. Local atlases follow the random access points
     // of their own extended layer and are kept.
@@ -2063,8 +2063,8 @@ static void fill_xlayer_embedded_info(avm_xlayer_layer_info_t *xl,
   xl->bit_depth = 0;
   if (xli->lcr_rep_info_present_flag &&
       xli->rep_params.lcr_format_info_present_flag) {
-    const int bd = av2_get_bitdepth_from_index(
-        (uint32_t)xli->rep_params.lcr_bit_depth_idc);
+    const int bd =
+        av2_get_bitdepth_from_index((uint32_t)xli->rep_params.lcr_bit_depth_idc);
     if (bd > 0) xl->bit_depth = bd;
   }
   if (!xli->lcr_embedded_layer_info_present_flag) return;
@@ -2209,6 +2209,7 @@ static int fill_atlas_info(const struct AtlasSegmentInfo *asi, int xlid,
     // Enhanced atlas: dimensions and segments from region info + mapping
     const struct AtlasRegionInfo *reg = &asi->ats_reg_params;
     const struct AtlasRegionToSegmentMapping *rsm = &asi->ats_reg_seg_map;
+    info->atlas_segment_mode_idc = asi->atlas_segment_mode_idc;
     info->atlas_width = reg->AtlasWidth;
     info->atlas_height = reg->AtlasHeight;
     info->num_segments = rsm->ats_num_atlas_segments_minus_1 + 1;
@@ -2269,9 +2270,20 @@ static int fill_atlas_info(const struct AtlasSegmentInfo *asi, int xlid,
     info->atlas_width = abi->AtlasWidth;
     info->atlas_height = abi->AtlasHeight;
     info->num_segments = abi->ats_num_atlas_segments_minus_1 + 1;
-    info->atlas_type_multistream =
-        asi->atlas_segment_mode_idc == MULTISTREAM_ATLAS ||
-        asi->atlas_segment_mode_idc == MULTISTREAM_ALPHA_ATLAS;
+    info->atlas_segment_mode_idc = asi->atlas_segment_mode_idc;
+    if (asi->atlas_segment_mode_idc == MULTISTREAM_ATLAS ||
+        asi->atlas_segment_mode_idc == MULTISTREAM_ALPHA_ATLAS) {
+      // Report the effective values: when no background is signalled each
+      // component is inferred to be 16. The stored values are only valid
+      // when the present flag is set.
+      info->background_present = abi->ats_background_info_present_flag;
+      info->background_red =
+          info->background_present ? abi->ats_background_red_value : 16;
+      info->background_green =
+          info->background_present ? abi->ats_background_green_value : 16;
+      info->background_blue =
+          info->background_present ? abi->ats_background_blue_value : 16;
+    }
     for (int s = 0; s < info->num_segments && s < 256; s++) {
       const struct AtlasLabelSegmentInfo *blsi = &asi->ats_label_seg;
       info->segments[s].segment_id = blsi->ats_signalled_atlas_segment_ids_flag
@@ -2283,10 +2295,18 @@ static int fill_atlas_info(const struct AtlasSegmentInfo *asi, int xlid,
       info->segments[s].pos_y = abi->ats_segment_top_left_pos_y[s];
       info->segments[s].width = abi->ats_segment_width[s];
       info->segments[s].height = abi->ats_segment_height[s];
+      // The alpha flag is only signalled for MULTISTREAM_ALPHA_ATLAS and
+      // never for the last segment; it is inferred to be 0 otherwise (the
+      // stored entries are not valid in those cases).
+      info->segments[s].alpha_segment_flag =
+          asi->atlas_segment_mode_idc == MULTISTREAM_ALPHA_ATLAS &&
+          abi->ats_alpha_segments_present_flag &&
+          s < info->num_segments - 1 && abi->ats_alpha_segment_flag[s];
     }
     return 1;
   } else if (asi->atlas_segment_mode_idc == SINGLE_ATLAS) {
     // Single atlas: single segment, dimensions from nominal_width/height
+    info->atlas_segment_mode_idc = asi->atlas_segment_mode_idc;
     info->atlas_width = asi->ats_nominal_width_minus1 + 1;
     info->atlas_height = asi->ats_nominal_height_minus1 + 1;
     info->num_segments = 1;
@@ -2318,6 +2338,7 @@ static avm_codec_err_t ctrl_get_atlas_info(avm_codec_alg_priv_t *ctx,
   FrameWorkerData *const frame_worker_data = (FrameWorkerData *)worker->data1;
   AV2Decoder *const pbi = frame_worker_data->pbi;
 
+  info->atlas_segment_mode_idc = -1;
   info->multistream_decoder_mode = pbi->multistream_decoder_mode;
   info->atlas_segment_id = -1;
   info->atlas_obu_xlayer_id = -1;
@@ -2335,20 +2356,26 @@ static avm_codec_err_t ctrl_get_atlas_info(avm_codec_alg_priv_t *ctx,
       return AVM_CODEC_OK;
     }
   }
-
-  // No LCR points to an atlas: the first valid entry of atlas_list.
-  for (int xlid = 0; xlid < MAX_NUM_XLAYERS; xlid++) {
+  // The multistream atlas of an MSDO is the global atlas (Annex D); no LCR
+  // needs to point to it. With an MSDO in effect, it is the first valid
+  // multistream atlas on the global extended layer.
+  if (pbi->multistream_decoder_mode) {
     for (int seg_idx = 0; seg_idx < MAX_NUM_ATLAS_SEG_ID; seg_idx++) {
-      const struct AtlasSegmentInfo *asi = &pbi->atlas_list[xlid][seg_idx];
-      if (!asi->valid) continue;
-      if (fill_atlas_info(asi, xlid, info)) {
+      const struct AtlasSegmentInfo *asi =
+          &pbi->atlas_list[GLOBAL_XLAYER_ID][seg_idx];
+      if (!asi->valid ||
+          (asi->atlas_segment_mode_idc != MULTISTREAM_ATLAS &&
+           asi->atlas_segment_mode_idc != MULTISTREAM_ALPHA_ATLAS))
+        continue;
+      if (fill_atlas_info(asi, GLOBAL_XLAYER_ID, info)) {
         info->atlas_segment_id = asi->atlas_segment_id;
-        info->atlas_obu_xlayer_id = xlid;
+        info->atlas_obu_xlayer_id = GLOBAL_XLAYER_ID;
         return AVM_CODEC_OK;
       }
     }
   }
 
+  // No atlas applies: no LCR points to one and there is no MSDO atlas.
   return AVM_CODEC_ERROR;
 }
 
