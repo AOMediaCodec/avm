@@ -12,10 +12,10 @@
       "matrix_coefficients": 1, "full_range_flag": 0,
       "num_embedded_layers": 2,
       "embedded_layers": [
-        { "scaling_mode": "1:1", "input_source": "left",
+        { "scaling_mode": "1:1", "input_source": "left", "view_type": "left",
           "atlas_pos_x": 0, "atlas_pos_y": 0, "width": 1920, "height": 1080,
           "depends_on": [] },
-        { "scaling_mode": "1:1", "input_source": "right",
+        { "scaling_mode": "1:1", "input_source": "right", "view_type": "right",
           "atlas_pos_x": 0, "atlas_pos_y": 0, "width": 1920, "height": 1080,
           "depends_on": [0] }
       ],

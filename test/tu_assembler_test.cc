@@ -920,4 +920,74 @@ TEST(TUAssembler, AtlasSkippedWhenDisabled) {
   tu_assembler_free(&ta);
 }
 
+// --- Global LCR view_type / view_id population ---
+
+TEST(TUAssembler, PopulateGlobalLcrViewTypePerXlayer) {
+  int ids[] = { 0, 1 };
+  MultiXLayerConfig cfg;
+  MakeMinimalConfig(&cfg, 2, ids);
+  cfg.xlayers[0].layer_type = STEREO_LAYER;
+  cfg.xlayers[0].view_type = VIEW_LEFT;
+  cfg.xlayers[1].layer_type = STEREO_LAYER;
+  cfg.xlayers[1].view_type = VIEW_RIGHT;
+
+  GlobalLayerConfigurationRecord glcr;
+  populate_global_lcr_from_config(&cfg, &glcr);
+
+  EXPECT_EQ(glcr.xlayer_info[0].mlayer_params.lcr_view_type[0], VIEW_LEFT);
+  EXPECT_EQ(glcr.xlayer_info[1].mlayer_params.lcr_view_type[0], VIEW_RIGHT);
+}
+
+TEST(TUAssembler, PopulateGlobalLcrViewTypePerEmbeddedLayer) {
+  // One xlayer, two embedded layers that are different views (the layout of
+  // stereo_embedded_2ml.json).
+  int ids[] = { 0 };
+  MultiXLayerConfig cfg;
+  MakeMinimalConfig(&cfg, 1, ids);
+  XLayerEncConfig *xl = &cfg.xlayers[0];
+  xl->layer_type = STEREO_LAYER;
+  xl->view_type = VIEW_LEFT;  // xlayer default
+  xl->num_embedded_layers = 2;
+  xl->mlayer_sources[1].view_type = VIEW_RIGHT;
+
+  GlobalLayerConfigurationRecord glcr;
+  populate_global_lcr_from_config(&cfg, &glcr);
+
+  const struct EmbeddedLayerInfo *ml = &glcr.xlayer_info[0].mlayer_params;
+  EXPECT_EQ(ml->lcr_view_type[0], VIEW_LEFT);   // inherited
+  EXPECT_EQ(ml->lcr_view_type[1], VIEW_RIGHT);  // overridden
+}
+
+TEST(TUAssembler, PopulateGlobalLcrViewId) {
+  int ids[] = { 0 };
+  MultiXLayerConfig cfg;
+  MakeMinimalConfig(&cfg, 1, ids);
+  XLayerEncConfig *xl = &cfg.xlayers[0];
+  xl->view_type = VIEW_EXPLICIT;
+  xl->view_id = 4;
+  xl->num_embedded_layers = 3;
+  xl->mlayer_sources[2].view_id = 11;
+
+  GlobalLayerConfigurationRecord glcr;
+  populate_global_lcr_from_config(&cfg, &glcr);
+
+  const struct EmbeddedLayerInfo *ml = &glcr.xlayer_info[0].mlayer_params;
+  for (int m = 0; m < 3; m++) EXPECT_EQ(ml->lcr_view_type[m], VIEW_EXPLICIT);
+  EXPECT_EQ(ml->lcr_view_id[0], 4);   // from xlayer
+  EXPECT_EQ(ml->lcr_view_id[1], 4);   // from xlayer
+  EXPECT_EQ(ml->lcr_view_id[2], 11);  // per-mlayer override
+}
+
+TEST(TUAssembler, PopulateGlobalLcrExplicitViewIdDefaultsToZero) {
+  int ids[] = { 0 };
+  MultiXLayerConfig cfg;
+  MakeMinimalConfig(&cfg, 1, ids);
+  cfg.xlayers[0].view_type = VIEW_EXPLICIT;  // no view_id configured
+
+  GlobalLayerConfigurationRecord glcr;
+  populate_global_lcr_from_config(&cfg, &glcr);
+
+  EXPECT_EQ(glcr.xlayer_info[0].mlayer_params.lcr_view_id[0], 0);
+}
+
 }  // namespace
