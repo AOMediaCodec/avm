@@ -21,6 +21,7 @@
 #include "config/avm_scale_rtcd.h"
 
 #include "avm/avm_integer.h"
+#include "avm_ports/avm_once.h"
 #include "avm_dsp/blend.h"
 
 #include "av2/common/av2_common_int.h"
@@ -1273,11 +1274,16 @@ int is_out_of_frame_block(const InterPredParams *inter_pred_params,
 
 // Equation of line: f(x, y) = a[0]*(x -
 // a[2]*w/8) + a[1]*(y - a[3]*h/8) = 0
-void av2_init_wedge_masks() {
+static void init_wedge_masks_once(void) {
   init_wedge_master_all_masks();
   init_wedge_masks();
   init_smooth_interintra_masks();
 }
+
+// The mask tables are shared by every decoder/encoder instance in the process,
+// so the initialization must run exactly once even when several instances
+// start concurrently.
+void av2_init_wedge_masks() { avm_once(init_wedge_masks_once); }
 
 static AVM_INLINE void build_masked_compound_no_round(
     uint16_t *dst, int dst_stride, const CONV_BUF_TYPE *src0, int src0_stride,
