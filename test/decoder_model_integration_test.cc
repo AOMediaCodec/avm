@@ -2364,6 +2364,50 @@ TEST_F(DecoderModelResultTest,
             std::string::npos);
 }
 
+TEST_F(DecoderModelResultTest, Level31AtEitherSideOfClkTransition) {
+  for (const bool unconstrained_first : { true, false }) {
+    SCOPED_TRACE(unconstrained_first);
+    ReinitializeVerifier(true, AVM_DECODER_MODEL_CHECK_WARN);
+    auto &level = pbi_->common.seq_params.seq_max_level_idx;
+    level = unconstrained_first ? SEQ_LEVEL_MAX : SEQ_LEVEL_4_0;
+    StartFrame(OBU_CLOSED_LOOP_KEY, 64, 64, &frame_, 0, KEY_FRAME, false, true,
+               0, 0, true);
+    UpdateAndOutput();
+    av2_decoder_model_verifier_record_obu(pbi_, OBU_TEMPORAL_DELIMITER, 0, 0, 0,
+                                          8);
+    level = unconstrained_first ? SEQ_LEVEL_4_0 : SEQ_LEVEL_MAX;
+    StartFrame(OBU_CLOSED_LOOP_KEY, 64, 64, &frame_, 0, KEY_FRAME, false, true,
+               0, 0, true);
+    UpdateAndOutput();
+
+    testing::internal::CaptureStderr();
+    av2_decoder_model_verifier_finish(pbi_);
+    const std::string report = testing::internal::GetCapturedStderr();
+    const std::string unconstrained_cvs = unconstrained_first ? "1" : "2";
+    EXPECT_NE(report.find("AV2_DECODER_MODEL_CVS_RESULT status=NOT_APPLICABLE "
+                          "xlayer=0 cvs=" +
+                          unconstrained_cvs +
+                          " violations=0 verification_complete=1 reason=none"),
+              std::string::npos)
+        << report;
+    // The run starting at level 4.0 can be checked if it starts at the second
+    // CLK. If it starts at the first CLK, its continuation lacks level limits.
+    const char *const constrained_status =
+        unconstrained_first ? "status=CONFORMANT xlayer=0 cvs=2"
+                            : "status=INDETERMINATE xlayer=0 cvs=1";
+    EXPECT_NE(report.find(std::string("AV2_DECODER_MODEL_CVS_RESULT ") +
+                          constrained_status),
+              std::string::npos)
+        << report;
+    const char *const bitstream_status =
+        unconstrained_first ? "status=CONFORMANT" : "status=INDETERMINATE";
+    EXPECT_NE(report.find(std::string("AV2_DECODER_MODEL_BITSTREAM_RESULT ") +
+                          bitstream_status + " complete=1 cvs=2"),
+              std::string::npos)
+        << report;
+  }
+}
+
 TEST_F(DecoderModelResultTest,
        FatalRapParameterUpdatePreservesProvenNonConformance) {
   av2_decoder_model_verifier_destroy(pbi_);
@@ -2581,6 +2625,22 @@ TEST_F(DecoderModelResultTest, ConcreteOperatingPointInUnconstrainedSequence) {
   ASSERT_TRUE(av2_decoder_model_verifier_get_run_stats(pbi_, 1, 0, &op));
   EXPECT_EQ(whole.status, AV2_DM_RESULT_NOT_APPLICABLE);
   EXPECT_EQ(op.status, AV2_DM_RESULT_NON_CONFORMANT);
+
+  // A later filtered frame makes extraction incomplete for both scopes.
+  StartFrame(OBU_REGULAR_TILE_GROUP, 640, 480, &second_frame_, 0, INTER_FRAME,
+             false, true, 0, 0, false, true);
+  testing::internal::CaptureStderr();
+  av2_decoder_model_verifier_finish(pbi_);
+  const std::string report = testing::internal::GetCapturedStderr();
+  EXPECT_NE(report.find("status=NOT_APPLICABLE xlayer=0 ops=-1 op=-1 rap=0 "
+                        "mode=resource decoded=0 outputs=0 reordered_outputs=0 "
+                        "violations=0 reason=none"),
+            std::string::npos)
+      << report;
+  EXPECT_NE(report.find("AV2_DECODER_MODEL_CVS_RESULT status=NON_CONFORMANT "
+                        "xlayer=0 cvs=1"),
+            std::string::npos)
+      << report;
 }
 
 TEST_F(DecoderModelResultTest, RemovalTimesAreScopedToOpsAndFrameUnit) {

@@ -3332,7 +3332,10 @@ static bool run_seed_contains_generation(const Av2DmLiveRun *run,
 static void apply_event_to_run(Av2DecoderModelVerifier *verifier,
                                Av2DmLiveRun *run,
                                const Av2DmContextEvent *event) {
-  if (verifier->fatal_violation) return;
+  if (verifier->fatal_violation ||
+      run->config.applicability == AV2_DM_NOT_APPLICABLE) {
+    return;
+  }
   if (run->olk &&
       event->source_frame_unit_index > run->start_source_frame_unit &&
       event->leading_frame) {
@@ -3507,6 +3510,7 @@ static void finish_context_runs(Av2DecoderModelVerifier *verifier,
     if (av2_decoder_model_get_result(run->model, &result)) {
       Av2DmIndeterminateReason reason = run->reason;
       if ((partial || verifier->failed || verifier->fatal_violation) &&
+          run->config.applicability != AV2_DM_NOT_APPLICABLE &&
           result.status != AV2_DM_RESULT_NON_CONFORMANT) {
         av2_decoder_model_mark_incomplete(run->model);
         (void)av2_decoder_model_get_result(run->model, &result);
@@ -3552,6 +3556,9 @@ static bool prefix_event_applies(const Av2DmLiveRun *run,
 static void update_live_run_parameters(Av2DecoderModelVerifier *verifier,
                                        Av2DmLiveRun *run,
                                        const Av2DmContextEvent *event) {
+  // A run that started at level 31 has no Annex E model to update. The new
+  // random-access run uses its own starting configuration.
+  if (run->config.applicability == AV2_DM_NOT_APPLICABLE) return;
   Av2DmConfig updated_config = { 0 };
   if (!av2_dm_config_copy(&updated_config, &event->config)) {
     mark_exact_operation_failed(verifier);
@@ -3619,6 +3626,7 @@ static void mark_live_runs_incomplete(Av2DmContext *context,
                                       Av2DmIndeterminateReason reason) {
   for (size_t i = 0; i < context->run_count; ++i) {
     Av2DmLiveRun *const run = context->runs[i];
+    if (run->config.applicability == AV2_DM_NOT_APPLICABLE) continue;
     av2_decoder_model_mark_incomplete(run->model);
     if (run->reason == AV2_DM_REASON_NONE) {
       run->reason = reason;
