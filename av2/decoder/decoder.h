@@ -675,10 +675,10 @@ typedef struct AV2Decoder {
    */
   int glcr_num_xlayers;
   /*!
-   * Number of StreamInfo entries currently allocated in stream_info.
-   * Used to detect when reallocation is needed for additional global LCRs.
+   * Number of StreamInfo entries currently allocated in stream_info
+   * (from either MSDO or Global LCR).
    */
-  int glcr_stream_info_num_allocated;
+  int stream_info_num_allocated;
   /*!
    * Map to indicate which xlayer is present in the current CVS.
    */
