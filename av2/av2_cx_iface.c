@@ -373,6 +373,9 @@ const subgop_config_str_preset_map_type subgop_config_str_preset_map[] = {
   { "ld", subgop_config_str_ld },
 };
 
+static const char kDefaultVmafModelPath[] =
+    "/usr/local/share/model/vmaf_v0.6.1.json";
+
 // clang-format off
 static struct av2_extracfg default_extra_cfg = {
   0,  // cpu_used
@@ -392,7 +395,7 @@ static struct av2_extracfg default_extra_cfg = {
   0,              // gf_min_pyr_height
   5,              // gf_max_pyr_height
   AVM_TUNE_PSNR,  // tuning
-  "/usr/local/share/model/vmaf_v0.6.1.json",  // VMAF model path
+  kDefaultVmafModelPath,                     // VMAF model path
   NULL,                                      // subgop_config_str
   NULL,                                      // subgop_config_path
   40,                                        // qp
@@ -591,6 +594,7 @@ static struct av2_extracfg default_extra_cfg_rt = {
   .gf_min_pyr_height = 0,
   .gf_max_pyr_height = 0,
   .tuning = AVM_TUNE_PSNR,
+  .vmaf_model_path = kDefaultVmafModelPath,
   .subgop_config_str = NULL,
   .subgop_config_path = NULL,
   .qp = 40,
@@ -827,6 +831,51 @@ static avm_codec_err_t update_error_state(
     ctx->base.err_detail = error->has_detail ? error->detail : NULL;
 
   return res;
+}
+
+// This function deep copies a string src to *dst. For default string we will
+// use a string literal, and otherwise we will allocate memory for the string.
+static avm_codec_err_t allocate_and_set_string(const char *src,
+                                               const char *default_src,
+                                               const char **dst,
+                                               char *err_detail) {
+  if (!src) {
+    snprintf(err_detail, ARG_ERR_MSG_MAX_LEN,
+             "Null pointer given to a string parameter.");
+    return AVM_CODEC_INVALID_PARAM;
+  }
+  if (*dst && strcmp(src, *dst) == 0) return AVM_CODEC_OK;
+
+  if (default_src && strcmp(src, default_src) == 0) {
+    if (*dst != default_src) {
+      avm_free((void *)*dst);
+    }
+    // default_src should be a string literal
+    *dst = default_src;
+  } else {
+    size_t len = strlen(src) + 1;
+    char *tmp = avm_malloc(len * sizeof(*tmp));
+    if (!tmp) {
+      snprintf(err_detail, ARG_ERR_MSG_MAX_LEN,
+               "Failed to allocate memory for copying parameters.");
+      return AVM_CODEC_MEM_ERROR;
+    }
+    memcpy(tmp, src, len);
+    if (*dst != default_src) {
+      avm_free((void *)*dst);
+    }
+    *dst = tmp;
+  }
+  return AVM_CODEC_OK;
+}
+
+static void check_and_free_string(const char *default_str, const char **ptr) {
+  if (*ptr == default_str) {
+    // Default should be a literal. Do not free.
+    return;
+  }
+  avm_free((void *)*ptr);
+  *ptr = NULL;
 }
 
 #undef ERROR
@@ -1068,8 +1117,7 @@ static avm_codec_err_t validate_config(avm_codec_alg_priv_t *ctx,
         "VBR mode.");
 
 #if !CONFIG_TUNE_VMAF
-  if (extra_cfg->tuning >= AVM_TUNE_VMAF_WITH_PREPROCESSING &&
-      extra_cfg->tuning <= AVM_TUNE_VMAF_NEG_MAX_GAIN) {
+  if (is_vmaf_tuning_mode(extra_cfg->tuning)) {
     ERROR(
         "This error may be related to the wrong configuration options: try to "
         "set -DCONFIG_TUNE_VMAF=1 at the time CMake is run.");
@@ -1078,6 +1126,9 @@ static avm_codec_err_t validate_config(avm_codec_alg_priv_t *ctx,
 
 #if CONFIG_TUNE_VMAF
   RANGE_CHECK(extra_cfg, tuning, AVM_TUNE_PSNR, AVM_TUNE_VMAF_NEG_MAX_GAIN);
+  if ((int)extra_cfg->tuning >= 2 && (int)extra_cfg->tuning <= 5) {
+    ERROR("Invalid tuning parameter.");
+  }
 #else
   RANGE_CHECK(extra_cfg, tuning, AVM_TUNE_PSNR, AVM_TUNE_SSIM);
 #endif
@@ -2214,6 +2265,30 @@ static avm_codec_err_t update_extra_cfg(avm_codec_alg_priv_t *ctx,
   clamp_cpu_used(&ctx->cfg, extra_cfg);
   const avm_codec_err_t res = validate_config(ctx, &ctx->cfg, extra_cfg);
   if (res == AVM_CODEC_OK) {
+#if CONFIG_TUNE_VMAF
+    const bool model_path_changed =
+        ctx->extra_cfg.vmaf_model_path != extra_cfg->vmaf_model_path &&
+        (ctx->extra_cfg.vmaf_model_path == NULL ||
+         extra_cfg->vmaf_model_path == NULL ||
+         strcmp(ctx->extra_cfg.vmaf_model_path, extra_cfg->vmaf_model_path) !=
+             0);
+    const bool was_vmaf_neg =
+        ctx->extra_cfg.tuning == AVM_TUNE_VMAF_NEG_MAX_GAIN;
+    const bool is_vmaf_neg = extra_cfg->tuning == AVM_TUNE_VMAF_NEG_MAX_GAIN;
+    const bool tuning_requires_model_reload =
+        !is_vmaf_tuning_mode(extra_cfg->tuning) ||
+        (is_vmaf_tuning_mode(ctx->extra_cfg.tuning) &&
+         was_vmaf_neg != is_vmaf_neg);
+    if ((model_path_changed || tuning_requires_model_reload) &&
+        ctx->cpi != NULL && ctx->cpi->vmaf_info.vmaf_model != NULL) {
+      avm_close_vmaf_model(ctx->cpi->vmaf_info.vmaf_model);
+      ctx->cpi->vmaf_info.vmaf_model = NULL;
+    }
+#endif
+    if (ctx->extra_cfg.vmaf_model_path != extra_cfg->vmaf_model_path) {
+      check_and_free_string(default_extra_cfg.vmaf_model_path,
+                            &ctx->extra_cfg.vmaf_model_path);
+    }
     ctx->extra_cfg = *extra_cfg;
     set_encoder_config(&ctx->oxcf, &ctx->cfg, &ctx->extra_cfg, 1);
     av2_change_config(ctx->cpi, &ctx->oxcf);
@@ -2838,8 +2913,21 @@ static avm_codec_err_t ctrl_set_mv_cost_upd_freq(avm_codec_alg_priv_t *ctx,
 static avm_codec_err_t ctrl_set_vmaf_model_path(avm_codec_alg_priv_t *ctx,
                                                 va_list args) {
   struct av2_extracfg extra_cfg = ctx->extra_cfg;
-  extra_cfg.vmaf_model_path = CAST(AV2E_SET_VMAF_MODEL_PATH, args);
-  return update_extra_cfg(ctx, &extra_cfg);
+  const char *str = CAST(AV2E_SET_VMAF_MODEL_PATH, args);
+  const char *new_vmaf_path = default_extra_cfg.vmaf_model_path;
+  const avm_codec_err_t ret =
+      allocate_and_set_string(str, default_extra_cfg.vmaf_model_path,
+                              &new_vmaf_path, ctx->cpi->common.error.detail);
+  if (ret != AVM_CODEC_OK) {
+    ctx->base.err_detail = ctx->cpi->common.error.detail;
+    return ret;
+  }
+  extra_cfg.vmaf_model_path = new_vmaf_path;
+  const avm_codec_err_t update_ret = update_extra_cfg(ctx, &extra_cfg);
+  if (update_ret != AVM_CODEC_OK) {
+    check_and_free_string(default_extra_cfg.vmaf_model_path, &new_vmaf_path);
+  }
+  return update_ret;
 }
 
 static avm_codec_err_t ctrl_set_subgop_config_str(avm_codec_alg_priv_t *ctx,
@@ -3212,8 +3300,14 @@ static void destroy_stats_buffer(STATS_BUFFER_CTX *stats_buf_context,
   avm_free(frame_stats_buffer);
 }
 
+static void destroy_extra_config(struct av2_extracfg *extra_cfg) {
+  check_and_free_string(default_extra_cfg.vmaf_model_path,
+                        &extra_cfg->vmaf_model_path);
+}
+
 static avm_codec_err_t encoder_destroy(avm_codec_alg_priv_t *ctx) {
   free(ctx->cx_data);
+  destroy_extra_config(&ctx->extra_cfg);
   destroy_context_and_bufferpool(ctx->cpi, ctx->buffer_pool);
   if (ctx->cpi_lap) {
     // As both cpi and cpi_lap have the same lookahead_ctx, it is already freed
@@ -3559,8 +3653,7 @@ static avm_codec_err_t encoder_encode(avm_codec_alg_priv_t *ctx,
   }
 
 #if CONFIG_TUNE_VMAF
-  if (cpi->oxcf.tune_cfg.tuning >= AVM_TUNE_VMAF_WITH_PREPROCESSING &&
-      cpi->oxcf.tune_cfg.tuning <= AVM_TUNE_VMAF_NEG_MAX_GAIN) {
+  if (is_vmaf_tuning_mode(cpi->oxcf.tune_cfg.tuning)) {
     avm_init_vmaf_model(&cpi->vmaf_info.vmaf_model,
                         cpi->oxcf.tune_cfg.vmaf_model_path);
   }
@@ -3604,6 +3697,7 @@ static avm_codec_err_t encoder_encode(avm_codec_alg_priv_t *ctx,
           timebase_units_to_ticks(timestamp_ratio, ptsvol + duration);
 
       YV12_BUFFER_CONFIG sd;
+      memset(&sd, 0, sizeof(sd));
       avm_image_t *hbd_img = NULL;
       // May need to allocate larger buffer to use hbd internal.
       if (!(img->fmt & AVM_IMG_FMT_HIGHBITDEPTH)) {
@@ -4216,6 +4310,9 @@ static avm_codec_err_t encoder_set_option(avm_codec_alg_priv_t *ctx,
   if (ctx == NULL || name == NULL || value == NULL)
     return AVM_CODEC_INVALID_PARAM;
   struct av2_extracfg extra_cfg = ctx->extra_cfg;
+#if CONFIG_TUNE_VMAF
+  const char *new_vmaf_path = default_extra_cfg.vmaf_model_path;
+#endif
   // Used to mock the argv with just one string "--{name}={value}"
   char *argv[2] = { NULL, "" };
   size_t len = strlen(name) + strlen(value) + 4;
@@ -4227,8 +4324,10 @@ static avm_codec_err_t encoder_set_option(avm_codec_alg_priv_t *ctx,
       "at least ARG_ERR_MSG_MAX_LEN");
 
   argv[0] = avm_malloc(len * sizeof(argv[1][0]));
+  if (!argv[0]) return AVM_CODEC_MEM_ERROR;
   snprintf(argv[0], len, "--%s=%s", name, value);
   struct arg arg;
+  avm_codec_err_t err = AVM_CODEC_OK;
 
   int match = 1;
   if (avm_arg_match_helper(&arg,
@@ -4284,7 +4383,11 @@ static avm_codec_err_t encoder_set_option(avm_codec_alg_priv_t *ctx,
 #if CONFIG_TUNE_VMAF
   } else if (avm_arg_match_helper(&arg, &g_av2_codec_arg_defs.vmaf_model_path,
                                   argv, err_string)) {
-    extra_cfg.vmaf_model_path = value;
+    err = allocate_and_set_string(value, default_extra_cfg.vmaf_model_path,
+                                  &new_vmaf_path, err_string);
+    if (err == AVM_CODEC_OK) {
+      extra_cfg.vmaf_model_path = new_vmaf_path;
+    }
 #endif
   } else if (avm_arg_match_helper(&arg, &g_av2_codec_arg_defs.qp_level, argv,
                                   err_string)) {
@@ -4883,8 +4986,16 @@ static avm_codec_err_t encoder_set_option(avm_codec_alg_priv_t *ctx,
   }
   avm_free(argv[0]);
 
+  if (err != AVM_CODEC_OK) {
+    ctx->base.err_detail = err_string;
+    return err;
+  }
+
   if (strlen(err_string) != 0) {
     ctx->base.err_detail = err_string;
+#if CONFIG_TUNE_VMAF
+    check_and_free_string(default_extra_cfg.vmaf_model_path, &new_vmaf_path);
+#endif
     return AVM_CODEC_INVALID_PARAM;
   }
 
@@ -4893,7 +5004,13 @@ static avm_codec_err_t encoder_set_option(avm_codec_alg_priv_t *ctx,
   if (!match) {
     return AVM_CODEC_INVALID_PARAM;
   }
-  return update_extra_cfg(ctx, &extra_cfg);
+  const avm_codec_err_t update_ret = update_extra_cfg(ctx, &extra_cfg);
+#if CONFIG_TUNE_VMAF
+  if (update_ret != AVM_CODEC_OK) {
+    check_and_free_string(default_extra_cfg.vmaf_model_path, &new_vmaf_path);
+  }
+#endif
+  return update_ret;
 }
 
 static avm_codec_err_t ctrl_get_seq_level_idx(avm_codec_alg_priv_t *ctx,

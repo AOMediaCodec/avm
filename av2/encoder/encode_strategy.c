@@ -1207,8 +1207,12 @@ static int denoise_and_encode(AV2_COMP *const cpi, uint8_t *const dest,
     return AVM_CODEC_ERROR;
   }
 
-  // Set frame_input source to true source for psnr calculation.
-  if (apply_filtering && is_psnr_calc_enabled(cpi)) {
+  // Set frame_input source to true source for psnr and VMAF curve calculation.
+  bool restore_true_source = is_psnr_calc_enabled(cpi);
+#if CONFIG_TUNE_VMAF
+  restore_true_source |= is_vmaf_tuning_mode(cpi->oxcf.tune_cfg.tuning);
+#endif
+  if (apply_filtering && restore_true_source) {
     cpi->source = av2_scale_if_required(cm, source_buffer, &cpi->scaled_source,
                                         cm->features.interp_filter, 0, false);
     cpi->unscaled_source = source_buffer;
@@ -1770,8 +1774,8 @@ int av2_encode_strategy(AV2_COMP *const cpi, size_t *const size,
 
 #if CONFIG_TUNE_VMAF
   if (!is_stat_generation_stage(cpi) &&
-      (oxcf->tune_cfg.tuning >= AVM_TUNE_VMAF_WITH_PREPROCESSING &&
-       oxcf->tune_cfg.tuning <= AVM_TUNE_VMAF_NEG_MAX_GAIN)) {
+      is_vmaf_tuning_mode(oxcf->tune_cfg.tuning) && frame_results.size > 0 &&
+      !cm->show_existing_frame) {
     av2_update_vmaf_curve(cpi);
   }
 #endif

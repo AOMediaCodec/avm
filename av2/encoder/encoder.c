@@ -1836,22 +1836,14 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
 
 #if CONFIG_TUNE_VMAF
   {
-    const BLOCK_SIZE bsize = BLOCK_64X64;
-    const int w = mi_size_wide[bsize];
-    const int h = mi_size_high[bsize];
-    const int num_cols = (mi_params->mi_cols + w - 1) / w;
-    const int num_rows = (mi_params->mi_rows + h - 1) / h;
-    CHECK_MEM_ERROR(cm, cpi->vmaf_info.rdmult_scaling_factors,
-                    avm_calloc(num_rows * num_cols,
-                               sizeof(*cpi->vmaf_info.rdmult_scaling_factors)));
     for (int i = 0; i < MAX_ARF_LAYERS; i++) {
       cpi->vmaf_info.last_frame_unsharp_amount[i] = -1.0;
       cpi->vmaf_info.last_frame_ysse[i] = -1.0;
       cpi->vmaf_info.last_frame_vmaf[i] = -1.0;
-      cpi->vmaf_info.best_unsharp_amount[i] = -1.0;
     }
     cpi->vmaf_info.original_qindex = -1;
     cpi->vmaf_info.vmaf_model = NULL;
+    av2_zero(cpi->vmaf_info.neg_preprocessed_source);
   }
 #endif
 
@@ -3986,6 +3978,45 @@ static void bru_cyclic_refresh_postencode(AV2_COMP *const cpi) {
   }
 }
 
+static void get_non_recode_scaler_params(const AV2_COMMON *cm,
+                                         const YV12_BUFFER_CONFIG *unscaled,
+                                         InterpFilter *filter_scaler,
+                                         int *phase_scaler) {
+  *filter_scaler = EIGHTTAP_SMOOTH;
+  *phase_scaler = 8;
+  // 2:1 scaling.
+  if ((cm->width << 1) == unscaled->y_crop_width &&
+      (cm->height << 1) == unscaled->y_crop_height) {
+    *filter_scaler = BILINEAR;
+    // For lower resolutions use eighttap_smooth.
+    if (cm->width * cm->height <= 320 * 180) *filter_scaler = EIGHTTAP_SMOOTH;
+  } else if ((cm->width << 2) == unscaled->y_crop_width &&
+             (cm->height << 2) == unscaled->y_crop_height) {
+    // 4:1 scaling.
+    *filter_scaler = EIGHTTAP_SMOOTH;
+  } else if ((cm->width << 2) == 3 * unscaled->y_crop_width &&
+             (cm->height << 2) == 3 * unscaled->y_crop_height) {
+    // 4:3 scaling.
+    // TODO(jianj): Neon optimization for 4:3 scaling for EIGHTTAP has issues.
+    // See aomedia:2766.
+    *filter_scaler = BILINEAR;
+  }
+}
+
+#if CONFIG_TUNE_VMAF
+static YV12_BUFFER_CONFIG *scale_vmaf_source_if_required(
+    AV2_COMP *cpi, YV12_BUFFER_CONFIG *unscaled, bool is_non_recode) {
+  AV2_COMMON *const cm = &cpi->common;
+  InterpFilter filter_scaler = EIGHTTAP_REGULAR;
+  int phase_scaler = 0;
+  if (is_non_recode) {
+    get_non_recode_scaler_params(cm, unscaled, &filter_scaler, &phase_scaler);
+  }
+  return av2_scale_if_required(cm, unscaled, &cpi->scaled_source, filter_scaler,
+                               phase_scaler, is_non_recode);
+}
+#endif
+
 /*!\brief Encode a frame without the recode loop, usually used in one-pass
  * encoding.
  *
@@ -4024,26 +4055,7 @@ static int encode_without_recode(AV2_COMP *cpi) {
   }
   av2_set_size_dependent_vars(cpi, &q, &bottom_index, &top_index);
 
-  {
-    phase_scaler = 8;
-    // 2:1 scaling.
-    if ((cm->width << 1) == unscaled->y_crop_width &&
-        (cm->height << 1) == unscaled->y_crop_height) {
-      filter_scaler = BILINEAR;
-      // For lower resolutions use eighttap_smooth.
-      if (cm->width * cm->height <= 320 * 180) filter_scaler = EIGHTTAP_SMOOTH;
-    } else if ((cm->width << 2) == unscaled->y_crop_width &&
-               (cm->height << 2) == unscaled->y_crop_height) {
-      // 4:1 scaling.
-      filter_scaler = EIGHTTAP_SMOOTH;
-    } else if ((cm->width << 2) == 3 * unscaled->y_crop_width &&
-               (cm->height << 2) == 3 * unscaled->y_crop_height) {
-      // 4:3 scaling.
-      // TODO(jianj): Neon optimization for 4:3 scaling for EIGHTTAP has issues.
-      // See aomedia:2766.
-      filter_scaler = BILINEAR;
-    }
-  }
+  get_non_recode_scaler_params(cm, unscaled, &filter_scaler, &phase_scaler);
 
   if (cm->current_frame.frame_type == KEY_FRAME) copy_frame_prob_info(cpi);
 
@@ -4095,6 +4107,13 @@ static int encode_without_recode(AV2_COMP *cpi) {
   if (!frame_is_intra_only(cm))
     av2_scale_references(cpi, filter_scaler, phase_scaler, 1);
 
+#if CONFIG_TUNE_VMAF
+  if (is_vmaf_tuning_mode(cpi->oxcf.tune_cfg.tuning)) {
+    cpi->vmaf_info.original_qindex = q;
+    q = av2_get_vmaf_base_qindex(cpi, q);
+  }
+#endif
+
   // Check if this high_source_sad (scene/slide change) frame should be
   // encoded at high/max QP, and if so, set the q and adjust some rate
   // control parameters.
@@ -4115,6 +4134,12 @@ static int encode_without_recode(AV2_COMP *cpi) {
   av2_set_speed_features_qindex_dependent(cpi, cpi->oxcf.speed);
 
   av2_setup_frame(cpi);
+
+#if CONFIG_TUNE_VMAF
+  if (is_vmaf_tuning_mode(cpi->oxcf.tune_cfg.tuning)) {
+    av2_set_mb_vmaf_rdmult_scaling(cpi);
+  }
+#endif
 
   if (q_cfg->aq_mode == CYCLIC_REFRESH_AQ) {
     if (cpi->sf.rt_sf.rtc_enable_bru && cm->bru.enabled &&
@@ -4254,12 +4279,6 @@ static int encode_with_recode_loop(AV2_COMP *cpi, size_t *size, uint8_t *dest) {
 
   set_intrabc_tools(cpi);
 
-#if CONFIG_TUNE_VMAF
-  if (oxcf->tune_cfg.tuning == AVM_TUNE_VMAF_NEG_MAX_GAIN) {
-    av2_vmaf_neg_preprocessing(cpi, cpi->unscaled_source);
-  }
-#endif
-
   // Loop variables
   int loop = 0;
   int loop_count = 0;
@@ -4300,8 +4319,7 @@ static int encode_with_recode_loop(AV2_COMP *cpi, size_t *size, uint8_t *dest) {
       av2_scale_references(cpi, EIGHTTAP_REGULAR, 0, 0);
     }
 #if CONFIG_TUNE_VMAF
-    if (oxcf->tune_cfg.tuning >= AVM_TUNE_VMAF_WITH_PREPROCESSING &&
-        oxcf->tune_cfg.tuning <= AVM_TUNE_VMAF_NEG_MAX_GAIN) {
+    if (is_vmaf_tuning_mode(oxcf->tune_cfg.tuning)) {
       cpi->vmaf_info.original_qindex = q;
       q = av2_get_vmaf_base_qindex(cpi, q);
     }
@@ -4329,6 +4347,11 @@ static int encode_with_recode_loop(AV2_COMP *cpi, size_t *size, uint8_t *dest) {
 
     if (loop_count == 0) {
       av2_setup_frame(cpi);
+#if CONFIG_TUNE_VMAF
+      if (is_vmaf_tuning_mode(oxcf->tune_cfg.tuning)) {
+        av2_set_mb_vmaf_rdmult_scaling(cpi);
+      }
+#endif
     } else if (get_primary_ref_frame_buf(cm, cm->features.primary_ref_frame) ==
                NULL) {
       // Base q-index may have changed, so we need to assign proper default coef
@@ -4434,8 +4457,7 @@ static int encode_with_recode_loop(AV2_COMP *cpi, size_t *size, uint8_t *dest) {
     }
 
 #if CONFIG_TUNE_VMAF
-    if (oxcf->tune_cfg.tuning >= AVM_TUNE_VMAF_WITH_PREPROCESSING &&
-        oxcf->tune_cfg.tuning <= AVM_TUNE_VMAF_NEG_MAX_GAIN) {
+    if (is_vmaf_tuning_mode(oxcf->tune_cfg.tuning)) {
       q = cpi->vmaf_info.original_qindex;
     }
 #endif
@@ -5572,14 +5594,6 @@ static int encode_frame_to_data_rate(AV2_COMP *cpi, size_t *size, uint8_t *dest,
   if (oxcf->tune_cfg.tuning == AVM_TUNE_SSIM)
     av2_set_mb_ssim_rdmult_scaling(cpi);
 
-#if CONFIG_TUNE_VMAF
-  if (oxcf->tune_cfg.tuning == AVM_TUNE_VMAF_WITHOUT_PREPROCESSING ||
-      oxcf->tune_cfg.tuning == AVM_TUNE_VMAF_MAX_GAIN ||
-      oxcf->tune_cfg.tuning == AVM_TUNE_VMAF_NEG_MAX_GAIN) {
-    av2_set_mb_vmaf_rdmult_scaling(cpi);
-  }
-#endif
-
   avm_clear_system_state();
 
   switch (oxcf->algo_cfg.cdf_update_mode) {
@@ -5609,6 +5623,19 @@ static int encode_frame_to_data_rate(AV2_COMP *cpi, size_t *size, uint8_t *dest,
     default: features->cross_frame_context = CROSS_FRAME_CONTEXT_FORWARD; break;
   }
 
+#if CONFIG_TUNE_VMAF
+  YV12_BUFFER_CONFIG *const orig_unscaled_source = cpi->unscaled_source;
+  const bool is_non_recode = (cpi->sf.hl_sf.recode_loop == DISALLOW_RECODE);
+  if (oxcf->tune_cfg.tuning == AVM_TUNE_VMAF_NEG_MAX_GAIN) {
+    cpi->unscaled_source =
+        av2_vmaf_neg_preprocessing(cpi, orig_unscaled_source);
+    if (cpi->unscaled_source != orig_unscaled_source) {
+      cpi->source = scale_vmaf_source_if_required(cpi, cpi->unscaled_source,
+                                                  is_non_recode);
+    }
+  }
+#endif
+
   if (cpi->oxcf.tool_cfg.enable_global_motion && !frame_is_intra_only(cm)) {
     // Flush any stale global motion information, which may be left over
     // from a previous frame
@@ -5616,8 +5643,18 @@ static int encode_frame_to_data_rate(AV2_COMP *cpi, size_t *size, uint8_t *dest,
     av2_invalidate_corner_list(cpi->source->corners);
   }
   int largest_tile_id = 0;
-  if (encode_with_recode_loop_and_filter(cpi, size, dest, NULL, NULL,
-                                         &largest_tile_id) != AVM_CODEC_OK) {
+  const int encode_err = encode_with_recode_loop_and_filter(
+      cpi, size, dest, NULL, NULL, &largest_tile_id);
+
+#if CONFIG_TUNE_VMAF
+  if (cpi->unscaled_source != orig_unscaled_source) {
+    cpi->unscaled_source = orig_unscaled_source;
+    cpi->source =
+        scale_vmaf_source_if_required(cpi, orig_unscaled_source, is_non_recode);
+  }
+#endif
+
+  if (encode_err != AVM_CODEC_OK) {
     return AVM_CODEC_ERROR;
   }
 
@@ -6052,13 +6089,17 @@ int av2_receive_raw_frame(AV2_COMP *cpi, avm_enc_frame_flags_t frame_flags,
   int res = 0;
 
 #if CONFIG_TUNE_VMAF
-  if (!is_stat_generation_stage(cpi) &&
-      cpi->oxcf.tune_cfg.tuning == AVM_TUNE_VMAF_WITH_PREPROCESSING) {
-    av2_vmaf_frame_preprocessing(cpi, sd);
-  }
+  YV12_BUFFER_CONFIG vmaf_sd;
+  memset(&vmaf_sd, 0, sizeof(vmaf_sd));
   if (!is_stat_generation_stage(cpi) &&
       cpi->oxcf.tune_cfg.tuning == AVM_TUNE_VMAF_MAX_GAIN) {
-    av2_vmaf_blk_preprocessing(cpi, sd);
+    if (av2_vmaf_copy_source_frame(cpi, sd, &vmaf_sd, false) != 0 ||
+        av2_vmaf_blk_preprocessing(cpi, &vmaf_sd) != 0) {
+      avm_free_frame_buffer(&vmaf_sd);
+      avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
+                         "Failed to allocate VMAF preprocessing buffer");
+    }
+    sd = &vmaf_sd;
   }
 #endif
 
@@ -6081,6 +6122,9 @@ int av2_receive_raw_frame(AV2_COMP *cpi, avm_enc_frame_flags_t frame_flags,
   if (av2_lookahead_push(cpi->lookahead, sd, time_stamp, end_time,
                          disp_order_hint, frame_flags, cpi->alloc_pyramid))
     res = -1;
+#if CONFIG_TUNE_VMAF
+  avm_free_frame_buffer(&vmaf_sd);
+#endif
 #if CONFIG_INTERNAL_STATS
   avm_usec_timer_mark(&timer);
   cpi->time_receive_data += avm_usec_timer_elapsed(&timer);

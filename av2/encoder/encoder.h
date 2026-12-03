@@ -4025,6 +4025,12 @@ static AVM_INLINE int is_psnr_calc_enabled(const AV2_COMP *cpi) {
          cm->immediate_output_picture;
 }
 
+// Check if VMAF tuning is enabled.
+static AVM_INLINE int is_vmaf_tuning_mode(const avm_tune_metric tuning) {
+  return tuning == AVM_TUNE_VMAF_MAX_GAIN ||
+         tuning == AVM_TUNE_VMAF_NEG_MAX_GAIN;
+}
+
 #if CONFIG_COLLECT_PARTITION_STATS == 2
 static INLINE void av2_print_fr_partition_timing_stats(
     const FramePartitionTimingStats *part_stats, const char *filename) {

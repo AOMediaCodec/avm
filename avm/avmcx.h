@@ -1336,9 +1336,7 @@ typedef enum {
 typedef enum {
   AVM_TUNE_PSNR = 0,
   AVM_TUNE_SSIM = 1,
-  /* NOTE: enums 2 and 3 unused */
-  AVM_TUNE_VMAF_WITH_PREPROCESSING = 4,
-  AVM_TUNE_VMAF_WITHOUT_PREPROCESSING = 5,
+  /* NOTE: enums 2-5 unused */
   AVM_TUNE_VMAF_MAX_GAIN = 6,
   AVM_TUNE_VMAF_NEG_MAX_GAIN = 7,
 } avm_tune_metric;

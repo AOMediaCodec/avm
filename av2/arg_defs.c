@@ -43,8 +43,6 @@ static const struct arg_enum_list end_usage_enum[] = { { "vbr", AVM_VBR },
 static const struct arg_enum_list tuning_enum[] = {
   { "psnr", AVM_TUNE_PSNR },
   { "ssim", AVM_TUNE_SSIM },
-  { "vmaf_with_preprocessing", AVM_TUNE_VMAF_WITH_PREPROCESSING },
-  { "vmaf_without_preprocessing", AVM_TUNE_VMAF_WITHOUT_PREPROCESSING },
   { "vmaf", AVM_TUNE_VMAF_MAX_GAIN },
   { "vmaf_neg", AVM_TUNE_VMAF_NEG_MAX_GAIN },
   { NULL, 0 }
