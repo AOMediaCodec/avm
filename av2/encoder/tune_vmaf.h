@@ -34,31 +34,33 @@ typedef struct {
   // Stores the filter strength of the last frame.
   double last_frame_unsharp_amount[MAX_ARF_LAYERS];
 
-  // Stores the base unsharp amount in video pre-processing.
-  double best_unsharp_amount[MAX_ARF_LAYERS];
-
   // Stores the origial qindex before scaling.
   int original_qindex;
 
   // VMAF model used in VMAF caculations.
   VmafModel *vmaf_model;
+
+  // Scratch buffer holding preprocessed source for VMAF-NEG so lookahead and
+  // caller buffers are never modified in-place.
+  YV12_BUFFER_CONFIG neg_preprocessed_source;
 } TuneVMAFInfo;
 
-void av2_vmaf_blk_preprocessing(struct AV2_COMP *cpi,
-                                YV12_BUFFER_CONFIG *source);
+int av2_vmaf_copy_source_frame(const struct AV2_COMP *cpi,
+                               const YV12_BUFFER_CONFIG *src,
+                               YV12_BUFFER_CONFIG *dst, bool alloc_pyramid);
 
-void av2_vmaf_frame_preprocessing(struct AV2_COMP *cpi,
-                                  YV12_BUFFER_CONFIG *source);
+int av2_vmaf_blk_preprocessing(struct AV2_COMP *cpi,
+                               YV12_BUFFER_CONFIG *source);
 
-void av2_vmaf_neg_preprocessing(struct AV2_COMP *cpi,
-                                YV12_BUFFER_CONFIG *source);
+YV12_BUFFER_CONFIG *av2_vmaf_neg_preprocessing(struct AV2_COMP *cpi,
+                                               YV12_BUFFER_CONFIG *source);
 
 void av2_set_mb_vmaf_rdmult_scaling(struct AV2_COMP *cpi);
 
 void av2_set_vmaf_rdmult(const struct AV2_COMP *cpi, MACROBLOCK *x,
                          BLOCK_SIZE bsize, int mi_row, int mi_col, int *rdmult);
 
-int av2_get_vmaf_base_qindex(const struct AV2_COMP *cpi, int current_qindex);
+int av2_get_vmaf_base_qindex(struct AV2_COMP *cpi, int current_qindex);
 
 void av2_update_vmaf_curve(struct AV2_COMP *cpi);
 

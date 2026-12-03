@@ -14,10 +14,16 @@
 #define AVM_AVM_DSP_VMAF_H_
 
 #include <stdbool.h>
+#include "avm/avm_integer.h"
 #include "avm_scale/yv12config.h"
 
 typedef struct VmafContext VmafContext;
 typedef struct VmafModel VmafModel;
+
+// libvmaf's integer ADM extractor requires both width and height > 32.
+static AVM_INLINE bool avm_is_vmaf_size_supported(int width, int height) {
+  return width > 32 && height > 32;
+}
 
 void avm_init_vmaf_context(VmafContext **vmaf_context, VmafModel *vmaf_model,
                            bool cal_vmaf_neg);
