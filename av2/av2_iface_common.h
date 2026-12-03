@@ -43,8 +43,9 @@ typedef struct {
   SubGOPStepData step[MAX_SUBGOP_SIZE];
 } SubGOPData;
 
-static void yuvconfig2image(avm_image_t *img, const YV12_BUFFER_CONFIG *yv12,
-                            void *user_priv) {
+static INLINE void yuvconfig2image(avm_image_t *img,
+                                   const YV12_BUFFER_CONFIG *yv12,
+                                   void *user_priv) {
   /* avm_img_wrap() doesn't allow specifying independent strides for
    * the Y, U, and V planes, nor other alignment adjustments that
    * might be representable by a YV12_BUFFER_CONFIG, so we just
@@ -171,8 +172,8 @@ static void yuvconfig2image(avm_image_t *img, const YV12_BUFFER_CONFIG *yv12,
   img->max_height = yv12->max_height;
 }
 
-static avm_codec_err_t image2yuvconfig(const avm_image_t *img,
-                                       YV12_BUFFER_CONFIG *yv12) {
+static INLINE avm_codec_err_t image2yuvconfig(const avm_image_t *img,
+                                              YV12_BUFFER_CONFIG *yv12) {
   yv12->y_buffer = (uint16_t *)img->planes[AVM_PLANE_Y];
   yv12->u_buffer = (uint16_t *)img->planes[AVM_PLANE_U];
   yv12->v_buffer = (uint16_t *)img->planes[AVM_PLANE_V];
@@ -224,9 +225,9 @@ static avm_codec_err_t image2yuvconfig(const avm_image_t *img,
   return AVM_CODEC_OK;
 }
 
-static void image2yuvconfig_upshift(avm_image_t *hbd_img,
-                                    const avm_image_t *img,
-                                    YV12_BUFFER_CONFIG *yv12) {
+static INLINE void image2yuvconfig_upshift(avm_image_t *hbd_img,
+                                           const avm_image_t *img,
+                                           YV12_BUFFER_CONFIG *yv12) {
   avm_img_upshift(hbd_img, img, 0);
   // Copy some properties avm_img_upshift() ignores
   hbd_img->cp = img->cp;

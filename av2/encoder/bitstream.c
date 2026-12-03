@@ -66,10 +66,6 @@
 
 #include "av2/common/gdf.h"
 
-// Silence compiler warning for unused static functions
-static void image2yuvconfig_upshift(avm_image_t *hbd_img,
-                                    const avm_image_t *img,
-                                    YV12_BUFFER_CONFIG *yv12) AVM_UNUSED;
 #include "av2/av2_iface_common.h"
 
 #define ENC_MISMATCH_DEBUG 0

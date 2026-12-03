@@ -21,14 +21,6 @@
 #include "av2/encoder/encoder.h"
 #include "av2/encoder/subgop.h"
 
-// Silence compiler warning for unused static functions
-static void yuvconfig2image(avm_image_t *img, const YV12_BUFFER_CONFIG *yv12,
-                            void *user_priv) AVM_UNUSED;
-static avm_codec_err_t image2yuvconfig(const avm_image_t *img,
-                                       YV12_BUFFER_CONFIG *yv12) AVM_UNUSED;
-static void image2yuvconfig_upshift(avm_image_t *hbd_img,
-                                    const avm_image_t *img,
-                                    YV12_BUFFER_CONFIG *yv12) AVM_UNUSED;
 #include "av2/av2_iface_common.h"
 
 #define MAX_SUBGOP_CODES 3
