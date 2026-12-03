@@ -330,7 +330,8 @@ void PopulateEnumMapping(google::protobuf::Map<int, std::string> *map,
 }
 
 void PopulateEnumMappings(EnumMappings *mappings) {
-  PopulateEnumMapping(mappings->mutable_transform_type_mapping(), kTxTypeMap);
+  PopulateEnumMapping(mappings->mutable_transform_type_mapping(),
+                      kPrimaryTxTypeMap);
   PopulateEnumMapping(mappings->mutable_prediction_mode_mapping(),
                       kPredictionModeMap);
   PopulateEnumMapping(mappings->mutable_uv_prediction_mode_mapping(),
