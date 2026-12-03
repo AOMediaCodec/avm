@@ -2420,20 +2420,20 @@ static AVM_INLINE void decode_restoration_mode(AV2_COMMON *cm,
       }
 
       if (rsi->temporal_pred_flag) {
-        RestorationInfo tmp_rsi =
-            get_ref_frame_buf(cm, rsi->rst_ref_pic_idx)->rst_info[p];
-        if (!tmp_rsi.frame_filters_on) {
+        const RefCntBuffer *const ref_buf =
+            get_ref_frame_buf(cm, rsi->rst_ref_pic_idx);
+        const RestorationInfo *ref_rsi = &ref_buf->rst_info[p];
+        if (!ref_rsi->frame_filters_on) {
           const int alternate_plane = alternate_ref_plane(p);
-          assert(alternate_plane != -1);
-          tmp_rsi = get_ref_frame_buf(cm, rsi->rst_ref_pic_idx)
-                        ->rst_info[alternate_plane];
+          if (alternate_plane == -1 ||
+              !ref_buf->rst_info[alternate_plane].frame_filters_on) {
+            avm_internal_error(
+                &cm->error, AVM_CODEC_ERROR,
+                "Invalid rst_ref_pic_idx: ref frame frame filter disabled");
+          }
+          ref_rsi = &ref_buf->rst_info[alternate_plane];
         }
-        if (!tmp_rsi.frame_filters_on) {
-          avm_internal_error(
-              &cm->error, AVM_CODEC_ERROR,
-              "Invalid rst_ref_pic_idx: ref frame frame filter disabled");
-        }
-        av2_copy_rst_frame_filters(rsi, &tmp_rsi);
+        av2_copy_rst_frame_filters(rsi, ref_rsi);
         rsi->frame_filters_initialized = 1;
 
         av2_copy_rst_frame_filters(&cm->cur_frame->rst_info[p], rsi);
