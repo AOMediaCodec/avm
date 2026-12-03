@@ -463,13 +463,11 @@ void av2_decoder_remove(AV2Decoder *pbi) {
       av2_free_qmset(pbi->qm_list[qm_pos].quantizer_matrix);
   }
 
-  if (pbi->is_multistream) {
-    // Release intermediate buffers to store internal variables per sub-stream
-    if (pbi->stream_info != NULL) {
-      avm_free(pbi->stream_info);
-      pbi->stream_info = NULL;
-      pbi->glcr_stream_info_num_allocated = 0;
-    }
+  // Release intermediate buffers to store internal variables per sub-stream
+  if (pbi->stream_info != NULL) {
+    avm_free(pbi->stream_info);
+    pbi->stream_info = NULL;
+    pbi->stream_info_num_allocated = 0;
   }
 
   avm_free(pbi);
