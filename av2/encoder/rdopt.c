@@ -6555,18 +6555,14 @@ static int64_t handle_inter_mode(
 }
 
 // Check if BV is valid
-static INLINE int is_bv_valid(const FULLPEL_MV *full_mv, const AV2_COMMON *cm,
-                              const MACROBLOCKD *xd, int mi_row, int mi_col,
-                              BLOCK_SIZE bsize,
-                              FULLPEL_MOTION_SEARCH_PARAMS fullms_params) {
-  const MV dv = get_mv_from_fullmv(full_mv);
-  if (!av2_is_fullmv_in_range(&fullms_params.mv_limits, *full_mv,
-                              fullms_params.mv_cost_params.pb_mv_precision))
+static INLINE int is_bv_valid(
+    const FULLPEL_MV *full_mv,
+    const FULLPEL_MOTION_SEARCH_PARAMS *fullms_params) {
+  if (!av2_is_fullmv_in_range(&fullms_params->mv_limits, *full_mv,
+                              fullms_params->mv_cost_params.pb_mv_precision))
     return 0;
-  if (!av2_enc_is_dv_valid(dv, cm, xd, mi_row, mi_col, bsize,
-                           cm->mib_size_log2))
-    return 0;
-  return 1;
+  assert(fullms_params->ibc_bounds != NULL);
+  return av2_is_fullpel_dv_valid_fast(fullms_params->ibc_bounds, *full_mv);
 }
 
 // Search for the best ref BV
@@ -6902,6 +6898,10 @@ static int64_t rd_pick_intrabc_mode_sb(const AV2_COMP *cpi, MACROBLOCK *x,
                                      /*fine_search_interval=*/0);
 
   fullms_params.is_intra_mode = 1;
+  IntraBcFullpelDvBounds ibc_bounds;
+  av2_init_intrabc_fullpel_dv_bounds(&ibc_bounds, cm, xd, mi_row, mi_col, bsize,
+                                     cm->mib_size_log2);
+  fullms_params.ibc_bounds = &ibc_bounds;
   fullms_params.xd = xd;
   fullms_params.cm = cm;
   fullms_params.mib_size_log2 = cm->mib_size_log2;
@@ -7058,8 +7058,7 @@ static int64_t rd_pick_intrabc_mode_sb(const AV2_COMP *cpi, MACROBLOCK *x,
           bestsme < INT_MAX &&
           !cpi->common.features.cur_frame_force_integer_mv &&
           mbmi->pb_mv_precision > MV_PRECISION_ONE_PEL &&
-          is_bv_valid(&best_full_pel_mv, cm, xd, mi_row, mi_col, bsize,
-                      fullms_params);
+          is_bv_valid(&best_full_pel_mv, &fullms_params);
       if (use_subpel_search) {
         int not_used = 0;
 
@@ -7089,8 +7088,8 @@ static int64_t rd_pick_intrabc_mode_sb(const AV2_COMP *cpi, MACROBLOCK *x,
         best_full_pel_mv = get_fullmv_from_mv(&best_subpel_mv.as_mv);
       }
 
-      if (bestsme != INT_MAX && is_bv_valid(&best_full_pel_mv, cm, xd, mi_row,
-                                            mi_col, bsize, fullms_params)) {
+      if (bestsme != INT_MAX &&
+          is_bv_valid(&best_full_pel_mv, &fullms_params)) {
         int cur_ref_bv_cost = bestsme;
         int cur_intrabc_mode = 0;
         int cur_intrabc_drl_idx = 0;
@@ -7126,8 +7125,7 @@ static int64_t rd_pick_intrabc_mode_sb(const AV2_COMP *cpi, MACROBLOCK *x,
           cpi, xd, &fullms_params, intrabc_hash_info, &best_hash_mv.as_fullmv);
 
       if (hashsme != INT_MAX &&
-          is_bv_valid(&best_hash_mv.as_fullmv, cm, xd, mi_row, mi_col, bsize,
-                      fullms_params)) {
+          is_bv_valid(&best_hash_mv.as_fullmv, &fullms_params)) {
         int cur_ref_bv_cost = hashsme;
 
         int cur_intrabc_mode = mbmi->intrabc_mode;
