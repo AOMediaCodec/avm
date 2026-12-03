@@ -630,6 +630,38 @@ static INLINE int is_two_blk_overlap(int blk1_x_left, int blk1_x_right,
   return 1;
 }
 
+static INLINE int av2_get_intrabc_local_num_left_sb(const AV2_COMMON *cm,
+                                                    int mi_row, int mi_col,
+                                                    int mib_size_log2,
+                                                    int *num_left_sb_out) {
+  const int sb_size_log2 = mib_size_log2 + MI_SIZE_LOG2;
+  // num_left_sb = round_up(num_samples_in_IBC_ref_buffer /
+  //                        num_samples_in_superblock)
+  const int num_left_sb =
+      (INTRABC_BUFFER_NUM * (1 << (2 * INTRABC_BUFFER_SIZE_LOG2)) +
+       (1 << (2 * sb_size_log2)) - 1) >>
+      (2 * sb_size_log2);
+  if (num_left_sb_out != NULL) *num_left_sb_out = num_left_sb;
+
+  int num_left_active_sb = num_left_sb;
+  if (mib_size_log2 == mi_size_wide_log2[BLOCK_64X64] && cm->bru.enabled) {
+    num_left_active_sb = 1;
+    const int sb_col = mi_col >> mib_size_log2;
+    const int sb_row = mi_row >> mib_size_log2;
+    while (num_left_active_sb < num_left_sb) {
+      // Treat padding region as support.
+      if (sb_col - num_left_active_sb - 1 >= 0) {
+        const SB_INFO *const sbi =
+            av2_get_sb_info(cm, sb_row << mib_size_log2,
+                            (sb_col - num_left_active_sb - 1) << mib_size_log2);
+        if (sbi->sb_active_mode == BRU_INACTIVE_SB) break;
+      }
+      num_left_active_sb++;
+    }
+  }
+  return num_left_active_sb;
+}
+
 static INLINE int av2_is_dv_in_local_range(const AV2_COMMON *cm, const MV dv,
                                            const MACROBLOCKD *xd, int mi_row,
                                            int mi_col, int bh, int bw,
@@ -671,30 +703,9 @@ static INLINE int av2_is_dv_in_local_range(const AV2_COMMON *cm, const MV dv,
   // reference blk must be in the same sb row
   if ((src_top_y >> sb_size_log2) < (act_top_y >> sb_size_log2)) return 0;
   if ((src_bottom_y >> sb_size_log2) > (act_top_y >> sb_size_log2)) return 0;
-  // numLeftSB=round_up(num_samples_in_IBC_ref_buffer/num_samples_in_superblock)
-  const int numLeftSB =
-      (INTRABC_BUFFER_NUM * (1 << (2 * INTRABC_BUFFER_SIZE_LOG2)) +
-       (1 << 2 * sb_size_log2) - 1) >>
-      (2 * sb_size_log2);
-  int numLeftActiveSB = numLeftSB;
-  if (sb_size_log2 == (mi_size_wide_log2[BLOCK_64X64] + MI_SIZE_LOG2) &&
-      cm->bru.enabled) {
-    numLeftActiveSB = 1;
-    const int sb_col = mi_col >> mib_size_log2;
-    const int sb_row = mi_row >> mib_size_log2;
-    while (numLeftActiveSB < numLeftSB) {
-      // treat padding region as support
-      if (sb_col - numLeftActiveSB - 1 >= 0) {
-        SB_INFO *sbi =
-            av2_get_sb_info(cm, sb_row << mib_size_log2,
-                            (sb_col - numLeftActiveSB - 1) << mib_size_log2);
-        if (sbi->sb_active_mode == BRU_INACTIVE_SB) {
-          break;
-        }
-      }
-      numLeftActiveSB++;
-    }
-  }
+  int numLeftSB;
+  const int numLeftActiveSB = av2_get_intrabc_local_num_left_sb(
+      cm, mi_row, mi_col, mib_size_log2, &numLeftSB);
   const int valid_SB =
       ((src_right_x >> sb_size_log2) <= (act_left_x >> sb_size_log2)) &&
       ((src_left_x >> sb_size_log2) >=
