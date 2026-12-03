@@ -443,6 +443,9 @@ static bool msdo_config_equal(const MsdoConfig *a, const MsdoConfig *b) {
   if (a->multistream_tier_idx != b->multistream_tier_idx) return false;
   if (a->multistream_level_idx != b->multistream_level_idx) return false;
   if (a->num_streams != b->num_streams) return false;
+  for (int i = 0; i < a->num_streams; i++) {
+    if (a->stream_ids[i] != b->stream_ids[i]) return false;
+  }
 
   return true;
 }
@@ -492,15 +495,8 @@ static uint32_t read_multi_stream_decoder_operation_obu(
   // Verify rb has been configured to report errors.
   assert(rb->error_handler);
 
-  // Save previous configuration if it exists
-  MsdoConfig prev_config;
-  memset(&prev_config, 0, sizeof(prev_config));
-  bool has_previous = false;
-
-  if (pbi->stream_info != NULL) {
-    save_msdo_config(pbi, &prev_config);
-    has_previous = true;
-  }
+  MsdoConfig new_config;
+  memset(&new_config, 0, sizeof(new_config));
 
   const int num_streams =
       avm_rb_read_literal(rb, 3) + 2;  // read number of streams
@@ -509,15 +505,15 @@ static uint32_t read_multi_stream_decoder_operation_obu(
         &cm->error, AVM_CODEC_UNSUP_BITSTREAM,
         "The number of streams cannot exceed the max value (4).");
   }
-  cm->num_streams = num_streams;
+  new_config.num_streams = num_streams;
 
-  pbi->common.msdo_params.multistream_profile_idc =
+  new_config.multistream_profile_idc =
       avm_rb_read_literal(rb, PROFILE_BITS);  // read profile of multistream
 
-  pbi->common.msdo_params.multistream_level_idx =
+  new_config.multistream_level_idx =
       avm_rb_read_literal(rb, LEVEL_BITS);  // read level of multistream
 
-  pbi->common.msdo_params.multistream_tier_idx =
+  new_config.multistream_tier_idx =
       avm_rb_read_bit(rb);  // read tier of multistream
 
   const int multistream_even_allocation_flag =
@@ -528,13 +524,10 @@ static uint32_t read_multi_stream_decoder_operation_obu(
     multistream_large_picture_idc =
         avm_rb_read_literal(rb, 3);  // read multistream_large_picture_idc
   }
-  if (pbi->decoder_model_verifier != NULL) {
-    av2_decoder_model_verifier_on_multistream_configuration(
-        pbi, multistream_even_allocation_flag, multistream_large_picture_idc);
-  }
 
   for (int i = 0; i < num_streams; i++) {
-    cm->stream_ids[i] = avm_rb_read_literal(rb, XLAYER_BITS);  // read stream ID
+    new_config.stream_ids[i] =
+        avm_rb_read_literal(rb, XLAYER_BITS);  // read stream ID
     const int substream_profile_idc =
         avm_rb_read_literal(rb, PROFILE_BITS);  // read profile of multistream
     (void)substream_profile_idc;
@@ -548,16 +541,26 @@ static uint32_t read_multi_stream_decoder_operation_obu(
     (void)substream_tier_idx;
   }
 
-  cm->msdo_params.msdo_doh_constraint_flag = avm_rb_read_bit(rb);
+  const int msdo_doh_constraint_flag = avm_rb_read_bit(rb);
 
-  // Check if configuration changed
-  MsdoConfig new_config;
-  save_msdo_config(pbi, &new_config);
+  if (av2_check_trailing_bits(pbi, rb) != 0) {
+    return 0;
+  }
+
+  // Save previous configuration if it exists before updating cm fields.
+  MsdoConfig prev_config;
+  memset(&prev_config, 0, sizeof(prev_config));
+  bool has_previous = false;
+  if (pbi->stream_info != NULL) {
+    save_msdo_config(pbi, &prev_config);
+    has_previous = true;
+  }
+
   bool config_changed = !has_previous ||
                         !msdo_config_equal(&prev_config, &new_config) ||
                         pbi->stream_info_num_allocated != num_streams;
 
-  // Flush remaining frames from all active streams before switching config
+  // Flush remaining frames from all active streams before switching config.
   if (has_previous && pbi->stream_info != NULL && config_changed) {
     av2_decoder_model_verifier_before_final_output(pbi, UINT64_MAX, false);
     if (av2_decoder_model_verifier_should_stop(pbi)) {
@@ -565,21 +568,14 @@ static uint32_t read_multi_stream_decoder_operation_obu(
       avm_internal_error(&cm->error, AVM_CODEC_UNSUP_BITSTREAM,
                          "Decoder model conformance violation");
     }
-    cm->num_streams = prev_config.num_streams;
-    if (prev_config.num_streams > 0) {
-      memcpy(cm->stream_ids, prev_config.stream_ids,
-             prev_config.num_streams * sizeof(int));
-    }
     flush_all_xlayer_frames(pbi, cm, true);
-    cm->num_streams = new_config.num_streams;
-    memcpy(cm->stream_ids, new_config.stream_ids,
-           new_config.num_streams * sizeof(int));
     if (pbi->decoder_model_verifier != NULL) {
       // The temporal delimiter and new MSDO have already been recorded and
       // belong to the first DFG of the replacement configuration.
       av2_decoder_model_verifier_on_stream_configuration_change(pbi, true);
     }
     av2_dec_free_stream_info(pbi);
+    cm->num_streams = 0;
 
     // Reset xlayer_id_map so only the new segment's layers are active
     for (int i = 0; i < AVM_MAX_NUM_STREAMS; i++) {
@@ -604,11 +600,19 @@ static uint32_t read_multi_stream_decoder_operation_obu(
     pbi->stream_info_num_allocated = num_streams;
   }
 
-  pbi->msdo_is_present_in_tu = 1;
+  cm->num_streams = new_config.num_streams;
+  memcpy(cm->stream_ids, new_config.stream_ids, num_streams * sizeof(int));
+  cm->msdo_params.multistream_profile_idc = new_config.multistream_profile_idc;
+  cm->msdo_params.multistream_level_idx = new_config.multistream_level_idx;
+  cm->msdo_params.multistream_tier_idx = new_config.multistream_tier_idx;
+  cm->msdo_params.msdo_doh_constraint_flag = msdo_doh_constraint_flag;
 
-  if (av2_check_trailing_bits(pbi, rb) != 0) {
-    return 0;
+  if (pbi->decoder_model_verifier != NULL) {
+    av2_decoder_model_verifier_on_multistream_configuration(
+        pbi, multistream_even_allocation_flag, multistream_large_picture_idc);
   }
+
+  pbi->msdo_is_present_in_tu = 1;
 
   return ((rb->bit_offset - saved_bit_offset + 7) >> 3);
 }
