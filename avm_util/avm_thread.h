@@ -39,6 +39,9 @@ extern "C" {
 #if defined(_WIN32) && !HAVE_PTHREAD_H
 #include <errno.h>    // NOLINT
 #include <process.h>  // NOLINT
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>  // NOLINT
 typedef HANDLE pthread_t;
 typedef int pthread_attr_t;
