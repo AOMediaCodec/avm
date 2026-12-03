@@ -450,10 +450,17 @@ static int adjust_q_cbr(const AV2_COMP *cpi, int q, int active_worst_quality) {
       // For static screen type content limit the Q drop till the start of the
       // next refresh cycle (including the first frame after a scene change,
       // where sb_index == last_sb_index == 0 starts the initial cycle).
-      if ((is_cbr_bru_frame && cm->bru.frame_inactive_flag) ||
-          cpi->cyclic_refresh->sb_index > cpi->cyclic_refresh->last_sb_index ||
-          (rc->frames_since_key > 1 &&
-           cpi->cyclic_refresh->counter_encode_maxq_scene_change == 0)) {
+      // On high-Q whole-frame BRU skips (frame_inactive_flag), allow the normal
+      // step-down rate so Q can recover after post-scene-cut spikes without
+      // overshooting low-Q static slides.
+      const bool high_q_bru_skip = is_cbr_bru_frame &&
+                                   cm->bru.frame_inactive_flag &&
+                                   rc->q_1_frame >= 140 + bd_q_offset;
+      if (!high_q_bru_skip &&
+          ((is_cbr_bru_frame && cm->bru.frame_inactive_flag) ||
+           cpi->cyclic_refresh->sb_index > cpi->cyclic_refresh->last_sb_index ||
+           (rc->frames_since_key > 1 &&
+            cpi->cyclic_refresh->counter_encode_maxq_scene_change == 0))) {
         max_delta_down = (rc->q_1_frame > 120 + bd_q_offset)
                              ? clamp(rc->q_1_frame / 16, 1, 12)
                              : clamp(rc->q_1_frame / 32, 1, 8);
@@ -756,11 +763,13 @@ void av2_rc_update_rate_correction_factors(AV2_COMP *cpi, int width,
     cpi->rc.rc_1_frame = 0;
 
   if (correction_factor > 102) {
-    // We are not already at the worst allowable quality
+    // We are not already at the worst allowable quality.
+    // Dampen upward rate-correction jumps during cyclic-refresh bursts on
+    // non-screen content so base Q does not overreact and hoard buffer.
     if (cpi->oxcf.q_cfg.aq_mode == CYCLIC_REFRESH_AQ &&
         cpi->cyclic_refresh->apply_cyclic_refresh &&
-        !cpi->is_screen_content_type && cpi->rc.frames_since_key > 10) {
-      adjustment_limit = AVMMAX(0.25, adjustment_limit);
+        !cpi->is_screen_content_type && cpi->rc.frames_since_key > 1) {
+      adjustment_limit = AVMMIN(0.25, adjustment_limit);
     }
     correction_factor =
         (int)(100 + ((correction_factor - 100) * adjustment_limit));
