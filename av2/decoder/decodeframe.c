@@ -838,6 +838,10 @@ static AVM_INLINE void predict_inter_block(AV2_COMMON *const cm,
       const RefCntBuffer *ref_buf = is_tip_ref_frame(mbmi->ref_frame[0])
                                         ? cm->tip_ref.ref_frame_buffer[ref]
                                         : get_ref_frame_buf(cm, frame);
+      if (ref_buf == NULL) {
+        avm_internal_error(xd->error_info, AVM_CODEC_CORRUPT_FRAME,
+                           "Invalid reference frame buffer");
+      }
       const struct scale_factors *ref_scale_factors =
           get_ref_scale_factors_const(cm, frame);
 
@@ -2221,6 +2225,10 @@ static AVM_INLINE void setup_bru_active_info(AV2_COMMON *const cm,
   if (cm->seq_params.enable_bru) {
     cm->bru.enabled = avm_rb_read_bit(rb);
     if (cm->bru.enabled) {
+      if (cm->ref_frames_info.num_total_refs <= 0) {
+        avm_internal_error(&cm->error, AVM_CODEC_CORRUPT_FRAME,
+                           "Invalid BRU Ref: no valid reference frames");
+      }
       memset(cm->bru.active_mode_map, 0, sizeof(uint8_t) * cm->bru.total_units);
       cm->bru.update_ref_idx = avm_rb_read_literal(
           rb, avm_ceil_log2(cm->ref_frames_info.num_total_refs));
