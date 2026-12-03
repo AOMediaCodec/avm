@@ -2656,6 +2656,12 @@ static void read_inter_block_mode_info(AV2Decoder *const pbi,
 
   av2_collect_neighbors_ref_counts(xd);
 
+  if (cm->ref_frames_info.num_total_refs <= 0) {
+    avm_internal_error(
+        xd->error_info, AVM_CODEC_CORRUPT_FRAME,
+        "Inter block signaled in frame with no valid reference frames");
+  }
+
   read_ref_frames(cm, xd, r, mbmi->segment_id, mbmi->ref_frame);
   int is_compound = has_second_ref(mbmi);
 
