@@ -860,7 +860,6 @@ static void set_good_speed_features_framesize_independent(
     if (is_4k_or_larger || is_scc_strong) {
       sf->tx_sf.tx_type_search.disable_inter_ist = true;
     }
-    sf->tx_sf.prune_ist_by_best_rd = true;
     sf->tx_sf.delay_trellis_start = true;
 
     sf->rd_sf.perform_coeff_opt = is_boosted_arf2_bwd_type ? 3 : 5;
@@ -1639,7 +1638,6 @@ static AVM_INLINE void init_tx_sf(TX_SPEED_FEATURES *tx_sf) {
   tx_sf->prune_tx_part_stationarity = false;
   tx_sf->disable_cctx_dry_pass = false;
   tx_sf->prune_tx_search_by_pre_rd = false;
-  tx_sf->prune_ist_by_best_rd = false;
   tx_sf->prune_inter_ist_by_dct_rd = false;
 }
 
@@ -2571,8 +2569,6 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
     sf->intra_sf.uv_mode_rank_skip_cctx = true;
     sf->intra_sf.intrabc_max_rd_cands = 1;
     sf->intra_sf.intrabc_skip_int_qtr_rd = true;
-
-    sf->tx_sf.prune_ist_by_best_rd = true;
 
     sf->rd_sf.perform_coeff_opt = is_arf2 ? 3 : 5;
 
