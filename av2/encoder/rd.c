@@ -694,8 +694,26 @@ int av2_compute_rd_mult_based_on_qindex(const AV2_COMP *cpi, int qindex) {
        cpi->resize_scale_denom_v > SCALE_NUMERATOR) &&
       (cpi->common.width != cpi->oxcf.frm_dim_cfg.width ||
        cpi->common.height != cpi->oxcf.frm_dim_cfg.height)) {
-    const int scale_q12 = av2_get_resize_rdmult_q12_hv(
-        cpi->resize_scale_denom, cpi->resize_scale_denom_v);
+    int scale_q12 = av2_get_resize_rdmult_q12_hv(cpi->resize_scale_denom,
+                                                 cpi->resize_scale_denom_v);
+    // In RESIZE_DYNAMIC_SUBGOP at fine-to-moderate QPs (q8 < 210), apply full
+    // Parseval 1/sqrt(area_ratio) scaling (scale_q12^2 >> 12) for q8 <= 185 and
+    // taper linearly back to scale_q12 by q8 = 210, preserving downscaled
+    // detail without overspending syntax bits at coarse QPs.
+    if (cpi->oxcf.resize_cfg.resize_mode == RESIZE_DYNAMIC_SUBGOP &&
+        cpi->resize_dyn_base_qindex > 0) {
+      const int q8_base =
+          cpi->resize_dyn_base_qindex -
+          ((int)cpi->common.seq_params.bit_depth - AVM_BITS_8) * MAXQ_OFFSET;
+      if (q8_base < 210) {
+        const int scale2_q12 = ROUND_POWER_OF_TWO(scale_q12 * scale_q12, 12);
+        if (q8_base <= 185) {
+          scale_q12 = scale2_q12;
+        } else {
+          scale_q12 += ((210 - q8_base) * (scale2_q12 - scale_q12)) / 25;
+        }
+      }
+    }
     rdmult = ROUND_POWER_OF_TWO_64(rdmult * scale_q12, 12);
   }
   return (int)(rdmult > 0 ? rdmult : 1);

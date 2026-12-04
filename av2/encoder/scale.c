@@ -51,15 +51,12 @@
 #define RESIZE_DYNAMIC_MC_DEADZONE 7.0e-6
 #define RESIZE_DYNAMIC_MC_GRAIN_WEIGHT 2.0
 #define RESIZE_DYNAMIC_MC_PAN_GRAIN_WEIGHT 8.0
-#define RESIZE_DYNAMIC_MC_UNIFORM_NOISE_GRAIN_WEIGHT 14.0
 #define RESIZE_DYNAMIC_MC_FLAT_NOISE_UNI0 0.60
 #define RESIZE_DYNAMIC_MC_FLAT_NOISE_SPAN 0.15
 #define RESIZE_DYNAMIC_MC_FLAT_NOISE_ACR_MAX 0.30
 #define RESIZE_DYNAMIC_MC_FLAT_NOISE_ACR_SPAN 0.15
 #define RESIZE_DYNAMIC_MC_UNIFORM_NOISE_UNI_MIN 0.65
 #define RESIZE_DYNAMIC_MC_UNIFORM_NOISE_P50_MIN 15.0
-#define RESIZE_DYNAMIC_MC_UNIFORM_NOISE_MIN_QRAT_SQ 4.0
-#define RESIZE_DYNAMIC_SUBGOP_UNIFORM_NOISE_THRESH_BOOST 1.68
 #define RESIZE_DYNAMIC_REF_PELS (1920.0 * 1080.0)
 #define RESIZE_DYNAMIC_MAX_PEL_RATIO 4.0
 #define RESIZE_DYNAMIC_HIGHRES_PEL_RATIO 2.0
@@ -85,21 +82,13 @@
 #define RESIZE_DYNAMIC_SUBGOP_D9_MAX_Q_RATIO 0.028
 #define RESIZE_DYNAMIC_KF_COSCALE_MIN_DENOM (SCALE_NUMERATOR + 2)
 #define RESIZE_DYNAMIC_KF_COSCALE_MAX_Q_NORM 0.56
+#define RESIZE_DYNAMIC_SUBGOP_GOP_LOCK_MAX_RATIO 2.0
 #define RESIZE_DYNAMIC_SUBGOP_SYNERGY_MAX_DENOM (SCALE_NUMERATOR + 4)
-#define RESIZE_DYNAMIC_SUBGOP_SYNERGY_MIN_QRAT_SQ 4.0
 #define RESIZE_DYNAMIC_SUBGOP_SYNERGY_HIGH_QRAT_SQ 15.0
 #define RESIZE_DYNAMIC_SUBGOP_SYNERGY_UNI_MID 0.132
 #define RESIZE_DYNAMIC_SUBGOP_SYNERGY_LOW_ACR_MAX_NZ 76.0
 #define RESIZE_DYNAMIC_SUBGOP_SYNERGY_ACR_MID 0.145
 #define RESIZE_DYNAMIC_SUBGOP_SYNERGY_UNI_MIN 0.018
-#define RESIZE_DYNAMIC_SUBGOP_SYNERGY_QCAP_MID_UNI 0.30
-#define RESIZE_DYNAMIC_SUBGOP_SYNERGY_QCAP_MID_LOW_UNI 0.16
-#define RESIZE_DYNAMIC_SUBGOP_SYNERGY_QCAP_HIGH_UNI 0.16
-#define RESIZE_DYNAMIC_SUBGOP_SYNERGY_QCAP_HIGH_LOW_UNI 0.05
-#define RESIZE_DYNAMIC_SUBGOP_SYNERGY_QREF_MID 1.05
-#define RESIZE_DYNAMIC_SUBGOP_SYNERGY_QREF_HIGH 0.25
-#define RESIZE_DYNAMIC_SUBGOP_SYNERGY_MAX_MID 12.5
-#define RESIZE_DYNAMIC_SUBGOP_SYNERGY_MAX_HIGH 3.2
 #define RESIZE_DYNAMIC_SUBGOP_SYNERGY_QNORM_FLOOR 0.02
 #define RESIZE_DYNAMIC_CHROMA_WEIGHT 4.0
 #define RESIZE_DYNAMIC_MIN_BLOCK_VAR 64.0
@@ -1210,669 +1199,6 @@ static uint8_t calculate_dynamic_resize_scale(AV2_COMP *cpi) {
   }
 
   free_frame_sharp_cache(&sharp_cache);
-  return best_denom;
-}
-
-// Dynamic resize scale decision for a subgop in RESIZE_DYNAMIC_SUBGOP:
-// Evaluates candidate denominators d = 9..16 (downscale factor 8/d) in order.
-// Estimates the subgop's motion-compensated temporal coding energy from up to
-// 4 evenly-spaced consecutive raw lookahead frame pairs, computes the largest
-// contiguous d whose subgop-average (dist / Qstep^2(d)) is below
-// RESIZE_DYNAMIC_SUBGOP_THRESH and whose subgop-average dist / mc_eff is below
-// the Qstep^2-scaled RESIZE_DYNAMIC_SUBGOP_MC_THRESH, and applies discrete
-// Schmitt-trigger hysteresis against cpi->resize_prev_subgop_denom within the
-// closed GOP.
-// When from_keyframe is non-zero (called on a closed-GOP KEY_FRAME), evaluates
-// the upcoming first inter subgop in gf_group (gf_idx >= 1), sets
-// *out_has_subgop = 1 when valid inter subgop frames exist, and sets
-// *out_coscale_kf = 1 when co-scaling the keyframe to the same denominator
-// avoids cross-scale reference resampling across the GOP without excessive
-// intra resampling loss.
-static uint8_t calculate_dynamic_subgop_resize_scale(AV2_COMP *cpi,
-                                                     int from_keyframe,
-                                                     int *out_has_subgop,
-                                                     int *out_coscale_kf) {
-  AV2_COMMON *const cm = &cpi->common;
-  const AV2EncoderConfig *const oxcf = &cpi->oxcf;
-  const FrameDimensionCfg *const frm_dim_cfg = &oxcf->frm_dim_cfg;
-  const RateControlCfg *const rc_cfg = &oxcf->rc_cfg;
-  const YV12_BUFFER_CONFIG *const unscaled = cpi->unscaled_source;
-  GF_GROUP *const gf_group = &cpi->gf_group;
-
-  if (out_has_subgop != NULL) *out_has_subgop = 0;
-  if (out_coscale_kf != NULL) *out_coscale_kf = 0;
-
-  // Never downscale if the unscaled source is unavailable or lossless coding
-  // is requested.
-  if (unscaled == NULL || is_lossless_requested(rc_cfg)) {
-    return SCALE_NUMERATOR;
-  }
-
-  const int cur_gf_index = gf_group->index;
-  if (from_keyframe &&
-      (cur_gf_index != 0 || cpi->no_show_fwd_kf || gf_group->size <= 1)) {
-    return SCALE_NUMERATOR;
-  }
-  const int start_gf_idx = from_keyframe ? (cur_gf_index + 1) : cur_gf_index;
-
-  const YV12_BUFFER_CONFIG *subgop_srcs[MAX_STATIC_GF_GROUP_LENGTH];
-  int subgop_qindex[MAX_STATIC_GF_GROUP_LENGTH];
-  int num_subgop_frames = 0;
-
-  // Save encoder and rate-control state before querying baseline full-res
-  // qindex values across the frames in the target subgop.
-  const int base_disp_idx = gf_group->cur_frame_idx[cur_gf_index] +
-                            (cm->immediate_output_picture != 0);
-  const int saved_cm_width = cm->width;
-  const int saved_cm_height = cm->height;
-  const FRAME_TYPE saved_frame_type = cm->current_frame.frame_type;
-  const int saved_pyramid_level = cm->current_frame.pyramid_level;
-  const int saved_this_frame_target = cpi->rc.this_frame_target;
-  const int saved_sb64_target_rate = cpi->rc.sb64_target_rate;
-  const int saved_level1_qp = cpi->rc.level1_qp;
-  const int saved_unresized_base_qindex = cpi->rc.unresized_base_qindex;
-  const int saved_is_src_frame_alt_ref = cpi->rc.is_src_frame_alt_ref;
-  const int saved_frames_since_key = cpi->rc.frames_since_key;
-  const int saved_last_q_kf = cpi->rc.last_q[KEY_FRAME];
-  const int saved_avg_kf_qindex = cpi->rc.avg_frame_qindex[KEY_FRAME];
-  const int saved_last_kf_qindex = cpi->rc.last_kf_qindex;
-  const int saved_last_boosted_qindex = cpi->rc.last_boosted_qindex;
-  int saved_active_best_quality[MAX_ARF_LAYERS + 1];
-  memcpy(saved_active_best_quality, cpi->rc.active_best_quality,
-         sizeof(saved_active_best_quality));
-
-  cm->width = frm_dim_cfg->width;
-  cm->height = frm_dim_cfg->height;
-  const avm_bit_depth_t bit_depth = cm->seq_params.bit_depth;
-  const int max_qp = MAXQ_FOR_GIVEN_BIT_DEPTH(bit_depth);
-  int has_lossless_frame = 0;
-  int max_subgop_qindex = 0;
-  int min_la_idx = INT_MAX;
-  int max_la_idx = -1;
-
-  if (from_keyframe) {
-    if (is_stat_consumption_stage(cpi) &&
-        (rc_cfg->mode == AVM_VBR || rc_cfg->mode == AVM_CQ)) {
-      av2_set_target_rate(cpi, frm_dim_cfg->width, frm_dim_cfg->height);
-    }
-    int kf_bottom = 0, kf_top = 0;
-    const int kf_qindex =
-        cm->bridge_frame_info.is_bridge_frame
-            ? cm->quant_params.base_qindex
-            : av2_rc_pick_q_and_bounds(cpi, &cpi->rc, frm_dim_cfg->width,
-                                       frm_dim_cfg->height, cur_gf_index,
-                                       &kf_bottom, &kf_top);
-    if (kf_qindex == 0) {
-      has_lossless_frame = 1;
-    } else {
-      cpi->rc.frames_since_key = 1;
-      cpi->rc.level1_qp = -1;
-      cpi->rc.last_q[KEY_FRAME] = kf_qindex;
-      cpi->rc.avg_frame_qindex[KEY_FRAME] = ROUND_POWER_OF_TWO(
-          3 * cpi->rc.avg_frame_qindex[KEY_FRAME] + kf_qindex, 2);
-      cpi->rc.last_kf_qindex = kf_qindex;
-      cpi->rc.last_boosted_qindex = kf_qindex;
-      for (int i = 0; i <= MAX_ARF_LAYERS; ++i) {
-        cpi->rc.active_best_quality[i] = kf_qindex;
-      }
-    }
-  }
-
-  // Collect each coded frame in the target subgop along with its intended
-  // full-resolution pyramid-level base_qindex.
-  for (int gf_idx = start_gf_idx;
-       !has_lossless_frame && gf_idx < gf_group->size; ++gf_idx) {
-    // Skip pure overlay updates since they do not code a new source picture.
-    const FRAME_UPDATE_TYPE update_type = gf_group->update_type[gf_idx];
-    if (update_type == OVERLAY_UPDATE || update_type == INTNL_OVERLAY_UPDATE ||
-        update_type == KFFLT_OVERLAY_UPDATE) {
-      continue;
-    }
-
-    const int frame_display_index =
-        gf_group->cur_frame_idx[gf_idx] + gf_group->arf_src_offset[gf_idx];
-    const int lookahead_idx = frame_display_index - base_disp_idx;
-    if (lookahead_idx >= 0 && lookahead_idx < min_la_idx) {
-      min_la_idx = lookahead_idx;
-    }
-    if (lookahead_idx > max_la_idx) {
-      max_la_idx = lookahead_idx;
-    }
-
-    // Locate the frame's unscaled source buffer: use cpi->unscaled_source for
-    // the frame currently being encoded, and peek into the lookahead buffer
-    // for the remaining frames in the subgop.
-    const YV12_BUFFER_CONFIG *frame_src = NULL;
-    if (gf_idx == cur_gf_index) {
-      frame_src = unscaled;
-    } else if (lookahead_idx >= 0) {
-      const struct lookahead_entry *const entry = av2_lookahead_peek(
-          cpi->lookahead, lookahead_idx, cpi->compressor_stage);
-      if (entry != NULL) {
-        frame_src = &entry->img;
-      }
-    }
-    if (frame_src == NULL) {
-      continue;
-    }
-
-    // Configure pyramid level and rate-control target for gf_idx at full
-    // resolution, then query its baseline unresized qindex.
-    gf_group->index = gf_idx;
-    cm->current_frame.frame_type = INTER_FRAME;
-    cm->current_frame.pyramid_level = get_true_pyr_level(
-        gf_group->layer_depth[gf_idx], 0, gf_group->max_layer_depth, 0);
-    cpi->rc.is_src_frame_alt_ref = 0;
-    av2_rc_set_frame_target(cpi, gf_group->bit_allocation[gf_idx],
-                            frm_dim_cfg->width, frm_dim_cfg->height);
-    if (is_stat_consumption_stage(cpi) &&
-        (rc_cfg->mode == AVM_VBR || rc_cfg->mode == AVM_CQ)) {
-      av2_set_target_rate(cpi, frm_dim_cfg->width, frm_dim_cfg->height);
-    }
-
-    int bottom_index = 0, top_index = 0;
-    const int qindex = av2_rc_pick_q_and_bounds(
-        cpi, &cpi->rc, frm_dim_cfg->width, frm_dim_cfg->height, gf_idx,
-        &bottom_index, &top_index);
-    if (qindex == 0) {
-      has_lossless_frame = 1;
-      break;
-    }
-    if (qindex > max_subgop_qindex) {
-      max_subgop_qindex = qindex;
-    }
-
-    // Propagate active_best_quality across deeper pyramid layers so subsequent
-    // frames in the subgop see the same hierarchical Q bounds as during actual
-    // encoding.
-    for (int i = gf_group->layer_depth[gf_idx]; i <= MAX_ARF_LAYERS; ++i) {
-      cpi->rc.active_best_quality[i] = qindex;
-    }
-
-    subgop_srcs[num_subgop_frames] = frame_src;
-    subgop_qindex[num_subgop_frames] = qindex;
-    ++num_subgop_frames;
-  }
-
-  // Restore encoder and rate-control state to their pre-query values.
-  gf_group->index = cur_gf_index;
-  cm->width = saved_cm_width;
-  cm->height = saved_cm_height;
-  cm->current_frame.frame_type = saved_frame_type;
-  cm->current_frame.pyramid_level = saved_pyramid_level;
-  cpi->rc.this_frame_target = saved_this_frame_target;
-  cpi->rc.sb64_target_rate = saved_sb64_target_rate;
-  cpi->rc.level1_qp = saved_level1_qp;
-  cpi->rc.unresized_base_qindex = saved_unresized_base_qindex;
-  cpi->rc.is_src_frame_alt_ref = saved_is_src_frame_alt_ref;
-  cpi->rc.frames_since_key = saved_frames_since_key;
-  cpi->rc.last_q[KEY_FRAME] = saved_last_q_kf;
-  cpi->rc.avg_frame_qindex[KEY_FRAME] = saved_avg_kf_qindex;
-  cpi->rc.last_kf_qindex = saved_last_kf_qindex;
-  cpi->rc.last_boosted_qindex = saved_last_boosted_qindex;
-  memcpy(cpi->rc.active_best_quality, saved_active_best_quality,
-         sizeof(saved_active_best_quality));
-
-  // Keep full resolution if any frame in the subgop is lossless (qindex == 0).
-  if (has_lossless_frame) {
-    return SCALE_NUMERATOR;
-  }
-  if (num_subgop_frames == 0) {
-    return from_keyframe ? SCALE_NUMERATOR
-                         : calculate_dynamic_resize_scale(cpi);
-  }
-  if (out_has_subgop != NULL) *out_has_subgop = 1;
-  // Keep full resolution if the subgop's baseline (unboosted leaf) qindex is
-  // below the bit-depth-adjusted RESIZE_DYNAMIC_SUBGOP_MINQP threshold.
-  const int min_qp =
-      RESIZE_DYNAMIC_SUBGOP_MINQP + ((int)bit_depth - AVM_BITS_8) * MAXQ_OFFSET;
-  if (max_subgop_qindex < min_qp) {
-    return SCALE_NUMERATOR;
-  }
-
-  const int orig_w = unscaled->y_crop_width;
-  const int orig_h = unscaled->y_crop_height;
-  const size_t pel_count = (size_t)orig_w * (size_t)orig_h;
-  const int max_blocks = (orig_h / 16) * (orig_w / 16);
-  ensure_resize_dyn_scratch_bufs(cpi, pel_count, max_blocks);
-  uint16_t *const downscaled_buf = cpi->resize_dyn_downscaled_buf;
-  uint16_t *const upscaled_y = cpi->resize_dyn_upscaled_y;
-  uint16_t *const upscaled_uv = cpi->resize_dyn_upscaled_uv;
-  ResizeFrameSharpCache sharp_caches[MAX_STATIC_GF_GROUP_LENGTH];
-  memset(sharp_caches, 0, sizeof(sharp_caches));
-
-  avm_clear_system_state();
-  const double pel_ratio = get_resize_pel_ratio(orig_w, orig_h);
-  const double lin_scale = (pel_ratio > 1.0) ? sqrt(pel_ratio) : 1.0;
-  const double base_subgop_thresh = RESIZE_DYNAMIC_SUBGOP_THRESH * pel_ratio;
-  double subgop_thresh = base_subgop_thresh;
-  const int qp_offset = ((int)bit_depth - AVM_BITS_8) * MAXQ_OFFSET;
-  const int base_qref_qp = RESIZE_DYNAMIC_QREF + qp_offset;
-  const double bds = (double)(1 << ((int)bit_depth - AVM_BITS_8));
-  const double bds2 = bds * bds;
-  const double qstep_subgop =
-      av2_convert_qindex_to_q(max_subgop_qindex, bit_depth) * bds;
-
-  // Estimate subgop temporal MC coding energy from up to 4 evenly-spaced
-  // consecutive raw frame pairs across the subgop's display span.
-  double sum_mc_p50 = 0.0, sum_mc_nz = 0.0, sum_mc_acr = 0.0;
-  int num_mc_pairs = 0;
-  const int la_base = (from_keyframe && min_la_idx < INT_MAX && min_la_idx > 0)
-                          ? min_la_idx
-                          : 0;
-  const int la_span = max_la_idx - la_base;
-  if (la_span >= 1) {
-    const int target_pairs = AVMMIN(4, la_span);
-    int prev_idx = -1;
-    for (int p = 0; p < target_pairs; ++p) {
-      const int idx =
-          (target_pairs == 1) ? 0 : (p * (la_span - 1)) / (target_pairs - 1);
-      if (idx == prev_idx) continue;
-      prev_idx = idx;
-      const struct lookahead_entry *const e0 = av2_lookahead_peek(
-          cpi->lookahead, la_base + idx, cpi->compressor_stage);
-      const struct lookahead_entry *const e1 = av2_lookahead_peek(
-          cpi->lookahead, la_base + idx + 1, cpi->compressor_stage);
-      double p50 = 0.0, nz = 0.0, acr = 0.0;
-      if (e0 != NULL && e1 != NULL &&
-          compute_pair_mc_stats(&e1->img, &e0->img, orig_w, orig_h, bit_depth,
-                                &p50, &nz, &acr, NULL)) {
-        sum_mc_p50 += p50;
-        sum_mc_nz += nz;
-        sum_mc_acr += acr;
-        ++num_mc_pairs;
-      }
-    }
-  }
-  if (num_mc_pairs == 0 && cm->immediate_output_picture != 0 &&
-      max_la_idx >= 0) {
-    const struct lookahead_entry *const e0 =
-        av2_lookahead_peek(cpi->lookahead, la_base, cpi->compressor_stage);
-    double p50 = 0.0, nz = 0.0, acr = 0.0;
-    if (e0 != NULL && compute_pair_mc_stats(&e0->img, unscaled, orig_w, orig_h,
-                                            bit_depth, &p50, &nz, &acr, NULL)) {
-      sum_mc_p50 += p50;
-      sum_mc_nz += nz;
-      sum_mc_acr += acr;
-      ++num_mc_pairs;
-    }
-  }
-  if (num_mc_pairs == 0 && !from_keyframe) {
-    double p50 = 0.0, nz = 0.0, acr = 0.0;
-    if (compute_pair_mc_stats(unscaled, cpi->unscaled_last_source, orig_w,
-                              orig_h, bit_depth, &p50, &nz, &acr, NULL)) {
-      sum_mc_p50 += p50;
-      sum_mc_nz += nz;
-      sum_mc_acr += acr;
-      ++num_mc_pairs;
-    }
-  }
-  const int have_mc = (num_mc_pairs > 0);
-  const double mc_p50 = have_mc ? (sum_mc_p50 / num_mc_pairs) : 0.0;
-  const double mc_nz = have_mc ? (sum_mc_nz / num_mc_pairs) : 0.0;
-  const double mc_acr = have_mc ? (sum_mc_acr / num_mc_pairs) : 0.0;
-  const double mc_uni =
-      have_mc ? AVMMIN(mc_p50 / AVMMAX(mc_nz, bds2), 1.0) : 0.0;
-
-  const uint8_t prev_denom = from_keyframe ? 0 : cpi->resize_prev_subgop_denom;
-  const int is_highres_pan =
-      have_mc && pel_ratio > 1.0 &&
-      mc_p50 > RESIZE_DYNAMIC_HIGHRES_PAN_P50_MIN * bds2 &&
-      (mc_uni + 2.0 * mc_acr > RESIZE_DYNAMIC_HIGHRES_PAN_MOTION_MIN ||
-       mc_p50 > RESIZE_DYNAMIC_HIGHRES_PAN_P50_STRONG * bds2);
-  const int qref_qp = is_highres_pan
-                          ? (RESIZE_DYNAMIC_HIGHRES_PAN_QREF + qp_offset)
-                          : base_qref_qp;
-  const double qstep_min =
-      AVMMAX(av2_convert_qindex_to_q(qref_qp, bit_depth) * bds, 1e-6);
-  const double qstep_ratio = qstep_subgop / qstep_min;
-  const double qstep_ratio_sq = qstep_ratio * qstep_ratio;
-  const double mc_q_scale =
-      (pel_ratio > 1.0) ? (lin_scale * pow(qstep_ratio, 2.0 * lin_scale))
-                        : qstep_ratio_sq;
-  double subgop_mc_thresh = AVMMIN(RESIZE_DYNAMIC_SUBGOP_MC_THRESH * mc_q_scale,
-                                   RESIZE_DYNAMIC_MC_RATIO_MAX);
-  const double subgop_ac_thresh_fallback =
-      RESIZE_DYNAMIC_AC_THRESH_KF * qstep_ratio_sq;
-  // At coarse QPs (qstep_ratio_sq > 4.0) on <= 1080p scenes whose temporal MC
-  // residual is spatially pervasive (mc_uni > 0.65) and substantial (mc_p50 >
-  // 15 * bds^2) despite low structured motion (mc_acr < 0.30), round-trip
-  // resampling MSE is dominated by attenuated uncorrelated sensor/shadow noise
-  // rather than lost scene structure. Now that closed-GOP keyframes co-scale
-  // with the subgop, treat the pervasive noise floor as incompressible temporal
-  // coding energy and relax subgop_thresh accordingly.
-  const int is_uniform_noise =
-      have_mc && pel_ratio <= 1.0 &&
-      mc_uni > RESIZE_DYNAMIC_MC_UNIFORM_NOISE_UNI_MIN &&
-      mc_acr < RESIZE_DYNAMIC_MC_FLAT_NOISE_ACR_MAX &&
-      mc_p50 > RESIZE_DYNAMIC_MC_UNIFORM_NOISE_P50_MIN * bds2 &&
-      qstep_ratio_sq > RESIZE_DYNAMIC_MC_UNIFORM_NOISE_MIN_QRAT_SQ;
-  const double grain_weight =
-      is_highres_pan
-          ? RESIZE_DYNAMIC_MC_PAN_GRAIN_WEIGHT
-          : (is_uniform_noise ? RESIZE_DYNAMIC_MC_UNIFORM_NOISE_GRAIN_WEIGHT
-                              : RESIZE_DYNAMIC_MC_GRAIN_WEIGHT);
-  const double mc_eff =
-      have_mc ? compute_mc_effective_energy(
-                    mc_p50, mc_nz, mc_acr, qstep_subgop * qstep_subgop,
-                    pel_ratio, grain_weight, is_highres_pan || is_uniform_noise,
-                    is_uniform_noise, bit_depth)
-              : 1.0;
-  const double mc_bg =
-      have_mc ? compute_mc_bg_energy(mc_p50, mc_nz, mc_acr) : 1.0;
-
-  double hyst_step = (pel_ratio > 1.0 && !is_highres_pan)
-                         ? pow(RESIZE_DYNAMIC_SUBGOP_HYST_STEP, pel_ratio)
-                         : RESIZE_DYNAMIC_SUBGOP_HYST_STEP;
-  const double coarse_keep_ramp =
-      AVMMIN(AVMMAX(qstep_ratio_sq - 6.0, 0.0) / 10.0, 1.0);
-  double hyst_keep =
-      (pel_ratio > 1.0)
-          ? pow(RESIZE_DYNAMIC_SUBGOP_HYST_KEEP, pel_ratio)
-          : (RESIZE_DYNAMIC_SUBGOP_HYST_KEEP +
-             RESIZE_DYNAMIC_SUBGOP_HYST_KEEP_COARSE_ADD * coarse_keep_ramp);
-  if (is_uniform_noise) {
-    subgop_thresh *= RESIZE_DYNAMIC_SUBGOP_UNIFORM_NOISE_THRESH_BOOST;
-  } else if (have_mc && pel_ratio <= 1.0) {
-    if (mc_acr < RESIZE_DYNAMIC_SUBGOP_LOW_ACR_MAX &&
-        mc_uni > RESIZE_DYNAMIC_SUBGOP_LOW_ACR_MIN_UNI) {
-      // When temporal motion compensation removes > 91% of block AC variance
-      // across distributed frame motion, attenuate subgop_mc_thresh cubically
-      // so coarse-QP qstep_ratio_sq scaling does not trigger lossy downscaling
-      // on temporally predictable panning scenes.
-      const double acr_scale = mc_acr / RESIZE_DYNAMIC_SUBGOP_LOW_ACR_REF;
-      subgop_mc_thresh *= acr_scale * acr_scale * acr_scale;
-    } else if (mc_acr < RESIZE_DYNAMIC_SUBGOP_STATIC_BG_ACR_MAX &&
-               mc_uni <= RESIZE_DYNAMIC_SUBGOP_LOW_ACR_MIN_UNI) {
-      // On stationary backgrounds (very low median-to-active MC ratio) with
-      // predictable localized motion (low mc_acr), attenuate subgop_mc_thresh
-      // cubically so localized foreground motion does not downscale crisp
-      // static scene detail at coarse QPs.
-      const double acr_scale = mc_acr / RESIZE_DYNAMIC_SUBGOP_STATIC_BG_ACR_REF;
-      subgop_mc_thresh *= acr_scale * acr_scale * acr_scale;
-    } else if (mc_acr > RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_MIN) {
-      if (mc_acr > 1.0 && mc_uni > 0.35) {
-        // Under extreme global temporal unpredictability (MC residual > intra
-        // AC variance across the frame), tighten step-deeper hysteresis to
-        // suppress single-subgop scale spikes within a GOP.
-        hyst_step = RESIZE_DYNAMIC_SUBGOP_EXTREME_ACR_HYST_STEP;
-      } else if ((mc_uni > 0.20 && mc_uni < 0.48) ||
-                 (mc_acr > 0.70 && mc_uni > 0.04)) {
-        // Under high temporal unpredictability with spatially distributed
-        // motion residuals, widen hold hysteresis across the GOP and relax
-        // subgop_thresh with qstep_ratio_sq to allow deeper subgop scaling.
-        hyst_step = RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_HYST_STEP;
-        hyst_keep = RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_HYST_KEEP;
-        const double max_q_boost =
-            (mc_uni > 0.34 && mc_acr > 0.50)
-                ? RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_Q_MAX_HIGH
-                : RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_Q_MAX_MOD;
-        const double q_boost =
-            (qstep_ratio_sq > 15.0)
-                ? max_q_boost
-                : AVMMIN(1.0 + RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_Q_SLOPE *
-                                   qstep_ratio_sq,
-                         max_q_boost);
-        subgop_thresh *= q_boost;
-      }
-    }
-  }
-  const double content_thresh =
-      have_mc ? subgop_mc_thresh : subgop_ac_thresh_fallback;
-  const int allow_synergy =
-      have_mc && (double)pel_count >= RESIZE_DYNAMIC_REF_PELS &&
-      pel_ratio <= 1.0 && !is_uniform_noise &&
-      qstep_ratio_sq > RESIZE_DYNAMIC_SUBGOP_SYNERGY_MIN_QRAT_SQ &&
-      ((mc_uni > RESIZE_DYNAMIC_SUBGOP_SYNERGY_UNI_MID &&
-        mc_acr > RESIZE_DYNAMIC_SUBGOP_LOW_ACR_MAX &&
-        mc_nz < RESIZE_DYNAMIC_SUBGOP_SYNERGY_LOW_ACR_MAX_NZ * bds2) ||
-       (mc_acr > RESIZE_DYNAMIC_SUBGOP_SYNERGY_ACR_MID &&
-        mc_uni > RESIZE_DYNAMIC_SUBGOP_SYNERGY_UNI_MIN));
-  const int is_very_coarse_qp =
-      (qstep_ratio_sq > RESIZE_DYNAMIC_SUBGOP_SYNERGY_HIGH_QRAT_SQ);
-  const double syn_q_cap =
-      is_very_coarse_qp
-          ? ((mc_uni > RESIZE_DYNAMIC_SUBGOP_SYNERGY_UNI_MID)
-                 ? RESIZE_DYNAMIC_SUBGOP_SYNERGY_QCAP_HIGH_UNI
-                 : RESIZE_DYNAMIC_SUBGOP_SYNERGY_QCAP_HIGH_LOW_UNI)
-          : ((mc_uni > RESIZE_DYNAMIC_SUBGOP_SYNERGY_UNI_MID)
-                 ? RESIZE_DYNAMIC_SUBGOP_SYNERGY_QCAP_MID_UNI
-                 : RESIZE_DYNAMIC_SUBGOP_SYNERGY_QCAP_MID_LOW_UNI);
-  const double syn_q_ref = is_very_coarse_qp
-                               ? RESIZE_DYNAMIC_SUBGOP_SYNERGY_QREF_HIGH
-                               : RESIZE_DYNAMIC_SUBGOP_SYNERGY_QREF_MID;
-  const double syn_max = is_very_coarse_qp
-                             ? RESIZE_DYNAMIC_SUBGOP_SYNERGY_MAX_HIGH
-                             : RESIZE_DYNAMIC_SUBGOP_SYNERGY_MAX_MID;
-  double avg_ratio_arr[SCALE_NUMERATOR * 2 + 1] = { 0.0 };
-  double content_ratio_arr[SCALE_NUMERATOR * 2 + 1] = { 0.0 };
-  double bg_ratio_arr[SCALE_NUMERATOR * 2 + 1] = { 0.0 };
-  double eff_content_thresh_arr[SCALE_NUMERATOR * 2 + 1] = { 0.0 };
-  int max_eval_d = SCALE_NUMERATOR;
-  int still_contiguous = 1;
-  uint8_t raw_best = SCALE_NUMERATOR;
-
-  int total_valid_frames = 0;
-  for (int f = 0; f < num_subgop_frames; ++f) {
-    const YV12_BUFFER_CONFIG *const src = subgop_srcs[f];
-    if (src->y_crop_width == orig_w && src->y_crop_height == orig_h) {
-      ++total_valid_frames;
-    }
-  }
-
-  for (int d = SCALE_NUMERATOR + 1;
-       total_valid_frames > 0 && d <= SCALE_NUMERATOR * 2; ++d) {
-    int scaled_w = orig_w;
-    int scaled_h = orig_h;
-    av2_calculate_scaled_size(&scaled_w, &scaled_h, d);
-    if (!dimension_is_ok(orig_w, scaled_w, SCALE_NUMERATOR) ||
-        !dimension_is_ok(orig_h, scaled_h, SCALE_NUMERATOR)) {
-      break;
-    }
-
-    const int use_syn_d =
-        allow_synergy && d <= RESIZE_DYNAMIC_SUBGOP_SYNERGY_MAX_DENOM;
-    const double dec_frac =
-        1.0 - (double)(SCALE_NUMERATOR * SCALE_NUMERATOR) / (double)(d * d);
-    // All terms accumulated across the subgop are non-negative, so dividing
-    // the running sum by total_valid_frames forms a monotonic lower bound on
-    // the full-subgop average. Once any metric reaches the maximum active
-    // threshold multiplier for denominator d (1.0 when only contiguous pass is
-    // relevant, or max(1.0, hyst_keep) when d <= prev_denom can be held via
-    // hysteresis), the remaining frames cannot prevent d from failing.
-    const double max_mult =
-        (prev_denom > SCALE_NUMERATOR && d <= (int)prev_denom)
-            ? AVMMAX(1.0, hyst_keep)
-            : 1.0;
-
-    double sum_ratio = 0.0;
-    double sum_dist = 0.0;
-    double sum_ac_ratio = 0.0;
-    int valid_frames = 0;
-    for (int f = 0; f < num_subgop_frames; ++f) {
-      const YV12_BUFFER_CONFIG *const src = subgop_srcs[f];
-      if (src->y_crop_width != orig_w || src->y_crop_height != orig_h) {
-        continue;
-      }
-      resample_plane_roundtrip(src->y_buffer, orig_h, orig_w, src->y_stride,
-                               downscaled_buf, scaled_h, scaled_w, upscaled_y,
-                               /*subx=*/0, /*suby=*/0, d, bit_depth,
-                               /*is_uv=*/0);
-      avm_clear_system_state();
-      double luma_mse = 0.0;
-      double ac_ratio = 0.0;
-      compute_nonflat_resample_mse_and_ac_cached(
-          src, upscaled_y, orig_w, orig_h, bit_depth, &sharp_caches[f],
-          cpi->resize_dyn_sharp_mse, cpi->resize_dyn_sharp_ac, &luma_mse,
-          &ac_ratio);
-      const int qindex_d =
-          clamp(subgop_qindex[f] + av2_get_resize_qp_offset(d), 1, max_qp);
-      const double qstep = av2_convert_qindex_to_q(qindex_d, bit_depth) * bds;
-      const double qstep_sq = qstep * qstep;
-      sum_ac_ratio += ac_ratio;
-
-      const double luma_avg_ratio =
-          (sum_ratio + luma_mse / qstep_sq) / (double)total_valid_frames;
-      const double luma_avg_dist =
-          (sum_dist + luma_mse) / (double)total_valid_frames;
-      const double cur_avg_ac_ratio = sum_ac_ratio / (double)total_valid_frames;
-      const double luma_content_ratio =
-          have_mc ? (luma_avg_dist / mc_eff) : cur_avg_ac_ratio;
-      const double luma_bg_ratio = (have_mc && pel_ratio > 1.0)
-                                       ? (luma_avg_dist / (dec_frac * mc_bg))
-                                       : 0.0;
-      const double luma_content_thresh_ub =
-          use_syn_d ? compute_subgop_synergy_content_thresh(
-                          content_thresh, luma_avg_ratio, base_subgop_thresh,
-                          syn_q_cap, syn_q_ref, syn_max)
-                    : content_thresh;
-      if (luma_avg_ratio >= max_mult * subgop_thresh ||
-          luma_content_ratio >= max_mult * luma_content_thresh_ub ||
-          luma_bg_ratio >= max_mult) {
-        sum_ratio += luma_mse / qstep_sq;
-        sum_dist += luma_mse;
-        ++valid_frames;
-        break;
-      }
-
-      const double uv_mse = compute_resample_chroma_mse(
-          src, orig_w, orig_h, scaled_w, scaled_h, d, bit_depth, downscaled_buf,
-          upscaled_uv);
-      avm_clear_system_state();
-      const double dist = luma_mse + RESIZE_DYNAMIC_CHROMA_WEIGHT * uv_mse;
-      sum_ratio += dist / qstep_sq;
-      sum_dist += dist;
-      ++valid_frames;
-      if (valid_frames < total_valid_frames) {
-        const double cur_avg_ratio = sum_ratio / (double)total_valid_frames;
-        const double cur_avg_dist = sum_dist / (double)total_valid_frames;
-        const double cur_content_ratio =
-            have_mc ? (cur_avg_dist / mc_eff) : cur_avg_ac_ratio;
-        const double cur_bg_ratio = (have_mc && pel_ratio > 1.0)
-                                        ? (cur_avg_dist / (dec_frac * mc_bg))
-                                        : 0.0;
-        const double cur_content_thresh_ub =
-            use_syn_d ? compute_subgop_synergy_content_thresh(
-                            content_thresh, cur_avg_ratio, base_subgop_thresh,
-                            syn_q_cap, syn_q_ref, syn_max)
-                      : content_thresh;
-        if (cur_avg_ratio >= max_mult * subgop_thresh ||
-            cur_content_ratio >= max_mult * cur_content_thresh_ub ||
-            cur_bg_ratio >= max_mult) {
-          break;
-        }
-      }
-    }
-
-    const double avg_ratio = sum_ratio / (double)total_valid_frames;
-    const double avg_dist = sum_dist / (double)total_valid_frames;
-    const double avg_ac_ratio = sum_ac_ratio / (double)total_valid_frames;
-    const double content_ratio = have_mc ? (avg_dist / mc_eff) : avg_ac_ratio;
-    const double bg_ratio =
-        (have_mc && pel_ratio > 1.0) ? (avg_dist / (dec_frac * mc_bg)) : 0.0;
-    const double eff_content_thresh =
-        use_syn_d ? compute_subgop_synergy_content_thresh(
-                        content_thresh, avg_ratio, base_subgop_thresh,
-                        syn_q_cap, syn_q_ref, syn_max)
-                  : content_thresh;
-    avg_ratio_arr[d] = avg_ratio;
-    content_ratio_arr[d] = content_ratio;
-    bg_ratio_arr[d] = bg_ratio;
-    eff_content_thresh_arr[d] = eff_content_thresh;
-    max_eval_d = d;
-
-    if (still_contiguous && avg_ratio < subgop_thresh &&
-        content_ratio < eff_content_thresh && bg_ratio < 1.0) {
-      raw_best = (uint8_t)d;
-    } else {
-      still_contiguous = 0;
-      // Continue evaluating up to prev_denom only while holding prev_denom via
-      // hyst_keep remains possible.
-      if (prev_denom <= SCALE_NUMERATOR || d >= prev_denom ||
-          avg_ratio >= hyst_keep * subgop_thresh ||
-          content_ratio >= hyst_keep * eff_content_thresh ||
-          bg_ratio >= hyst_keep) {
-        break;
-      }
-    }
-  }
-
-  // Apply discrete Schmitt-trigger hysteresis relative to the preceding subgop
-  // in the same closed GOP so marginal boundary fluctuations do not break
-  // cross-subgop same-resolution temporal tools (TIP_FRAME_DIRECT, MFMV),
-  // widening the hysteresis band above 1080p via pow(HYST_*, pel_ratio):
-  // - Stepping deeper past prev_denom requires d = prev_denom + 1 to clear
-  //   hyst_step * thresh; once the scale change from prev_denom is warranted,
-  //   jump directly to raw_best.
-  // - Stepping shallower below prev_denom holds prev_denom while all skipped
-  //   denominators up to prev_denom remain within hyst_keep * thresh; otherwise
-  //   return to raw_best.
-  uint8_t best_denom = raw_best;
-  if (prev_denom >= SCALE_NUMERATOR) {
-    if (raw_best > prev_denom) {
-      const int d_next = (int)prev_denom + 1;
-      if (d_next <= max_eval_d &&
-          avg_ratio_arr[d_next] < hyst_step * subgop_thresh &&
-          content_ratio_arr[d_next] <
-              hyst_step * eff_content_thresh_arr[d_next] &&
-          bg_ratio_arr[d_next] < hyst_step) {
-        best_denom = raw_best;
-      } else {
-        best_denom = prev_denom;
-      }
-    } else if (raw_best < prev_denom && prev_denom <= max_eval_d) {
-      int can_hold = 1;
-      const int start_d = AVMMAX(SCALE_NUMERATOR + 1, (int)raw_best + 1);
-      for (int d = start_d; d <= (int)prev_denom; ++d) {
-        if (avg_ratio_arr[d] >= hyst_keep * subgop_thresh ||
-            content_ratio_arr[d] >= hyst_keep * eff_content_thresh_arr[d] ||
-            bg_ratio_arr[d] >= hyst_keep) {
-          can_hold = 0;
-          break;
-        }
-      }
-      if (can_hold) {
-        best_denom = prev_denom;
-      }
-    }
-  }
-
-  // Skip isolated d = 9 (8/9 scale, 79% pixels) back to full resolution when:
-  // - on high-resolution sources (>= 2x 1080p pixel count),
-  // - below the baseline reference qindex base_qref_qp (requiring at least
-  //   d >= 10 when downscaling at finer QPs), or
-  // - entering d = 9 from a different denominator (prev_denom != 9) when d = 9
-  //   already consumes a non-trivial share of both temporal MC coding energy
-  //   (>= RESIZE_DYNAMIC_SUBGOP_D9_MAX_CONTENT_RATIO) and quantization
-  //   distortion budget (>= RESIZE_DYNAMIC_SUBGOP_D9_MAX_Q_RATIO *
-  //   base_subgop_thresh), where cross-scale Lanczos-5 reference resampling
-  //   overhead and disabling same-resolution TIP_FRAME_DIRECT / MFMV outweigh
-  //   an 11% linear scale reduction unless at least d >= 10 (64% pixels) is
-  //   selected.
-  if (best_denom == SCALE_NUMERATOR + 1 &&
-      (pel_ratio >= RESIZE_DYNAMIC_HIGHRES_PEL_RATIO ||
-       max_subgop_qindex < base_qref_qp ||
-       (prev_denom != SCALE_NUMERATOR + 1 &&
-        mc_uni > RESIZE_DYNAMIC_SUBGOP_LOW_ACR_MIN_UNI &&
-        content_ratio_arr[SCALE_NUMERATOR + 1] >=
-            RESIZE_DYNAMIC_SUBGOP_D9_MAX_CONTENT_RATIO &&
-        avg_ratio_arr[SCALE_NUMERATOR + 1] >=
-            RESIZE_DYNAMIC_SUBGOP_D9_MAX_Q_RATIO * base_subgop_thresh))) {
-    best_denom = SCALE_NUMERATOR;
-  }
-
-  if (out_coscale_kf != NULL) {
-    *out_coscale_kf =
-        (best_denom >= RESIZE_DYNAMIC_KF_COSCALE_MIN_DENOM &&
-         (pel_ratio <= 1.0 || is_highres_pan) &&
-         (is_uniform_noise ||
-          avg_ratio_arr[best_denom] <
-              RESIZE_DYNAMIC_KF_COSCALE_MAX_Q_NORM * base_subgop_thresh));
-  }
-
-  for (int f = 0; f < num_subgop_frames; ++f) {
-    free_frame_sharp_cache(&sharp_caches[f]);
-  }
   return best_denom;
 }
 
@@ -3706,7 +3032,9 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
 
   const uint8_t prev_denom = from_keyframe ? 0 : cpi->resize_dyn_prev_denom;
   const int half_n = total_valid_frames / 2;
-  const int can_split_halves = (total_valid_frames >= 8);
+  const int can_split_halves =
+      (oxcf->resize_cfg.resize_mode != RESIZE_DYNAMIC_SUBGOP &&
+       total_valid_frames >= 8);
   int check_half_split = 0;
 
   double avg_dist_arr[SCALE_NUMERATOR * 2 + 1] = { 0.0 };
@@ -4249,6 +3577,37 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
         AVMMAX(kf_q_thresh, RESIZE_DYN_LOWQP_ANISO_Q_MULT * base_thresh_pre);
   }
 
+  // In RESIZE_DYNAMIC_SUBGOP, preserve same-resolution inter prediction
+  // (TIP_FRAME_DIRECT, MFMV, WARP, GLOBALMV) across consecutive downscaled
+  // subgops within a closed GOP whenever holding the previous subgop's scale
+  // does not incur excessive resampling distortion (e.g. across a sharp cut).
+  if (oxcf->resize_cfg.resize_mode == RESIZE_DYNAMIC_SUBGOP && !from_keyframe) {
+    const uint8_t pah = cpi->resize_dyn_prev_aniso_h;
+    const uint8_t pav = cpi->resize_dyn_prev_aniso_v;
+    if ((pah > SCALE_NUMERATOR || pav > SCALE_NUMERATOR) &&
+        (chosen_L > SCALE_NUMERATOR || chosen_L_v > SCALE_NUMERATOR) &&
+        (chosen_L != pah || chosen_L_v != pav)) {
+      double dist_p = 0.0, ratio_p = 0.0;
+      int have_p = 0;
+      if (pah == pav && pah <= max_eval_d && d_eval[pah] && !d_pruned[pah]) {
+        ratio_p = avg_ratio_arr[pah];
+        have_p = 1;
+      } else {
+        have_p = eval_subgop_aniso_pair(&eval_ctx, pah, pav, 0, num_probes,
+                                        /*luma_only=*/0, &dist_p, &ratio_p);
+      }
+      const double lock_thresh = (full_thresh.seg_thresh > 0.0)
+                                     ? full_thresh.seg_thresh
+                                     : base_thresh_pre;
+      if (have_p &&
+          ratio_p < RESIZE_DYNAMIC_SUBGOP_GOP_LOCK_MAX_RATIO * lock_thresh) {
+        chosen_L = chosen_R = pah;
+        chosen_L_v = chosen_R_v = pav;
+        iso_R = (pah == pav) ? pah : cpi->resize_dyn_prev_denom;
+      }
+    }
+  }
+
   // On split subgops, align the midpoint internal ARF (ord[half_n - 1], disp=8)
   // with the right-half scale chosen_R so all right-half frames (disp=9..15)
   // retain same-resolution bi-prediction between ARF2 and ARF, and ARF2 shares
@@ -4300,9 +3659,17 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
                  RESIZE_DYNAMIC_KF_COSCALE_MIN_DENOM ||
          (chosen_L != chosen_L_v &&
           AVMMAX(chosen_L, chosen_L_v) >= SCALE_NUMERATOR + 2));
+    // In RESIZE_DYNAMIC_SUBGOP on >1080p content (pel_ratio >= 2.0), co-scale
+    // the keyframe whenever the first inter subgop downscales sufficiently so
+    // the closed GOP avoids a 2-4x larger native keyframe and cross-scale RPR.
+    const int subgop_highres_kf =
+        (oxcf->resize_cfg.resize_mode == RESIZE_DYNAMIC_SUBGOP &&
+         pel_ratio >= RESIZE_DYNAMIC_HIGHRES_PEL_RATIO);
     *out_coscale_kf =
-        (kf_area_ok && (pel_ratio <= 1.0 || allow_highres_coscale) &&
-         (is_uniform_noise || first_seg_ratio_at_chosen < kf_q_thresh));
+        (kf_area_ok &&
+         (subgop_highres_kf ||
+          ((pel_ratio <= 1.0 || allow_highres_coscale) &&
+           (is_uniform_noise || first_seg_ratio_at_chosen < kf_q_thresh))));
   }
 
   for (int k = 0; k < total_valid_frames; ++k) {
@@ -4599,8 +3966,8 @@ static uint8_t calculate_dynamic_causal_frame_scale(AV2_COMP *cpi) {
   return best_denom;
 }
 
-// Top-level scale decision for RESIZE_DYNAMIC (--resize-mode=3), keeping
-// RESIZE_DYNAMIC_SUBGOP (--resize-mode=7) 100% bit-exact.
+// Top-level scale decision shared by RESIZE_DYNAMIC (--resize-mode=3) and
+// RESIZE_DYNAMIC_SUBGOP (--resize-mode=7).
 static uint8_t calculate_dynamic_mode_resize_scale(AV2_COMP *cpi,
                                                    uint8_t *out_denom_v) {
   AV2_COMMON *const cm = &cpi->common;
@@ -4745,7 +4112,7 @@ uint8_t av2_predecide_dynamic_tf_resize_denom(
   const GF_GROUP *const gf_group = &cpi->gf_group;
   if (out_denom_v != NULL) *out_denom_v = SCALE_NUMERATOR;
 
-  if (oxcf->resize_cfg.resize_mode != RESIZE_DYNAMIC ||
+  if (!is_dynamic_resize_mode(oxcf->resize_cfg.resize_mode) ||
       is_stat_generation_stage(cpi) || is_lossless_requested(&oxcf->rc_cfg) ||
       oxcf->algo_cfg.enable_tpl_model ||
       cm->seq_params.single_picture_header_flag ||
@@ -4901,48 +4268,9 @@ static uint8_t calculate_next_resize_scale(AV2_COMP *cpi,
       }
       break;
     case RESIZE_DYNAMIC:
+    case RESIZE_DYNAMIC_SUBGOP:
       new_denom = calculate_dynamic_mode_resize_scale(cpi, &new_denom_v);
       has_custom_v = 1;
-      break;
-    case RESIZE_DYNAMIC_SUBGOP:
-      // On a closed-GOP keyframe, evaluate the upcoming first subgop's dynamic
-      // scale and co-scale the keyframe to that exact denominator when the
-      // subgop downscales to at least d >= 10 with low resampling distortion
-      // (preserving same-resolution TIP_FRAME_DIRECT, MFMV, and GLOBALMV across
-      // the GOP and avoiding cross-scale reference resampling); otherwise fall
-      // back to calculate_dynamic_resize_scale(). In AVM_Q mode without a
-      // separate keyframe overlay, lock cpi->resize_subgop_denom to sg0_denom
-      // when co-scaling holds so the first inter subgop matches the keyframe
-      // without duplicate resampling; otherwise leave resize_subgop_denom = 0
-      // so ARF_UPDATE evaluates using its temporally filtered altref buffer.
-      if (cpi->common.current_frame.frame_type == KEY_FRAME) {
-        int has_subgop = 0;
-        int coscale_kf = 0;
-        const uint8_t sg0_denom = calculate_dynamic_subgop_resize_scale(
-            cpi, /*from_keyframe=*/1, &has_subgop, &coscale_kf);
-        if (has_subgop && coscale_kf) {
-          new_denom = sg0_denom;
-          if (cpi->oxcf.rc_cfg.mode == AVM_Q &&
-              !cpi->gf_group.has_overlay_for_key_frame) {
-            cpi->resize_subgop_denom = sg0_denom;
-            cpi->resize_prev_subgop_denom = sg0_denom;
-          } else {
-            cpi->resize_subgop_denom = 0;
-            cpi->resize_prev_subgop_denom = 0;
-          }
-        } else {
-          new_denom = calculate_dynamic_resize_scale(cpi);
-          cpi->resize_subgop_denom = 0;
-          cpi->resize_prev_subgop_denom = 0;
-        }
-      } else {
-        if (cpi->resize_subgop_denom == 0) {
-          cpi->resize_subgop_denom = calculate_dynamic_subgop_resize_scale(
-              cpi, /*from_keyframe=*/0, NULL, NULL);
-          cpi->resize_prev_subgop_denom = cpi->resize_subgop_denom;
-        }
-        new_denom = cpi->resize_subgop_denom;
-      }
       break;
     case RESIZE_PATTERN:
       new_denom = is_low_delay_enc
