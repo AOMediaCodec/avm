@@ -296,6 +296,9 @@ const av2_codec_arg_definitions_t g_av2_codec_arg_defs = {
       "requirement around switch frames (0: disable refmvbank (default), "
       "1: keep refmvbank, disable BAWP/IntraBC after switch, "
       "2: disable OPFL refinement and RefineMV)"),
+  .sframe_refresh_all =
+      ARG_DEF(NULL, "sframe-refresh-all", 1,
+              "S-Frame refreshes all ref slots (0: off (default), 1: on)"),
   .enable_lcr =
       ARG_DEF(NULL, "enable-lcr", 1,
               "Enable layer config record (LCR) OBU (0: off (default), 1: on)"),

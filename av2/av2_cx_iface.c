@@ -1847,6 +1847,7 @@ static avm_codec_err_t set_encoder_config(AV2EncoderConfig *oxcf,
   kf_cfg->sframe_mode = cfg->sframe_mode;
   kf_cfg->sframe_type = cfg->sframe_type;
   kf_cfg->sframe_conformance_option = cfg->sframe_conformance_option;
+  kf_cfg->sframe_refresh_all = cfg->sframe_refresh_all;
   oxcf->unit_test_cfg.insert_sframe = extra_cfg->enable_sframe;
 
   kf_cfg->enable_keyframe_filtering = extra_cfg->enable_keyframe_filtering;
@@ -5155,6 +5156,7 @@ static const avm_codec_enc_cfg_t encoder_usage_cfg[] = {
       1,                           // sframe_mode
       0,                           // sframe_type
       0,                           // sframe_conformance_option
+      0,                           // sframe_refresh_all
       0,                           // monochrome
       0,                           // full_still_picture_hdr
       1,                           // enable_tcq
@@ -5292,6 +5294,7 @@ static const avm_codec_enc_cfg_t encoder_usage_cfg[] = {
       1,                           // sframe_mode
       0,                           // sframe_type
       0,                           // sframe_conformance_option
+      0,                           // sframe_refresh_all
       0,                           // monochrome
       0,                           // full_still_picture_hdr
       0,                           // enable_tcq
