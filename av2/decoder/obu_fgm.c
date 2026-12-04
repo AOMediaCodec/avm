@@ -95,8 +95,7 @@ static void read_film_grain_model(struct film_grain_model *fgm, int chroma_idc,
                          c == 0   ? "y"
                          : c == 1 ? "cb"
                                   : "cr");
-    }
-    if (fgm->fgm_points[c]) {
+    } else if (fgm->fgm_points[c]) {
       int point_value_increment_bits_minus1 = avm_rb_read_literal(rb, 3);
       int point_scaling_bits_minus5 = avm_rb_read_literal(rb, 2);
       int bitsIncr = point_value_increment_bits_minus1 + 1;
@@ -117,6 +116,15 @@ static void read_film_grain_model(struct film_grain_model *fgm, int chroma_idc,
                              c == 0   ? "y"
                              : c == 1 ? "cb"
                                       : "cr");
+        }
+        if (fgm->fgm_scaling_points[c][i][0] >= 256) {
+          avm_internal_error(error_info, AVM_CODEC_UNSUP_BITSTREAM,
+                             "First coordinate of the %s scaling function "
+                             "points (%d) exceeds 255.",
+                             c == 0   ? "y"
+                             : c == 1 ? "cb"
+                                      : "cr",
+                             fgm->fgm_scaling_points[c][i][0]);
         }
         fgm->fgm_scaling_points[c][i][1] = avm_rb_read_literal(rb, bitsScal);
       }
@@ -204,19 +212,23 @@ uint32_t read_fgm_obu(AV2Decoder *pbi, const int obu_tlayer_id,
                       struct avm_read_bit_buffer *rb) {
   const uint32_t saved_bit_offset = rb->bit_offset;
   int fgm_bit_map = avm_rb_read_literal(rb, MAX_FGM_NUM);
+  if (fgm_bit_map == 0) {
+    avm_internal_error(&pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
+                       "fgm_bit_map shall not be equal to 0.");
+  }
   if (*acc_fgm_id_bitmap & (uint32_t)fgm_bit_map) {
     avm_internal_error(
         &pbi->common.error, AVM_CODEC_INVALID_PARAM,
-        "fgm_bit_map(%d) overlaps the accumulated fgm_bit_map(%d)", fgm_bit_map,
-        acc_fgm_id_bitmap);
-  } else {
-    *acc_fgm_id_bitmap |= fgm_bit_map;
+        "fgm_bit_map(%d) overlaps the accumulated fgm_bit_map(%u)", fgm_bit_map,
+        *acc_fgm_id_bitmap);
   }
-  int fgm_chroma_idc = avm_rb_read_uvlc(rb);
+  uint32_t fgm_chroma_idc = avm_rb_read_uvlc(rb);
   if (fgm_chroma_idc >= NUM_CHROMA_FORMATS) {
     avm_internal_error(&pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
-                       "Invalid fgm_chroma_idc [%d].", fgm_chroma_idc);
+                       "Invalid fgm_chroma_idc [%u].", fgm_chroma_idc);
   }
+  if (pbi->common.error.error_code != AVM_CODEC_OK) return 0;
+  *acc_fgm_id_bitmap |= (uint32_t)fgm_bit_map;
   for (int j = 0; j < MAX_FGM_NUM; j++) {
     // This process overwrites the position(pbi->fg_list[fgm_id]) if the fgm_id
     // is the same.
@@ -226,9 +238,10 @@ uint32_t read_fgm_obu(AV2Decoder *pbi, const int obu_tlayer_id,
       pbi->fgm_list[fgm_id].fgm_id = fgm_id;
       pbi->fgm_list[fgm_id].fgm_mlayer_id = obu_mlayer_id;
       pbi->fgm_list[fgm_id].fgm_tlayer_id = obu_tlayer_id;
-      pbi->fgm_list[fgm_id].fgm_chroma_idc = fgm_chroma_idc;
-      read_film_grain_model(&pbi->fgm_list[fgm_id], fgm_chroma_idc, rb,
+      pbi->fgm_list[fgm_id].fgm_chroma_idc = (int)fgm_chroma_idc;
+      read_film_grain_model(&pbi->fgm_list[fgm_id], (int)fgm_chroma_idc, rb,
                             &pbi->common.error);
+      if (pbi->common.error.error_code != AVM_CODEC_OK) return 0;
     }
   }
   if (av2_check_trailing_bits(pbi, rb) != 0) {
