@@ -360,12 +360,9 @@ uint32_t av2_read_atlas_segment_info_obu(struct AV2Decoder *pbi,
     const int idx =
         AVMMIN(pbi->atlas_counter[obu_xLayer_id], MAX_NUM_ATLAS_SEG_ID - 1);
     atlas_params = &pbi->atlas_list[obu_xLayer_id][idx];
-    pbi->atlas_counter[obu_xLayer_id] =
-        AVMMIN(pbi->atlas_counter[obu_xLayer_id] + 1, MAX_NUM_ATLAS_SEG_ID);
     atlas_params->ats_basic_info = &atlas_params->ats_basic_info_s;
   }
 
-  atlas_params->valid = 1;
   atlas_params->obu_xlayer_id = obu_xLayer_id;
   atlas_params->atlas_segment_id = atlas_segment_id;
   int xAId = atlas_params->atlas_segment_id;
@@ -448,5 +445,10 @@ uint32_t av2_read_atlas_segment_info_obu(struct AV2Decoder *pbi,
   if (av2_check_trailing_bits(pbi, rb) != 0) {
     return 0;
   }
+  if (atlas_pos == -1) {
+    pbi->atlas_counter[obu_xLayer_id] =
+        AVMMIN(pbi->atlas_counter[obu_xLayer_id] + 1, MAX_NUM_ATLAS_SEG_ID);
+  }
+  atlas_params->valid = 1;
   return ((rb->bit_offset - saved_bit_offset + 7) >> 3);
 }
