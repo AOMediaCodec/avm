@@ -1647,7 +1647,9 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
   mi_params->free_mi = enc_free_mi;
   mi_params->setup_mi = enc_setup_mi;
   mi_params->set_mb_mi =
-      is_stat_generation_stage(cpi) ? stat_stage_set_mb_mi : enc_set_mb_mi;
+      is_stat_generation_stage(cpi)
+          ? stat_stage_set_mb_mi
+          : (oxcf->mode == REALTIME ? enc_set_mb_mi_rt : enc_set_mb_mi);
 
   mi_params->mi_alloc_bsize = BLOCK_4X4;
   cm->frame_filter_dictionary_stride = 0;
@@ -5599,8 +5601,10 @@ static int encode_frame_to_data_rate(AV2_COMP *cpi, size_t *size, uint8_t *dest,
       cpi->common.features.allow_screen_content_tools &&
       !frame_is_intra_only(cm)) {
     if (cpi->common.seq_params.force_integer_mv == 2) {
-      // Adaptive mode: see what previous frame encoded did
-      if (cpi->unscaled_last_source != NULL) {
+      // Adaptive mode: see what previous frame encoded did. Skipped when
+      // non-RD pickmode is active.
+      if (cpi->unscaled_last_source != NULL &&
+          !cpi->sf.rt_sf.use_nonrd_pickmode) {
         features->cur_frame_force_integer_mv = av2_is_integer_mv(
             cpi->source, cpi->unscaled_last_source, &cpi->force_intpel_info);
       } else {
