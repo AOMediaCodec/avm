@@ -1618,6 +1618,40 @@ typedef struct REALTIME_SPEED_FEATURES {
   // 0: Disabled
   // 1: Enabled
   int rtc_use_lt_ref;
+
+  // Use non-RD mode decision (av2_nonrd_pick_inter_mode_sb and
+  // av2_nonrd_pick_intra_mode):
+  // 0: Disabled (use full RD pickmode)
+  // 1: Enabled
+  int use_nonrd_pickmode;
+
+  // Hybrid intra mode search on intra frames when use_nonrd_pickmode is set:
+  // false: Always use av2_nonrd_pick_intra_mode
+  // true: Use pruned RD intra search on < 16x16 blocks and non-RD intra search
+  //       otherwise.
+  bool hybrid_intra_pickmode_nonrd;
+
+  // Preserve zero-motion-search secondary and long-term reference candidates
+  // (NEARMV/GLOBALMV on vbp_ref_frame and cyclic-refresh secondary/LTR refs)
+  // and tighten kZeroSad early-termination bounds in non-RD inter mode search:
+  // 0: Disabled
+  // 1: Enabled
+  int nonrd_preserve_sec_ref_zeromv;
+
+  // Gate per-candidate chroma predictor construction and RD modeling in
+  // non-RD pickmode using superblock and coding-block U/V SAD sensitivity:
+  // 0: Disabled (evaluate U/V on every candidate)
+  // 1: Standard sensitivity gating (recheck unchecked U/V on whole-block skip)
+  // 2: Apply 4:2:0 luma-to-chroma SAD scaling across all camera variance/motion
+  //    regimes and populate unchecked U/V RD stats on non-skipped winning inter
+  //    modes before intra comparison
+  int use_color_sensitivity_nonrd;
+
+  // Skip NEWMV motion search on stationary or spatially flat screen-content
+  // blocks in non-RD inter mode search:
+  // 0: Disabled
+  // 1: Enabled
+  int skip_newmv_flat_blocks_screen_nonrd;
 } REALTIME_SPEED_FEATURES;
 
 typedef struct LC_DEC_SPEED_FEATURES {

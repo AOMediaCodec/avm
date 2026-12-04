@@ -205,8 +205,8 @@ static void set_good_speed_feature_framesize_dependent(
   // 8x8 partition floor at 4k, and at 1080p from speed 1 on non-screen content;
   // 4x4 otherwise (see av2_enc_partition_floor()). Use eff_min on resized
   // anisotropic frames, clamped to the allocated mode-info grid granularity.
-  BLOCK_SIZE floor_bs =
-      av2_enc_partition_floor(speed, eff_min, eff_min, av2_is_strong_scc(cpi));
+  BLOCK_SIZE floor_bs = av2_enc_partition_floor(
+      speed, eff_min, eff_min, av2_is_strong_scc(cpi), /*is_realtime=*/false);
   if (floor_bs < cm->mi_params.mi_alloc_bsize) {
     floor_bs = cm->mi_params.mi_alloc_bsize;
   }
@@ -1273,6 +1273,35 @@ static void set_rt_speed_features_framesize_independent(
       sf->rt_sf.rtc_enable_bru = 1;
     }
   }
+
+  if (speed >= 7) {
+    // Keep speed 6 motion search settings on intra-only frames (used by
+    // IntraBC).
+    if (!frame_is_intra_only(&cpi->common)) {
+      if (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN ||
+          cpi->common.features.allow_screen_content_tools) {
+        // FAST_DIAMOND skips the multi-scale initial search and misses large
+        // displacements such as scrolling, so screen content keeps DIAMOND
+        // for all block sizes.
+        sf->mv_sf.search_method = DIAMOND;
+        sf->mv_sf.use_bsize_dependent_search_method = 0;
+      } else {
+        sf->mv_sf.search_method = DIAMOND;
+      }
+      sf->mv_sf.subpel_force_stop = QUARTER_PEL;
+      sf->mv_sf.subpel_search_method = SUBPEL_TREE_PRUNED_MORE;
+    }
+    sf->intra_sf.skip_intra_dip_search = true;
+    sf->intra_sf.intra_mode_prune_top = TOP_INTRA_MODEL_COUNT;
+    sf->tx_sf.tx_type_search.use_reduced_intra_txset = 1;
+    sf->rt_sf.use_nonrd_pickmode = 1;
+    sf->rt_sf.hybrid_intra_pickmode_nonrd = true;
+    sf->rt_sf.use_color_sensitivity_nonrd = 1;
+    if (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN) {
+      sf->intra_sf.intra_mode_prune_top = 3;
+      sf->rt_sf.skip_newmv_flat_blocks_screen_nonrd = 1;
+    }
+  }
 }
 
 static void set_speed_feature_params(AV2_COMP *cpi);
@@ -1284,10 +1313,12 @@ static void set_rt_speed_features_framesize_dependent(AV2_COMP *const cpi,
   const bool is_screen_content =
       cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN;
   if (speed >= 6) {
-    const bool is_lowres = cm->width * cm->height < 640 * 360;
+    const int64_t frame_pels = (int64_t)cm->width * cm->height;
+    const bool is_lowres = frame_pels < 640 * 360;
+    const bool is_le_720p = frame_pels <= 1280 * 720;
     const AQ_MODE aq_mode = cpi->oxcf.q_cfg.aq_mode;
     sf->rd_sf.optimize_coefficients = NO_TRELLIS_OPT;
-    if (speed == 6 && cpi->oxcf.algo_cfg.enable_trellis_quant &&
+    if (cpi->oxcf.algo_cfg.enable_trellis_quant &&
         !is_lossless_requested(&cpi->oxcf.rc_cfg) &&
         ((!is_screen_content &&
           (aq_mode == NO_AQ || aq_mode == CYCLIC_REFRESH_AQ)) ||
@@ -1311,6 +1342,20 @@ static void set_rt_speed_features_framesize_dependent(AV2_COMP *const cpi,
       }
     } else if (!is_screen_content) {
       sf->mv_sf.use_downsampled_sad = 1;
+    }
+    if (speed >= 7) {
+      const bool is_scr =
+          is_screen_content || cm->features.allow_screen_content_tools;
+      const bool is_cam = !is_scr;
+      const bool cam_le_720p = is_cam && is_le_720p;
+      if (!frame_is_intra_only(cm)) {
+        sf->mv_sf.subpel_force_stop = is_cam ? EIGHTH_PEL : QUARTER_PEL;
+      }
+      // Evaluate chroma uniformly across candidates on <= 720p camera to avoid
+      // asymmetric uv_dist (0 vs. > 0) biasing reference and mode selection.
+      sf->rt_sf.use_color_sensitivity_nonrd =
+          cam_le_720p ? 0 : (is_cam ? 2 : 1);
+      sf->rt_sf.nonrd_preserve_sec_ref_zeromv = is_cam ? 1 : 0;
     }
     set_speed_feature_params(cpi);
   }
@@ -1703,6 +1748,11 @@ static AVM_INLINE void init_rt_sf(REALTIME_SPEED_FEATURES *rt_sf) {
   rt_sf->prune_intrabc_on_keyframe = 0;
   rt_sf->rtc_enable_bru = 0;
   rt_sf->rtc_use_lt_ref = 0;
+  rt_sf->use_nonrd_pickmode = 0;
+  rt_sf->hybrid_intra_pickmode_nonrd = false;
+  rt_sf->nonrd_preserve_sec_ref_zeromv = 0;
+  rt_sf->use_color_sensitivity_nonrd = 0;
+  rt_sf->skip_newmv_flat_blocks_screen_nonrd = 0;
 }
 
 static AVM_INLINE void set_erp_speed_features_framesize_dependent(
@@ -2756,14 +2806,14 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
     }
   }
 
-  // Configure use_square_partition_only_threshold across Speeds 1..6 (A1..A5)
+  // Configure use_square_partition_only_threshold across Speeds 1+ (A1..A5)
   // retaining only the (Resolution, Speed) cells that pass per-speed
   // qualification bars.
   const int is_360p_or_larger = AVMMIN(cm->width, cm->height) >= 360;
   const int qindex_le_185 = cm->quant_params.base_qindex <= 185 + qindex_offset;
   const int qindex_ge_160 = cm->quant_params.base_qindex >= 160 + qindex_offset;
 
-  if (speed >= 1 && speed <= 6) {
+  if (speed >= 1 && (speed <= 6 || cpi->oxcf.mode == REALTIME)) {
     sf->part_sf.use_square_partition_only_threshold = BLOCK_LARGEST;
     if (speed == 1) {
       if (is_2160p_or_larger && !boosted && qindex_le_185) {
