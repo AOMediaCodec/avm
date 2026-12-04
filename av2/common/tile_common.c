@@ -277,6 +277,7 @@ void av2_get_uniform_tile_size(const AV2_COMMON *cm, int *w, int *h) {
 int av2_is_min_tile_width_satisfied(const AV2_COMMON *cm) {
   // Disable check if there is a single tile col in the frame
   if (cm->tiles.cols == 1) return 1;
+  if (cm->tiles.min_inner_width < 0) return 0;
 
   return (cm->tiles.min_inner_width << MI_SIZE_LOG2) >= 64;
 }

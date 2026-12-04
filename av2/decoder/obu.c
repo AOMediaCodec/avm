@@ -105,28 +105,32 @@ static void av2_validate_seq_conformance_window(
   const struct CropWindow *conf = &seq_params->conf;
   if (!conf->conf_win_enabled_flag) return;
 
-  if (conf->conf_win_left_offset >= seq_params->max_frame_width) {
+  if (conf->conf_win_left_offset < 0 ||
+      conf->conf_win_left_offset >= seq_params->max_frame_width) {
     avm_internal_error(
         error_info, AVM_CODEC_UNSUP_BITSTREAM,
         "Conformance window left offset %d exceeds max width %d\n",
         conf->conf_win_left_offset, seq_params->max_frame_width);
   }
 
-  if (conf->conf_win_right_offset >= seq_params->max_frame_width) {
+  if (conf->conf_win_right_offset < 0 ||
+      conf->conf_win_right_offset >= seq_params->max_frame_width) {
     avm_internal_error(
         error_info, AVM_CODEC_UNSUP_BITSTREAM,
         "Conformance window right offset %d exceeds max width %d\n",
         conf->conf_win_right_offset, seq_params->max_frame_width);
   }
 
-  if (conf->conf_win_top_offset >= seq_params->max_frame_height) {
+  if (conf->conf_win_top_offset < 0 ||
+      conf->conf_win_top_offset >= seq_params->max_frame_height) {
     avm_internal_error(
         error_info, AVM_CODEC_UNSUP_BITSTREAM,
         "Conformance window top offset %d exceeds max height %d\n",
         conf->conf_win_top_offset, seq_params->max_frame_height);
   }
 
-  if (conf->conf_win_bottom_offset >= seq_params->max_frame_height) {
+  if (conf->conf_win_bottom_offset < 0 ||
+      conf->conf_win_bottom_offset >= seq_params->max_frame_height) {
     avm_internal_error(
         error_info, AVM_CODEC_UNSUP_BITSTREAM,
         "Conformance window bottom offset %d exceeds max height %d\n",
@@ -585,10 +589,13 @@ static uint32_t read_sequence_header_obu(AV2Decoder *pbi, int xlayer_id,
     return 0;
   }
 
-  struct SequenceHeader *seq_params = &pbi->seq_list[xlayer_id][seq_header_id];
-  seq_params->seq_header_id = seq_header_id;
+  // Parse into a temporary SequenceHeader so failed/invalid sequence headers do
+  // not overwrite pbi->seq_list in place before validation completes.
+  struct SequenceHeader temp_seq_params;
+  memset(&temp_seq_params, 0, sizeof(temp_seq_params));
+  struct SequenceHeader *seq_params = &temp_seq_params;
+  seq_params->seq_header_id = (int)seq_header_id;
   seq_params->sh_from_leading = 0;
-  acc_sh_id_bitmap[xlayer_id] |= (1 << seq_header_id);
 
   seq_params->seq_profile_idc = av2_read_profile(rb);
   if (seq_params->seq_profile_idc >= MAX_PROFILES) {
@@ -759,6 +766,8 @@ static uint32_t read_sequence_header_obu(AV2Decoder *pbi, int xlayer_id,
     // cm->error.error_code is already set.
     return 0;
   }
+  pbi->seq_list[xlayer_id][seq_header_id] = temp_seq_params;
+  acc_sh_id_bitmap[xlayer_id] |= (1 << seq_header_id);
   if (pbi->decoder_model_verifier != NULL) {
     av2_decoder_model_verifier_on_sequence_header(pbi, xlayer_id,
                                                   (int)seq_header_id);
