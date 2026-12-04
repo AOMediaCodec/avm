@@ -474,14 +474,12 @@ AV2_INSTANTIATE_TEST_SUITE(AVxEncoderLrGdfThreadTest,
                            ::testing::Values(1), ::testing::Values(0));
 
 // Test cpu_used 0, 1, 3 and 5.
-// TODO(urvang): Once https://github.com/AOMediaCodec/avm/issues/79 is fixed,
-// change last parameter back to (0, 1) to re-enable unit tests with row-mt = 1.
 AV2_INSTANTIATE_TEST_SUITE(AVxEncoderThreadTestLarge,
                            ::testing::Values(::libavm_test::kTwoPassGood,
                                              ::libavm_test::kOnePassGood),
                            ::testing::Values(0, 1, 3, 5),
                            ::testing::Values(1, 6), ::testing::Values(1, 6),
-                           ::testing::Values(0));
+                           ::testing::Values(0, 1));
 
 // Counts the calls in the int that arg2 points to.
 int CountCallsHook(void *arg1, void *arg2) {
