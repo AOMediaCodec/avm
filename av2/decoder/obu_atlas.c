@@ -48,8 +48,6 @@ static uint32_t read_ats_region_info(struct AV2Decoder *pbi,
   atlas_reg_params->ats_num_region_rows_minus_1 = (int)num_region_rows_minus_1;
   const int num_regions_row = atlas_reg_params->ats_num_region_rows_minus_1 + 1;
   atlas_reg_params->ats_uniform_spacing_flag = avm_rb_read_bit(rb);
-  atlas_reg_params->AtlasWidth = 0;
-  atlas_reg_params->AtlasHeight = 0;
 
   if (!atlas_reg_params->ats_uniform_spacing_flag) {
     int64_t atlas_width = 0;
