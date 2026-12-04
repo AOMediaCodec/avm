@@ -13,7 +13,11 @@
 #include "av2/common/decoder_model.h"
 
 #include <limits.h>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#else
 #include <stdatomic.h>
+#endif
 #include <string.h>
 
 #include "avm_mem/avm_mem.h"
@@ -83,7 +87,57 @@ static _Thread_local int64_t rational_allocations_before_failure = -1;
 static _Thread_local bool rational_allocation_failed;
 static _Thread_local int64_t internal_allocations_before_failure = -1;
 static _Thread_local bool internal_allocation_failed;
-static atomic_uint_fast64_t rational_active_allocations = ATOMIC_VAR_INIT(0);
+
+#if defined(_MSC_VER)
+static __declspec(align(8)) volatile __int64 rational_active_allocations = 0;
+
+static void rational_active_allocations_increment(void) {
+#if defined(_M_IX86)
+  __int64 old_value;
+  do {
+    old_value =
+        _InterlockedCompareExchange64(&rational_active_allocations, 0, 0);
+  } while (_InterlockedCompareExchange64(&rational_active_allocations,
+                                         old_value + 1,
+                                         old_value) != old_value);
+#else
+  _InterlockedIncrement64(&rational_active_allocations);
+#endif
+}
+
+static void rational_active_allocations_decrement(void) {
+#if defined(_M_IX86)
+  __int64 old_value;
+  do {
+    old_value =
+        _InterlockedCompareExchange64(&rational_active_allocations, 0, 0);
+  } while (_InterlockedCompareExchange64(&rational_active_allocations,
+                                         old_value - 1,
+                                         old_value) != old_value);
+#else
+  _InterlockedDecrement64(&rational_active_allocations);
+#endif
+}
+
+static uint64_t rational_active_allocations_load(void) {
+  return (uint64_t)_InterlockedCompareExchange64(&rational_active_allocations,
+                                                 0, 0);
+}
+#else
+static atomic_uint_fast64_t rational_active_allocations = 0;
+
+static void rational_active_allocations_increment(void) {
+  atomic_fetch_add(&rational_active_allocations, 1);
+}
+
+static void rational_active_allocations_decrement(void) {
+  atomic_fetch_sub(&rational_active_allocations, 1);
+}
+
+static uint64_t rational_active_allocations_load(void) {
+  return atomic_load(&rational_active_allocations);
+}
+#endif
 
 // Allocation helpers distinguish unavailable memory from invalid arithmetic
 // so the model can report why a conformance decision could not be completed.
@@ -121,14 +175,14 @@ static void *rational_allocate(size_t size) {
   }
   void *const allocation = avm_malloc(size);
   if (allocation == NULL) rational_allocation_failed = true;
-  if (allocation != NULL) atomic_fetch_add(&rational_active_allocations, 1);
+  if (allocation != NULL) rational_active_allocations_increment();
   return allocation;
 }
 
 static void rational_deallocate(void *allocation) {
   if (allocation == NULL) return;
   avm_free(allocation);
-  atomic_fetch_sub(&rational_active_allocations, 1);
+  rational_active_allocations_decrement();
 }
 
 void av2_dm_rational_set_allocation_failure_after_for_testing(
@@ -144,7 +198,7 @@ void av2_dm_set_internal_allocation_failure_after_for_testing(
 }
 
 uint64_t av2_dm_rational_allocation_count_for_testing(void) {
-  return atomic_load(&rational_active_allocations);
+  return rational_active_allocations_load();
 }
 
 bool av2_dm_rational_last_failure_was_allocation(void) {
