@@ -1387,7 +1387,8 @@ int av2_temporal_filter(AV2_COMP *cpi, const int filter_frame_lookahead_idx,
     }
   }
 
-  if (use_resized_tf || cpi->oxcf.resize_cfg.resize_mode == RESIZE_DYNAMIC) {
+  if (use_resized_tf ||
+      is_dynamic_resize_mode(cpi->oxcf.resize_cfg.resize_mode)) {
     const int target_arf_w = frames[filter_frame_idx]->y_crop_width;
     const int target_arf_h = frames[filter_frame_idx]->y_crop_height;
     if (cpi->alt_ref_buffer.y_crop_width != target_arf_w ||
@@ -1416,7 +1417,7 @@ int av2_temporal_filter(AV2_COMP *cpi, const int filter_frame_lookahead_idx,
   const int is_key_frame = (filter_frame_lookahead_idx <= 0);
   const int fix_tf_geom =
       use_resized_tf ||
-      (cpi->oxcf.resize_cfg.resize_mode == RESIZE_DYNAMIC &&
+      (is_dynamic_resize_mode(cpi->oxcf.resize_cfg.resize_mode) &&
        (cm->width != frames[filter_frame_idx]->y_crop_width ||
         cm->height != frames[filter_frame_idx]->y_crop_height ||
         cpi->mv_search_params.search_site_cfg[SS_CFG_LOOKAHEAD][NSTEP].stride !=

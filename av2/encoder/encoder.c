@@ -1114,7 +1114,6 @@ static void init_config(struct AV2_COMP *cpi, AV2EncoderConfig *oxcf) {
   cpi->resize_scale_denom = SCALE_NUMERATOR;
   cpi->resize_scale_denom_v = SCALE_NUMERATOR;
   cpi->resize_subgop_denom = 0;
-  cpi->resize_prev_subgop_denom = 0;
   cpi->resize_dyn_gf_ready = 0;
   cpi->resize_dyn_prev_denom = 0;
   cpi->resize_dyn_prev_aniso_h = 0;
@@ -3322,7 +3321,7 @@ static void gdf_optimizer(AV2_COMP *cpi, AV2_COMMON *cm, GdfStripeBuf *bufs,
   // - At >= 720p coded area, apply two factors of s_q12 (~(8/d)^1.0) uniformly.
   // - Below 720p coded area, scale only the ~6-bit frame header by full
   //   Parseval s_q12^3 (~(8/d)^1.5) while keeping per-block flags at baseline.
-  if (cpi->oxcf.resize_cfg.resize_mode == RESIZE_DYNAMIC &&
+  if (is_dynamic_resize_mode(cpi->oxcf.resize_cfg.resize_mode) &&
       (cpi->resize_scale_denom > SCALE_NUMERATOR ||
        cpi->resize_scale_denom_v > SCALE_NUMERATOR) &&
       (cm->width < cpi->oxcf.frm_dim_cfg.width ||

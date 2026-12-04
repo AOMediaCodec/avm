@@ -139,7 +139,7 @@ static int prune_warp_delta_modes_level(int speed, int is_4k_or_larger) {
 static AVM_INLINE int get_sf_min_side(const AV2_COMP *cpi) {
   const AV2_COMMON *const cm = &cpi->common;
   const int raw_min = AVMMIN(cm->width, cm->height);
-  if (cpi->oxcf.resize_cfg.resize_mode == RESIZE_DYNAMIC &&
+  if (is_dynamic_resize_mode(cpi->oxcf.resize_cfg.resize_mode) &&
       cpi->resize_scale_denom != cpi->resize_scale_denom_v &&
       (cm->width < cpi->oxcf.frm_dim_cfg.width ||
        cm->height < cpi->oxcf.frm_dim_cfg.height)) {

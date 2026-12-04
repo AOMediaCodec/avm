@@ -437,7 +437,6 @@ void av2_gop_setup_structure(AV2_COMP *cpi) {
   cpi->resize_subgop_denom = 0;  // Reset subgop resize scale for new GF group.
   cpi->resize_dyn_gf_ready = 0;  // Reset lookahead GF scales for new GF group.
   if (key_frame) {
-    cpi->resize_prev_subgop_denom = 0;
     cpi->resize_dyn_prev_denom = 0;
     cpi->resize_dyn_have_ema_mc = 0;
     cpi->resize_dyn_have_ema_dist = 0;
