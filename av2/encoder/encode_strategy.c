@@ -1139,7 +1139,7 @@ static int denoise_and_encode(AV2_COMP *const cpi, uint8_t *const dest,
     cm->current_frame.frame_type = frame_params->frame_type;
     int tf_resize_denom_h = SCALE_NUMERATOR;
     uint8_t tf_resize_denom_v = SCALE_NUMERATOR;
-    if (oxcf->resize_cfg.resize_mode == RESIZE_DYNAMIC) {
+    if (is_dynamic_resize_mode(oxcf->resize_cfg.resize_mode)) {
       const FRAME_UPDATE_TYPE ut = gf_group->update_type[gf_group->index];
       const int is_unfiltered_intnl_arf =
           (ut == INTNL_ARF_UPDATE) &&

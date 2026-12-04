@@ -1400,7 +1400,7 @@ static int apply_resize_qp_offset(const AV2_COMP *cpi, int q, int *bottom_index,
   const int dv = cpi->resize_scale_denom_v;
   if (dh <= SCALE_NUMERATOR && dv <= SCALE_NUMERATOR) return q;
   int offset = av2_get_resize_qp_offset_hv(dh, dv);
-  if (cpi->oxcf.resize_cfg.resize_mode == RESIZE_DYNAMIC &&
+  if (is_dynamic_resize_mode(cpi->oxcf.resize_cfg.resize_mode) &&
       cpi->resize_dyn_base_qindex > 0) {
     const int q8_base =
         cpi->resize_dyn_base_qindex -

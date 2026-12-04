@@ -151,6 +151,10 @@ enum {
   RESIZE_MODES
 } UENUM1BYTE(RESIZE_MODE);
 
+static INLINE int is_dynamic_resize_mode(RESIZE_MODE resize_mode) {
+  return resize_mode == RESIZE_DYNAMIC || resize_mode == RESIZE_DYNAMIC_SUBGOP;
+}
+
 enum {
   SS_CFG_SRC = 0,
   SS_CFG_LOOKAHEAD = 1,
@@ -2934,22 +2938,14 @@ typedef struct AV2_COMP {
 
   /*!
    * Resize scale denominator chosen for the current subgop in
-   * RESIZE_RANDOM_SUBGOP and RESIZE_DYNAMIC_SUBGOP modes (0 if not yet chosen
-   * for the current subgop).
+   * RESIZE_RANDOM_SUBGOP mode (0 if not yet chosen for the current subgop).
    */
   uint8_t resize_subgop_denom;
 
   /*!
-   * Resize scale denominator chosen for the preceding subgop in the current
-   * closed GOP in RESIZE_DYNAMIC_SUBGOP mode (0 if none / reset at keyframe),
-   * used for Schmitt-trigger scale hysteresis across consecutive subgops.
-   */
-  uint8_t resize_prev_subgop_denom;
-
-  /*!
    * Non-zero if per-frame dynamic resize denominators in resize_dyn_gf_denom
-   * have been computed for the current lookahead GF group in RESIZE_DYNAMIC
-   * mode (reset to 0 at each new GF group and keyframe).
+   * have been computed for the current lookahead GF group in dynamic resize
+   * modes (reset to 0 at each new GF group and keyframe).
    */
   uint8_t resize_dyn_gf_ready;
 
