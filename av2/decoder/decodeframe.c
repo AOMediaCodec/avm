@@ -7659,14 +7659,15 @@ static int setup_sequence_header_id(AV2_COMMON *const cm,
                                     struct avm_read_bit_buffer *rb) {
   int seq_header_id_in_frame_header = -1;
   if (cm->cur_mfh_id == 0) {
-    seq_header_id_in_frame_header = avm_rb_read_uvlc(rb);
-    if (seq_header_id_in_frame_header >= MAX_SEQ_NUM) {
+    const uint32_t seq_header_id = avm_rb_read_uvlc(rb);
+    if (seq_header_id >= MAX_SEQ_NUM) {
       avm_internal_error(
           &cm->error, AVM_CODEC_CORRUPT_FRAME,
           "Unsupported Sequence Header ID in uncompressed_header()");
     }
+    seq_header_id_in_frame_header = (int)seq_header_id;
     cm->mfh_params[cm->cur_mfh_id].mfh_seq_header_id =
-        (int)seq_header_id_in_frame_header;
+        seq_header_id_in_frame_header;
   } else {
     if (!cm->mfh_valid[cm->cur_mfh_id]) {
       avm_internal_error(&cm->error, AVM_CODEC_CORRUPT_FRAME,
