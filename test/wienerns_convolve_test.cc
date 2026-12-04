@@ -202,8 +202,8 @@ class WienernsConvolveTest
 
   // Fills the taps. With 16-bit input the taps are kept small so that the C
   // sums stay inside 32 bits.
-  void MakeTaps(ACMRandom *rng, int tap_pattern, bool small) {
-    const int bits = small ? 8 : 11;
+  void MakeTaps(ACMRandom *rng, int tap_pattern, bool use_small_taps) {
+    const int bits = use_small_taps ? 8 : 11;
     const int tap_max = (1 << bits) - 1;
     const int tap_min = -(1 << bits);
     for (int k = 0; k < kNumFilterPos; ++k) {
@@ -295,11 +295,11 @@ class WienernsConvolveTest
     static const int kBitDepths[] = { 8, 10, 12 };
     for (int bd : kBitDepths) {
       for (int pattern = 0; pattern < num_patterns(); ++pattern) {
-        const bool small = pattern == kRandom16;
+        const bool use_small_taps = pattern == kRandom16;
         FillPlane(rng, &dgd_, stride_, pattern, bd);
         FillPlane(rng, &dgd2_, stride2_, pattern, bd);
         for (int tp = 0; tp < kNumTapPatterns; ++tp) {
-          MakeTaps(rng, tp, small);
+          MakeTaps(rng, tp, use_small_taps);
           Run(filter_, bd, row_begin, height, col_begin, width);
           Check(bd, row_begin, height, col_begin, width, what);
           if (HasFatalFailure()) return;
