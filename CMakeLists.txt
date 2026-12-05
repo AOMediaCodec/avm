@@ -584,8 +584,11 @@ if(CONFIG_AV2_ENCODER)
     string(
       CONCAT
         EXTRACT_TF_UPDATE_DEPS_CMAKE_CONFIG
-        "cd ${CMAKE_CURRENT_SOURCE_DIR}/third_party;"
-        "tar -xzf tensorflow.tar.gz; "
+        "set -e; "
+        "cd ${CMAKE_CURRENT_SOURCE_DIR}/third_party; "
+        "tar --exclude=tensorflow/.pylintrc "
+        "--exclude=tensorflow/tensorflow/tools/tf_sig_build_dockerfiles/devel.usertools/nvidia.bazelrc "
+        "-xzf tensorflow.tar.gz; "
         "cd tensorflow; "
         "patch -p1 < ../tensorflow-designated-initializers.patch; "
         "patch -p1 < ../tensorflow-elementwise.patch; "
@@ -605,43 +608,63 @@ if(CONFIG_AV2_ENCODER)
         "cp deps_cmake/xnnpack.cmake ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tensorflow/tensorflow/lite/tools/cmake/modules"
     )
 
-    execute_process(COMMAND bash -c "${EXTRACT_TF_UPDATE_DEPS_CMAKE_CONFIG}")
+    execute_process(COMMAND bash -c "${EXTRACT_TF_UPDATE_DEPS_CMAKE_CONFIG}"
+                    RESULT_VARIABLE EXTRACT_TF_RESULT)
+    if(NOT EXTRACT_TF_RESULT EQUAL 0)
+      message(
+        FATAL_ERROR
+          "Failed to extract or patch TensorFlow (${EXTRACT_TF_RESULT})")
+    endif()
     string(
-      CONCAT EXTRACT_DEPS_TO_BUILD
-             "cd ${CMAKE_CURRENT_SOURCE_DIR}/third_party; "
-             "tar -xzf abseil-cpp.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf eigen.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             # https://github.com/intel/ARM_NEON_2_x86_SSE commit 662a859
-             "tar -xzf neon2sse.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf xnnpack.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf ruy.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf farmhash.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf fft2d.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf gemmlowp.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf ml_dtypes.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf cpuinfo.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf protobuf.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf flatbuffers.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             # https://github.com/Maratyszcza/FP16 commit 3d2de18
-             "tar -xzf fp16.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf pthreadpool.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf psimd.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf FXdiv.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf benchmark.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf googletest.tar.gz -C ${CMAKE_BINARY_DIR}")
+      CONCAT
+        EXTRACT_DEPS_TO_BUILD
+        "set -e; "
+        "cd ${CMAKE_CURRENT_SOURCE_DIR}/third_party; "
+        "tar -xzf abseil-cpp.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf eigen.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        # https://github.com/intel/ARM_NEON_2_x86_SSE commit 662a859
+        "tar -xzf neon2sse.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar --exclude=XNNPACK/tools/xngen -xzf xnnpack.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf ruy.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf farmhash.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf fft2d.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf gemmlowp.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf ml_dtypes.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf cpuinfo.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf protobuf.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf flatbuffers.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        # https://github.com/Maratyszcza/FP16 commit 3d2de18
+        "tar -xzf fp16.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf pthreadpool.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf psimd.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf FXdiv.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf benchmark.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf googletest.tar.gz -C ${CMAKE_BINARY_DIR}")
 
-    execute_process(COMMAND bash -c "${EXTRACT_DEPS_TO_BUILD}")
+    execute_process(COMMAND bash -c "${EXTRACT_DEPS_TO_BUILD}"
+                    RESULT_VARIABLE EXTRACT_DEPS_RESULT)
+    if(NOT EXTRACT_DEPS_RESULT EQUAL 0)
+      message(
+        FATAL_ERROR
+          "Failed to extract TFLite dependencies (${EXTRACT_DEPS_RESULT})")
+    endif()
 
     # Patch in this commit.
     # https://github.com/abseil/abseil-cpp/commit/809e5de7b92950849289236a5a09e9cb4f32c7b9
     string(
       CONCAT
         APPLY_PATCH_ABSEIL_CPP
-        "cd ${CMAKE_BINARY_DIR}/abseil-cpp;"
+        "set -e; "
+        "cd ${CMAKE_BINARY_DIR}/abseil-cpp; "
         "patch -p1 < ${CMAKE_CURRENT_SOURCE_DIR}/third_party/abseil-cpp-add-include.patch; "
     )
 
-    execute_process(COMMAND bash -c "${APPLY_PATCH_ABSEIL_CPP}")
+    execute_process(COMMAND bash -c "${APPLY_PATCH_ABSEIL_CPP}"
+                    RESULT_VARIABLE APPLY_PATCH_ABSEIL_RESULT)
+    if(NOT APPLY_PATCH_ABSEIL_RESULT EQUAL 0)
+      message(
+        FATAL_ERROR "Failed to patch abseil-cpp (${APPLY_PATCH_ABSEIL_RESULT})")
+    endif()
 
     set(FP16_SOURCE_DIR ${CMAKE_BINARY_DIR}/fp16)
     set(PTHREADPOOL_SOURCE_DIR ${CMAKE_BINARY_DIR}/pthreadpool)
