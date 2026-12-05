@@ -704,6 +704,12 @@ if(CONFIG_AV2_ENCODER)
     # Disable some noisy warnings in tflite
     if(MSVC)
       target_compile_options(tensorflow-lite PRIVATE /W0 /wd4267 /WX-)
+      # Upstream TFLite relies on weak symbols for DumpArenaInfo, which triggers
+      # LNK4006 in lib.exe on MSVC static builds.
+      set_property(
+        TARGET tensorflow-lite
+        APPEND
+        PROPERTY STATIC_LIBRARY_OPTIONS /IGNORE:4006)
     else()
       target_compile_options(tensorflow-lite PRIVATE -w)
     endif()
