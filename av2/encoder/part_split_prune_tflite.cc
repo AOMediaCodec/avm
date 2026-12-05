@@ -174,7 +174,7 @@ static void get_input_order(tflite::Interpreter *interpreter, uint8_t *order) {
     try {
       auto value = order_lut.at(input_tensor->name);
       order[value] = input_index;
-    } catch (const std::out_of_range &oor) {
+    } catch (const std::out_of_range &) {
       std::cout << "Model with unsupported input name: " << input_tensor->name
                 << std::endl;
       exit(-1);

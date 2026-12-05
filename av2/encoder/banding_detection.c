@@ -295,7 +295,7 @@ static inline void cambi_histogram_sub_edge(uint16_t *histograms,
                                             int i, int j, int width,
                                             ptrdiff_t stride, uint16_t pad_size,
                                             const uint16_t num_diffs) {
-  const long int index = (i - pad_size - 1) * stride + j;
+  const ptrdiff_t index = (i - pad_size - 1) * stride + j;
   if (mask[index]) {
     uint16_t val = image[index] + num_diffs;
     decrement_range(&histograms[val * width], AVMMAX(j - pad_size, 0),
@@ -308,7 +308,7 @@ static inline void cambi_histogram_sub(uint16_t *histograms,
                                        const uint16_t *mask, int i, int j,
                                        int width, ptrdiff_t stride,
                                        uint16_t pad_size, uint16_t num_diffs) {
-  const long int index = (i - pad_size - 1) * stride + j;
+  const ptrdiff_t index = (i - pad_size - 1) * stride + j;
   if (mask[index]) {
     uint16_t val = image[index] + num_diffs;
     decrement_range(&histograms[val * width], j - pad_size, j + pad_size + 1);
@@ -320,7 +320,7 @@ static inline void cambi_histogram_add_edge(uint16_t *histograms,
                                             int i, int j, int width,
                                             ptrdiff_t stride, uint16_t pad_size,
                                             const uint16_t num_diffs) {
-  const long int index = (i + pad_size) * stride + j;
+  const ptrdiff_t index = (i + pad_size) * stride + j;
   if (mask[index]) {
     const uint16_t val = image[index] + num_diffs;
     increment_range(&histograms[val * width], AVMMAX(j - pad_size, 0),
@@ -333,7 +333,7 @@ static inline void cambi_histogram_add(uint16_t *histograms,
                                        const uint16_t *mask, int i, int j,
                                        int width, ptrdiff_t stride,
                                        uint16_t pad_size, uint16_t num_diffs) {
-  const long int index = (i + pad_size) * stride + j;
+  const ptrdiff_t index = (i + pad_size) * stride + j;
   if (mask[index]) {
     const uint16_t val = image[index] + num_diffs;
     increment_range(&histograms[val * width], j - pad_size, j + pad_size + 1);
@@ -343,7 +343,7 @@ static inline void cambi_histogram_add(uint16_t *histograms,
 static inline void cambi_histogram_add_edge_first_pass(
     uint16_t *histograms, uint16_t *image, uint16_t *mask, int i, int j,
     int width, ptrdiff_t stride, uint16_t pad_size, const uint16_t num_diffs) {
-  const long int index = i * stride + j;
+  const ptrdiff_t index = i * stride + j;
   if (mask[index]) {
     const uint16_t val = image[index] + num_diffs;
     increment_range(&histograms[val * width], AVMMAX(j - pad_size, 0),
@@ -354,7 +354,7 @@ static inline void cambi_histogram_add_edge_first_pass(
 static inline void cambi_histogram_add_first_pass(
     uint16_t *histograms, uint16_t *image, uint16_t *mask, int i, int j,
     int width, ptrdiff_t stride, uint16_t pad_size, const uint16_t num_diffs) {
-  const long int index = i * stride + j;
+  const ptrdiff_t index = i * stride + j;
   if (mask[index]) {
     const uint16_t val = image[index] + num_diffs;
     increment_range(&histograms[val * width], j - pad_size, j + pad_size + 1);
@@ -415,7 +415,7 @@ static void calculate_c_values(Av2BandDetectInfo *dbi, int width, int height) {
   const uint16_t pad_size = window_size >> 1;
   const uint16_t num_bins = 1024 + 2 * num_diffs;
 
-  memset(c_values, 0.0, sizeof(float) * width * height);
+  memset(c_values, 0, sizeof(float) * width * height);
 
   // Use a histogram for each pixel in width
   // histograms[i * width + j] accesses the j'th histogram, i'th value

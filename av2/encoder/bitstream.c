@@ -7063,14 +7063,14 @@ static int av2_pack_bitstream_internal(AV2_COMP *const cpi, uint8_t *dst,
         obu_header.type = OBU_METADATA_GROUP;
         obu_header_size = av2_write_obu_header(obu_header.type, 0, 0, data);
         obu_payload_size = 0;
-        obu_payload_size += av2_write_metadata_group_header(
+        obu_payload_size += (uint32_t)av2_write_metadata_group_header(
             data + obu_header_size, arr.sz, &metadata_base);
         if (write_raw_frame_hash)
-          obu_payload_size += av2_write_frame_hash_metadata(
+          obu_payload_size += (uint32_t)av2_write_frame_hash_metadata(
               cpi, data + obu_header_size + obu_payload_size, NULL,
               &obu_header);
         if (write_grain_frame_hash)
-          obu_payload_size += av2_write_frame_hash_metadata(
+          obu_payload_size += (uint32_t)av2_write_frame_hash_metadata(
               cpi, data + obu_header_size + obu_payload_size, grain_params,
               &obu_header);
 
@@ -7176,9 +7176,9 @@ static int av2_pack_bitstream_internal(AV2_COMP *const cpi, uint8_t *dst,
       obu_header.type = OBU_METADATA_GROUP;
       obu_header_size = av2_write_obu_header(obu_header.type, 0, 0, data);
       obu_payload_size = 0;
-      obu_payload_size += av2_write_metadata_group_header(
+      obu_payload_size += (uint32_t)av2_write_metadata_group_header(
           data + obu_header_size, arr.sz, &metadata_base);
-      obu_payload_size += write_scan_type_metadata(
+      obu_payload_size += (uint32_t)write_scan_type_metadata(
           cpi, data + obu_header_size + obu_payload_size, &obu_header, 0);
 
       // trailing bits

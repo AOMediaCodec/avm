@@ -46,7 +46,7 @@ TEST(EC_TEST, random_ec_test_Large) {
     unsigned *fts;
     unsigned *data;
     unsigned *mode;
-    unsigned long *tell;
+    uint64_t *tell;
     unsigned *enc_method;
     int j;
     sz = rand() / ((RAND_MAX >> (rand() % 9U)) + 1U);
@@ -54,7 +54,7 @@ TEST(EC_TEST, random_ec_test_Large) {
     fts = (unsigned *)malloc(sz * sizeof(*fts));
     data = (unsigned *)malloc(sz * sizeof(*data));
     mode = (unsigned *)malloc(sz * sizeof(*mode));
-    tell = (unsigned long *)malloc((sz + 1) * sizeof(*tell));
+    tell = (uint64_t *)malloc((sz + 1) * sizeof(*tell));
     enc_method = (unsigned *)malloc(sz * sizeof(*enc_method));
     avm_od_ec_enc_reset(&enc);
     tell[0] = avm_od_ec_enc_tell_frac(&enc);
@@ -116,8 +116,8 @@ TEST(EC_TEST, random_ec_test_Large) {
     EXPECT_EQ(avm_od_ec_dec_tell_frac(&dec), tell[0])
         << "avm_od_ec_dec_tell() mismatch between encoder and decoder "
            "at symbol 0: "
-        << (unsigned long)avm_od_ec_dec_tell_frac(&dec) << " instead of "
-        << tell[0] << " (Random seed: " << seed << ").\n";
+        << avm_od_ec_dec_tell_frac(&dec) << " instead of " << tell[0]
+        << " (Random seed: " << seed << ").\n";
     for (j = 0; j < sz; j++) {
       int dec_method;
       unsigned int sym = data[j] + 1;  // Initialize sym to an invalid value.
@@ -163,9 +163,8 @@ TEST(EC_TEST, random_ec_test_Large) {
       EXPECT_EQ(avm_od_ec_dec_tell_frac(&dec), tell[j + 1])
           << "avm_od_ec_dec_tell() mismatch between encoder and "
              "decoder at symbol "
-          << j + 1 << ": " << (unsigned long)avm_od_ec_dec_tell_frac(&dec)
-          << " instead of " << tell[j + 1] << " (Random seed: " << seed
-          << ").\n";
+          << j + 1 << ": " << avm_od_ec_dec_tell_frac(&dec) << " instead of "
+          << tell[j + 1] << " (Random seed: " << seed << ").\n";
     }
     free(enc_method);
     free(tell);
