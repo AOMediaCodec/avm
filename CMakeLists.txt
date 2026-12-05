@@ -702,9 +702,14 @@ if(CONFIG_AV2_ENCODER)
     set(CMAKE_MESSAGE_LOG_LEVEL ${OLD_CMAKE_MESSAGE_LOG_LEVEL})
 
     # Disable some noisy warnings in tflite
-    target_compile_options(tensorflow-lite PRIVATE -w)
-    include_directories(${AVM_ROOT}/third_party/tensorflow)
-    include_directories("${CMAKE_CURRENT_BINARY_DIR}/flatbuffers/include/")
+    if(MSVC)
+      target_compile_options(tensorflow-lite PRIVATE /W0 /wd4267 /WX-)
+    else()
+      target_compile_options(tensorflow-lite PRIVATE -w)
+    endif()
+    include_directories(SYSTEM ${AVM_ROOT}/third_party/tensorflow)
+    include_directories(SYSTEM
+                        "${CMAKE_CURRENT_BINARY_DIR}/flatbuffers/include/")
     add_dependencies(avm_av2_common tensorflow-lite)
     if(NOT BUILD_SHARED_LIBS)
       target_compile_definitions(avm_av2_encoder
@@ -727,18 +732,32 @@ if(CONFIG_AV2_ENCODER)
         break()
       endif()
     endwhile()
-    # Suppress the warnings for each target defined in the dependecy
-    # directories.
+    # Suppress warnings for each target defined in the dependency directories
+    # and mark their exported headers as SYSTEM so third-party header warnings
+    # do not leak into AVM targets without suppressing warnings on AVM targets.
     foreach(DEP_DIR ${ALL_DEP_DIRS})
       get_directory_property(DEP_TARGETS DIRECTORY ${DEP_DIR}
                                                    BUILDSYSTEM_TARGETS)
       foreach(DEP_TARGET ${DEP_TARGETS})
         get_target_property(DEP_TYPE ${DEP_TARGET} TYPE)
-        if(${DEP_TYPE} STREQUAL "INTERFACE_LIBRARY")
-          target_compile_options(${DEP_TARGET} INTERFACE -w)
-        elseif(NOT (${DEP_TYPE} STREQUAL "UTILITY"))
+        if(${DEP_TYPE} STREQUAL "UTILITY")
           # There is a custom UTILITY type, so do not deal with it.
-          target_compile_options(${DEP_TARGET} PUBLIC -w)
+          continue()
+        endif()
+        get_target_property(DEP_INCLUDES ${DEP_TARGET}
+                            INTERFACE_INCLUDE_DIRECTORIES)
+        if(DEP_INCLUDES)
+          set_property(
+            TARGET ${DEP_TARGET}
+            APPEND
+            PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES ${DEP_INCLUDES})
+        endif()
+        if(NOT (${DEP_TYPE} STREQUAL "INTERFACE_LIBRARY"))
+          if(MSVC)
+            target_compile_options(${DEP_TARGET} PRIVATE /W0 /WX-)
+          else()
+            target_compile_options(${DEP_TARGET} PRIVATE -w)
+          endif()
         endif()
       endforeach()
     endforeach()
