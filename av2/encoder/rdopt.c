@@ -1384,7 +1384,8 @@ static int64_t handle_newmv(const AV2_COMP *const cpi, MACROBLOCK *const x,
         *rate_mv =
             args->single_newmv_rate[pb_mv_precision][ref_mv_idx][refs[0]];
         return 0;
-      }
+      } else if (cpi->sf.inter_sf.reuse_mv_for_warp_newmv)
+        return INT64_MAX;
     }
 
     const int ref_idx = 0;
@@ -10466,6 +10467,9 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
          this_mode == JOINT_NEWMV_OPTFLOW))
       continue;
     if (is_joint_mvd_coding_mode(this_mode) && enable_joint_mvd == 0) continue;
+    if (inter_sf->skip_near_new_mv_modes &&
+        (this_mode == NEW_NEARMV || this_mode == NEAR_NEWMV))
+      continue;
 
     if (bru_enabled) {
       assert(xd->sbi->sb_active_mode == BRU_ACTIVE_SB);
