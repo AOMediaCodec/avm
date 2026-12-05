@@ -767,8 +767,8 @@ TEST(DecoderModelSymbolCountTest, TruncatedUnaryCountsEachLiteralBit) {
 }
 
 TEST(DecoderModelSymbolCountTest, IndependentReadersAreThreadLocal) {
-  constexpr int kThreads = 8;
-  constexpr int kIterations = 100;
+  static constexpr int kThreads = 8;
+  static constexpr int kIterations = 100;
   std::vector<int> results(kThreads, 0);
   std::vector<std::thread> threads;
   for (int i = 0; i < kThreads; ++i) {

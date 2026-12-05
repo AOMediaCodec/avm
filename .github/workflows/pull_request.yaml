@@ -205,6 +205,86 @@ jobs:
       container-image: ${{ needs.vars.outputs.container-image }}
       container-image-multilib: ${{ needs.vars.outputs.container-image-multilib }}
 
+  build-x86_64-windows-msvc:
+    name: Build (x86_64-windows-msvc)
+    timeout-minutes: 90
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    strategy:
+      fail-fast: false
+      matrix:
+        build-type:
+          - Release
+          - Debug
+    env:
+      BUILD_TYPE: ${{ matrix.build-type }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 50
+          lfs: true
+          persist-credentials: false
+
+      - name: Install yasm
+        run: |
+          choco install yasm --no-progress -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:ChocolateyInstall "bin")
+
+      - name: Verify tools
+        run: |
+          cmake --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          yasm --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          perl --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Configure
+        run: |
+          cmake -S . -B avm_build -G "Visual Studio 17 2022" -A x64 -DENABLE_DOCS=0
+
+      - name: Build
+        run: |
+          cmake --build avm_build --config $env:BUILD_TYPE -j
+
+  build-arm64-macos-clang:
+    name: Build (arm64-macos-clang)
+    timeout-minutes: 90
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        build-type:
+          - Release
+          - Debug
+    env:
+      BUILD_TYPE: ${{ matrix.build-type }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 50
+          lfs: true
+          persist-credentials: false
+
+      - name: Verify tools
+        run: |
+          xcodebuild -version
+          clang --version
+          cmake --version
+          ninja --version
+          perl --version
+
+      - name: Configure
+        run: |
+          cmake -S . -B avm_build -G Ninja -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" -DENABLE_DOCS=0
+
+      - name: Build
+        run: |
+          cmake --build avm_build --parallel
+
   example-test-x86_64-gcc:
     name: Example Test (x86_64-gcc)
     needs:
