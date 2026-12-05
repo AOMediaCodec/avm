@@ -498,9 +498,10 @@ int main(int argc, const char *argv[]) {
 
   // Multiplex TUs of multi-streams
   int num_tu_read = 1;
-  int num_total_tus = 0;
+#if PRINT_TU_INFO
   int unit_number[AVM_MAX_NUM_STREAMS];
   for (int i = 0; i < num_streams; ++i) unit_number[i] = 0;
+#endif  // PRINT_TU_INFO
 
   if (separate_tu) {
     // Legacy path: one output TU per input TU, round-robin
@@ -522,8 +523,8 @@ int main(int argc, const char *argv[]) {
 #if PRINT_TU_INFO
           printf("  TU overhead:    %d\n", obu_overhead_current_unit);
           printf("  TU total:    %ld\n", unit_size);
-#endif  // PRINT_TU_INFO
           ++unit_number[i];
+#endif  // PRINT_TU_INFO
           ++num_tu_read;
         }
       }
@@ -566,7 +567,9 @@ int main(int argc, const char *argv[]) {
               WriteStreamOBUs(input_ctx[i].unit_buffer,
                               static_cast<int>(unit_size), stream_ids[i]);
 
+#if PRINT_TU_INFO
           ++unit_number[i];
+#endif  // PRINT_TU_INFO
           ++num_tu_read;
         }
       }
@@ -581,8 +584,9 @@ int main(int argc, const char *argv[]) {
     }
   }
 
-  for (int i = 0; i < num_streams; ++i) num_total_tus += unit_number[i];
 #if PRINT_TU_INFO
+  int num_total_tus = 0;
+  for (int i = 0; i < num_streams; ++i) num_total_tus += unit_number[i];
   printf("  Total number of TUs: %d\n\n", num_total_tus);
   for (int i = 0; i < num_streams; ++i)
     printf("  Number of TUs with stream ID %d: %d\n", stream_ids[i],
