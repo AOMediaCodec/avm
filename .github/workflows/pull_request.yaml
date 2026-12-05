@@ -244,7 +244,7 @@ jobs:
 
       - name: Configure
         run: |
-          cmake -S . -B avm_build -G "Visual Studio 17 2022" -A x64 -DENABLE_DOCS=0
+          cmake -S . -B avm_build -G "Visual Studio 17 2022" -A x64 -DENABLE_DOCS=0 -DENABLE_WERROR=1
 
       - name: Build
         run: |
@@ -279,7 +279,7 @@ jobs:
 
       - name: Configure
         run: |
-          cmake -S . -B avm_build -G Ninja -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" -DENABLE_DOCS=0
+          cmake -S . -B avm_build -G Ninja -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" -DENABLE_DOCS=0 -DENABLE_WERROR=1
 
       - name: Build
         run: |
