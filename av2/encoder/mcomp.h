@@ -14,6 +14,7 @@
 #define AVM_AV2_ENCODER_MCOMP_H_
 
 #include "av2/common/mv.h"
+#include "av2/common/mvref_common.h"
 #include "av2/encoder/block.h"
 #include "av2/common/reconinter.h"
 
@@ -175,6 +176,8 @@ enum {
   WARP_SEARCH_METHODS
 } UENUM1BYTE(WARP_SEARCH_METHOD);
 
+struct IntraBcFullpelDvBounds;
+
 // This struct holds fullpixel motion search parameters that should be constant
 // during the search
 typedef struct {
@@ -211,6 +214,7 @@ typedef struct {
   int fine_search_interval;
 
   int is_intra_mode;
+  const struct IntraBcFullpelDvBounds *ibc_bounds;
 
   // For calculating mv cost
   MV_COST_PARAMS mv_cost_params;
@@ -736,6 +740,178 @@ static INLINE int av2_enc_is_dv_valid(const MV dv, const AV2_COMMON *cm,
       !rowmt_dv_ready(dv, xd, mi_row, mi_col, bsize, mib_size_log2))
     return 0;
   return av2_is_dv_valid(dv, cm, xd, mi_row, mi_col, bsize, mib_size_log2);
+}
+
+// Block-invariant bounds precomputed once per block so full-pel IntraBC
+// search can validate each candidate DV without re-deriving tile,
+// row-MT, BRU, chroma-base, and wavefront geometry on every site.
+typedef struct IntraBcFullpelDvBounds {
+  // Outer valid (dr, dc) box: tile + sub-8x8 chroma limits, further tightened
+  // when only local or only global IntraBC is active.
+  FullMvLimits bounds;
+  // Local IntraBC box (only needed separately when both local & global run).
+  FullMvLimits local_bounds;
+
+  uint8_t use_local;
+  uint8_t use_global;
+  uint8_t rowmt_ibc_restrict;
+  uint8_t sb_size_log2;
+  uint8_t local_num_left_sb;
+  // For 256x256 SBs, (curr_quad - prev_quad) in 128x128-quadrant units.
+  int8_t local_256_prev_col_off;
+  int8_t local_256_prev_row_off;
+  int rowmt_dr_thresh;
+  int rowmt_bot_y_m1;
+  int rowmt_cur_sb_row_m1;
+  int rowmt_dc_max_base;
+
+  int local_act_top_y;
+  int local_act_left_x;
+  int local_bw;
+  int local_bh;
+  int local_is_mi_coded_stride;
+  const unsigned char *local_is_mi_coded_map;
+
+  // Global IntraBC linear wavefront limit:
+  //   dc < global_dc_limit_row0 - global_dc_limit_step * src_sb_row.
+  int global_dr_max;
+  int global_bot_y_m1;
+  int global_dc_limit_row0;
+  int global_dc_limit_step;
+
+#ifndef NDEBUG
+  // Block context retained in debug builds for parity assertion.
+  const AV2_COMMON *cm;
+  const MACROBLOCKD *xd;
+  int mi_row;
+  int mi_col;
+  BLOCK_SIZE bsize;
+  int mib_size_log2;
+#endif
+} IntraBcFullpelDvBounds;
+
+void av2_init_intrabc_fullpel_dv_bounds(IntraBcFullpelDvBounds *b,
+                                        const AV2_COMMON *cm,
+                                        const MACROBLOCKD *xd, int mi_row,
+                                        int mi_col, BLOCK_SIZE bsize,
+                                        int mib_size_log2);
+
+// Validates local IntraBC circular-buffer occupancy (is_mi_coded and
+// collocated-slot non-overlap) for a DV already inside b->local_bounds.
+// Force-inlined so full-pel search loops do not emit out-of-line calls.
+static AVM_FORCE_INLINE int is_local_dv_coded(const IntraBcFullpelDvBounds *b,
+                                              int dr, int dc) {
+  const int act_left_x = b->local_act_left_x;
+  const int act_top_y = b->local_act_top_y;
+  const int src_left_x = act_left_x + dc;
+  const int src_top_y = act_top_y + dr;
+  const int src_right_x = src_left_x + b->local_bw - 1;
+  const int src_bottom_y = src_top_y + b->local_bh - 1;
+  const int sb_size_log2 = b->sb_size_log2;
+
+  int tl_same_ref = -1;
+  int br_same_ref;
+  int src_colo_left_x = src_left_x;
+  int src_colo_top_y = src_top_y;
+  int src_colo_right_x = src_right_x;
+  int src_colo_bottom_y = src_bottom_y;
+  if (sb_size_log2 <= (mi_size_wide_log2[BLOCK_128X128] + MI_SIZE_LOG2)) {
+    const int sb_off =
+        (act_left_x >> sb_size_log2) - (src_left_x >> sb_size_log2);
+    br_same_ref = (src_right_x >> sb_size_log2) == (act_left_x >> sb_size_log2);
+    if (sb_off == 0) {
+      tl_same_ref = 1;
+    } else if (sb_off == b->local_num_left_sb) {
+      tl_same_ref = 0;
+      src_colo_left_x += sb_off * (1 << sb_size_log2);
+      src_colo_right_x += sb_off * (1 << sb_size_log2);
+    }
+  } else {
+    assert(sb_size_log2 == (mi_size_wide_log2[BLOCK_256X256] + MI_SIZE_LOG2));
+    const int ref_log2 = mi_size_wide_log2[BLOCK_128X128] + MI_SIZE_LOG2;
+    const int off_l = (act_left_x >> ref_log2) - (src_left_x >> ref_log2);
+    const int off_r = (act_left_x >> ref_log2) - (src_right_x >> ref_log2);
+    const int off_t = (act_top_y >> ref_log2) - (src_top_y >> ref_log2);
+    const int off_b = (act_top_y >> ref_log2) - (src_bottom_y >> ref_log2);
+    src_colo_left_x += off_l * (1 << ref_log2);
+    src_colo_right_x += off_l * (1 << ref_log2);
+    src_colo_top_y += off_t * (1 << ref_log2);
+    src_colo_bottom_y += off_t * (1 << ref_log2);
+    if ((off_l | off_r | off_t | off_b) == 0) {
+      tl_same_ref = 1;
+      br_same_ref = 1;
+    } else {
+      // A reference starting in the previous 128x128 quadrant may cross into
+      // the current quadrant only across a shared edge, never diagonally.
+      const int px = b->local_256_prev_col_off;
+      const int py = b->local_256_prev_row_off;
+      if (off_l != px || off_t != py ||
+          (off_r != px && !(px == 1 && py == 0 && off_r == 0)) ||
+          (off_b != py && !(px == 0 && py == 1 && off_b == 0))) {
+        return 0;
+      }
+      tl_same_ref = 0;
+      br_same_ref = (off_r == 0 && off_b == 0);
+    }
+  }
+
+  const int sb_mi_mask = (1 << (sb_size_log2 - MI_SIZE_LOG2)) - 1;
+  const int stride = b->local_is_mi_coded_stride;
+  const unsigned char *const coded = b->local_is_mi_coded_map;
+  if (tl_same_ref >= 0) {
+    const int lt_pos =
+        ((src_colo_top_y >> MI_SIZE_LOG2) & sb_mi_mask) * stride +
+        ((src_colo_left_x >> MI_SIZE_LOG2) & sb_mi_mask);
+    if (tl_same_ref == 1) {
+      if (coded[lt_pos] == 0) return 0;
+    } else {
+      if (coded[lt_pos] != 0) return 0;
+      if (is_two_blk_overlap(src_colo_left_x, src_colo_right_x, src_colo_top_y,
+                             src_colo_bottom_y, act_left_x,
+                             act_left_x + b->local_bw - 1, act_top_y,
+                             act_top_y + b->local_bh - 1)) {
+        return 0;
+      }
+    }
+  }
+  if (br_same_ref == 1) {
+    const int br_pos = ((src_bottom_y >> MI_SIZE_LOG2) & sb_mi_mask) * stride +
+                       ((src_right_x >> MI_SIZE_LOG2) & sb_mi_mask);
+    if (coded[br_pos] == 0) return 0;
+    assert(src_right_x < act_left_x || src_bottom_y < act_top_y);
+  }
+  return 1;
+}
+
+static AVM_FORCE_INLINE int av2_is_fullpel_dv_valid_fast(
+    const IntraBcFullpelDvBounds *b, FULLPEL_MV dv) {
+  const int dr = dv.row;
+  const int dc = dv.col;
+  int valid = 0;
+  if (av2_is_fullmv_in_range(&b->bounds, dv, MV_PRECISION_ONE_PEL) &&
+      (!b->rowmt_ibc_restrict || dr >= b->rowmt_dr_thresh ||
+       dc <= b->rowmt_dc_max_base -
+                 (AVMMIN((b->rowmt_bot_y_m1 + dr) >> b->sb_size_log2,
+                         b->rowmt_cur_sb_row_m1)
+                  << b->sb_size_log2))) {
+    // Reference block must lie fully left of or above the current block's
+    // top-left corner (avoiding the uncoded bottom-right region).
+    if (b->use_local &&
+        (!b->use_global ||
+         av2_is_fullmv_in_range(&b->local_bounds, dv, MV_PRECISION_ONE_PEL)) &&
+        (dc + b->local_bw <= 0 || dr + b->local_bh <= 0)) {
+      valid = is_local_dv_coded(b, dr, dc);
+    }
+    if (!valid && b->use_global && dr <= b->global_dr_max) {
+      const int src_sb_row = (b->global_bot_y_m1 + dr) >> b->sb_size_log2;
+      valid =
+          dc < b->global_dc_limit_row0 - b->global_dc_limit_step * src_sb_row;
+    }
+  }
+  assert(valid == av2_enc_is_dv_valid(get_mv_from_fullmv(&dv), b->cm, b->xd,
+                                      b->mi_row, b->mi_col, b->bsize,
+                                      b->mib_size_log2));
+  return valid;
 }
 
 // Check if the MV is valid for IBC mode
