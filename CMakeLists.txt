@@ -692,6 +692,28 @@ if(CONFIG_AV2_ENCODER)
     set(TFLITE_ENABLE_RUY ON)
     # Turn XNNPack on.
     set(TFLITE_ENABLE_XNNPACK ON)
+    if(MSVC AND "${AVM_TARGET_CPU}" STREQUAL "arm64")
+      # XNNPACK's AArch64 GNU assembly (.S) and ARMv8.2+ microkernel -march
+      # flags are only configured when NOT MSVC.
+      set(XNNPACK_ENABLE_ASSEMBLY
+          OFF
+          CACHE BOOL "" FORCE)
+      set(XNNPACK_ENABLE_ARM_FP16_SCALAR
+          OFF
+          CACHE BOOL "" FORCE)
+      set(XNNPACK_ENABLE_ARM_FP16_VECTOR
+          OFF
+          CACHE BOOL "" FORCE)
+      set(XNNPACK_ENABLE_ARM_BF16
+          OFF
+          CACHE BOOL "" FORCE)
+      set(XNNPACK_ENABLE_ARM_DOTPROD
+          OFF
+          CACHE BOOL "" FORCE)
+      set(XNNPACK_ENABLE_ARM_I8MM
+          OFF
+          CACHE BOOL "" FORCE)
+    endif()
 
     # Some of the subprojects (e.g. Eigen) are very noisy and emit status
     # messages all the time. Temporary ignore status messages while adding this
