@@ -2874,25 +2874,35 @@ static void search_cctx_type(const AV2_COMP *cpi, MACROBLOCK *x, int block,
   int64_t best_rd = RDCOST(x->rdmult, best_rd_stats->rate, best_rd_stats->dist);
   uint16_t best_eob_c1 = p_c1->eobs[block];
   uint16_t best_eob_c2 = p_c2->eobs[block];
+  if (cpi->oxcf.mode == REALTIME && cpi->oxcf.speed >= 6 && best_eob_c1 == 0 &&
+      best_eob_c2 == 0) {
+    best_rd_stats->skip_txfm = 1;
+    update_cctx_array(xd, blk_row, blk_col, 0, 0, TX_4X4, CCTX_NONE);
+    return;
+  }
   CctxType best_cctx_type = CCTX_NONE;
   TX_TYPE tx_type =
       av2_get_tx_type(xd, PLANE_TYPE_UV, blk_row, blk_col, tx_size,
                       is_reduced_tx_set_used(cm, PLANE_TYPE_UV));
-  for (int plane = AVM_PLANE_U; plane <= AVM_PLANE_V; plane++) {
-    av2_subtract_txb(x, plane, plane_bsize, blk_col, blk_row, tx_size,
-                     cm->width, cm->height, tx_type.primary_tx);
-  }
   TxfmParam txfm_param;
   av2_setup_xform(cm, x, AVM_PLANE_U, tx_size, tx_type, CCTX_NONE, &txfm_param);
   QUANT_PARAM quant_param;
+  // Match search_tx_type(): honor segment trellis setting during RD search.
+  const int skip_trellis_eff =
+      skip_trellis ||
+      !is_trellis_used(cpi->optimize_seg_arr[mbmi->segment_id], DRY_RUN_NORMAL);
   int xform_quant_idx =
-      skip_trellis
+      skip_trellis_eff
           ? (USE_B_QUANT_NO_TRELLIS ? AV2_XFORM_QUANT_B : AV2_XFORM_QUANT_FP)
           : AV2_XFORM_QUANT_FP;
-  av2_setup_quant(tx_size, !skip_trellis, xform_quant_idx,
+  av2_setup_quant(tx_size, !skip_trellis_eff, xform_quant_idx,
                   cpi->oxcf.q_cfg.quant_b_adapt, &quant_param);
 
   if (!uv_coeffs_available) {
+    for (int plane = AVM_PLANE_U; plane <= AVM_PLANE_V; plane++) {
+      av2_subtract_txb(x, plane, plane_bsize, blk_col, blk_row, tx_size,
+                       cm->width, cm->height, tx_type.primary_tx);
+    }
     av2_xform(x, AVM_PLANE_U, block, blk_row, blk_col, plane_bsize, &txfm_param,
               0, NULL, NULL);
     av2_xform(x, AVM_PLANE_V, block, blk_row, blk_col, plane_bsize, &txfm_param,
