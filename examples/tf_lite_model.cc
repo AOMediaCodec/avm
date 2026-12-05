@@ -237,7 +237,7 @@ int main() {
   // Always uses (0, 1, 2, 3) as inputs.
   float *input = interpreter->typed_input_tensor<float>(0);
   for (int i = 0; i < 4; ++i) {
-    input[i] = i;
+    input[i] = static_cast<float>(i);
   }
   auto status = interpreter->Invoke();
   if (status != kTfLiteOk) {

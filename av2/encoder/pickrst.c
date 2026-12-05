@@ -3043,7 +3043,7 @@ static double get_scaled_filter_distortion(const RstUnitStats *stats,
   const int stride_A = WIENERNS_TAPS_MAX * WIENERNS_TAPS_MAX;
   const int stride_b = WIENERNS_TAPS_MAX;
 
-  double distortion = stats->real_sse * tap_qstep * tap_qstep;
+  double distortion = (double)(stats->real_sse * tap_qstep * tap_qstep);
   for (int c_id = 0; c_id < stats->num_stats_classes; ++c_id) {
     const int16_t *filter_taps = const_nsfilter_taps(filter, c_id);
 

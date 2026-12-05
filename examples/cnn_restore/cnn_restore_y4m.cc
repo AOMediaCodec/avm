@@ -238,7 +238,7 @@ static std::unique_ptr<tflite::Interpreter> get_tflite_interpreter(
 }
 
 static inline uint8_t clip_pixel(int x) {
-  return (x < 0 ? 0 : x > 255 ? 255 : x);
+  return static_cast<uint8_t>(x < 0 ? 0 : x > 255 ? 255 : x);
 }
 
 static inline uint16_t clip_pixel_highbd(int x, int bd) {
