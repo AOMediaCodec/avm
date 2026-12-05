@@ -250,6 +250,43 @@ jobs:
         run: |
           cmake --build avm_build --config $env:BUILD_TYPE -j
 
+  build-arm64-windows-clangcl:
+    name: Build (arm64-windows-clangcl)
+    timeout-minutes: 90
+    runs-on: windows-11-arm
+    defaults:
+      run:
+        shell: pwsh
+    strategy:
+      fail-fast: false
+      matrix:
+        build-type:
+          - Release
+          - Debug
+    env:
+      BUILD_TYPE: ${{ matrix.build-type }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 50
+          lfs: true
+          persist-credentials: false
+
+      - name: Verify tools
+        run: |
+          cmake --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          perl --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Configure
+        run: |
+          cmake -S . -B avm_build -A ARM64 -T ClangCL -DENABLE_DOCS=0 -DENABLE_WERROR=1
+
+      - name: Build
+        run: |
+          cmake --build avm_build --config $env:BUILD_TYPE -j
+
   build-arm64-macos-clang:
     name: Build (arm64-macos-clang)
     timeout-minutes: 90
