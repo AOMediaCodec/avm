@@ -333,7 +333,9 @@ static bool smoothing_buffer_fits_with_partial_arrival(
       partial_arrival_duration > 0.0 ? partial_arrival_duration : 0.0L;
   long double partial_bits = duration * bit_rate;
   if (!is_finite_number(partial_bits)) return false;
-  if (partial_bits > current_dfg_bits) partial_bits = current_dfg_bits;
+  if (partial_bits > (long double)current_dfg_bits) {
+    partial_bits = (long double)current_dfg_bits;
+  }
   const long double fullness = queued_bits + partial_bits;
   if (!is_finite_number(fullness)) return false;
   *fits = fullness <= buffer_size;
