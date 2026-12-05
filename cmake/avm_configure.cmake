@@ -211,6 +211,8 @@ if("${AVM_TARGET_SYSTEM}" STREQUAL "Windows")
   # Tell windows.h to not define the min() and max() macros. This allows us to
   # use std::min(), std::numeric_limits<T>::max(), etc. in C++ code.
   add_compiler_flag_if_supported("-DNOMINMAX")
+  # Quiet warnings related to fopen, printf, etc.
+  add_compiler_flag_if_supported("-D_CRT_SECURE_NO_WARNINGS")
 endif()
 
 # We increase stack size for MSVC to 8 MB (default stack size on Linux) to avoid
@@ -286,7 +288,6 @@ if(MSVC)
 
   # Disable MSVC warnings that suggest making code non-portable.
   add_compiler_flag_if_supported("/wd4996")
-  add_compiler_flag_if_supported("-D_CRT_SECURE_NO_WARNINGS")
   if(ENABLE_WERROR)
     add_compiler_flag_if_supported("/WX")
   endif()
