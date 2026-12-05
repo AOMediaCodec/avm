@@ -706,6 +706,10 @@ if(CONFIG_AV2_ENCODER)
     include_directories(${AVM_ROOT}/third_party/tensorflow)
     include_directories("${CMAKE_CURRENT_BINARY_DIR}/flatbuffers/include/")
     add_dependencies(avm_av2_common tensorflow-lite)
+    if(NOT BUILD_SHARED_LIBS)
+      target_compile_definitions(avm_av2_encoder
+                                 PRIVATE TFL_STATIC_LIBRARY_BUILD)
+    endif()
 
     # Figure out all the directories that were add_subdirectory-ed.
     set(ALL_DEP_DIRS ${AVM_ROOT}/third_party/tensorflow/tensorflow/lite/c)
