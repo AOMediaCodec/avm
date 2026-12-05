@@ -1042,7 +1042,7 @@ void av2_highbd_ibp_dr_prediction_z1_c(
     const int row_idx = r >> row_shift;
     for (c = 0; c < bw; ++c) {
       const int col_idx = c >> col_shift;
-      const uint8_t weight = weights[row_idx][col_idx][mode_idx];
+      const IbpWeightsType weight = weights[row_idx][col_idx][mode_idx];
       dst[c] = ROUND_POWER_OF_TWO(
           dst[c] * weight + second_pred[c] * (IBP_WEIGHT_MAX - weight),
           IBP_WEIGHT_SHIFT);
@@ -1065,7 +1065,7 @@ void av2_highbd_ibp_dr_prediction_z3_c(
     uint16_t *tmp_second = second_pred + c;
     for (r = 0; r < bh; ++r) {
       const int row_idx = r >> row_shift;
-      const uint8_t weight = weights[col_idx][row_idx][mode_idx];
+      const IbpWeightsType weight = weights[col_idx][row_idx][mode_idx];
       tmp_dst[0] = ROUND_POWER_OF_TWO(
           tmp_dst[0] * weight + tmp_second[0] * (IBP_WEIGHT_MAX - weight),
           IBP_WEIGHT_SHIFT);

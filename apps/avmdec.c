@@ -190,7 +190,6 @@ static const arg_def_t *all_args[] = { &help,
 
 static INLINE int get_plane_size_i420(int size, int is_uv) {
   return is_uv ? (size + 1) >> 1 : size;
-  return size;
 }
 
 static INLINE int lanczos_scale(avm_image_t *src, avm_image_t *dst, int bd) {
