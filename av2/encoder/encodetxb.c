@@ -3256,6 +3256,7 @@ int av2_optimize_fsc_block(const struct AV2_COMP *cpi, MACROBLOCK *x, int plane,
             : 0));
   int64_t rdmult = av2_compute_rdmult_for_plane(
       x->rdmult, plane_rd_mult[is_inter][plane_type], xd->bd, rshift);
+  rdmult = av2_scale_resized_txb_rdmult(cpi, rdmult);
   uint8_t levels_buf[TX_PAD_2D];
   int8_t signs_buf[TX_PAD_2D];
   uint8_t *const levels = set_levels(levels_buf, width);
@@ -3403,6 +3404,7 @@ int av2_optimize_txb_new(const struct AV2_COMP *cpi, MACROBLOCK *x, int plane,
             : 0));
   int64_t rdmult = av2_compute_rdmult_for_plane(
       x->rdmult, plane_rd_mult[is_inter][plane_type], xd->bd, rshift);
+  rdmult = av2_scale_resized_txb_rdmult(cpi, rdmult);
   uint8_t levels_buf[TX_PAD_2D];
   uint8_t *const levels = set_levels(levels_buf, width);
 
