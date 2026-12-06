@@ -1282,6 +1282,7 @@ int av2_trellis_quant(const struct AV2_COMP *cpi, MACROBLOCK *x, int plane,
             : 0));
   int64_t rdmult = av2_compute_rdmult_for_plane(
       x->rdmult, plane_rd_mult[is_inter][plane_type], xd->bd, rshift);
+  rdmult = av2_scale_resized_txb_rdmult(cpi, rdmult);
 
   int si = eob - 1;
   // populate trellis
