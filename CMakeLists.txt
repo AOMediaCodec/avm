@@ -729,13 +729,7 @@ if(CONFIG_AV2_ENCODER)
       set(XNNPACK_ENABLE_ASSEMBLY
           OFF
           CACHE BOOL "" FORCE)
-      set(XNNPACK_ENABLE_ARM_FP16_SCALAR
-          OFF
-          CACHE BOOL "" FORCE)
       set(XNNPACK_ENABLE_ARM_FP16_VECTOR
-          OFF
-          CACHE BOOL "" FORCE)
-      set(XNNPACK_ENABLE_ARM_BF16
           OFF
           CACHE BOOL "" FORCE)
       set(XNNPACK_ENABLE_ARM_DOTPROD
