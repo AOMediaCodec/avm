@@ -169,22 +169,31 @@ list(
   APPEND
   AVM_COMMON_APP_UTIL_SOURCES
   "${AVM_ROOT}/av2/arg_defs.h"
-  "${AVM_ROOT}/av2/arg_defs.c"
-  "${AVM_ROOT}/common/args_helper.c"
   "${AVM_ROOT}/common/args_helper.h"
   "${AVM_ROOT}/common/args.c"
   "${AVM_ROOT}/common/args.h"
   "${AVM_ROOT}/common/av2_config.c"
   "${AVM_ROOT}/common/av2_config.h"
-  "${AVM_ROOT}/common/md5_utils.c"
   "${AVM_ROOT}/common/md5_utils.h"
   "${AVM_ROOT}/common/tools_common.c"
   "${AVM_ROOT}/common/tools_common.h"
   "${AVM_ROOT}/common/video_common.h"
-  "${AVM_ROOT}/common/rawenc.c"
   "${AVM_ROOT}/common/rawenc.h"
   "${AVM_ROOT}/common/y4menc.c"
   "${AVM_ROOT}/common/y4menc.h")
+
+# For static builds, avm already contains arg_defs.c and args_helper.c (via
+# avm_av2_common), and md5_utils.c and rawenc.c when CONFIG_AV2_ENCODER is
+# enabled (via avm_av2_encoder). Avoid duplicating those object files in
+# avm_common_app_util, which causes duplicate symbol errors with lld-link.
+if(BUILD_SHARED_LIBS)
+  list(APPEND AVM_COMMON_APP_UTIL_SOURCES "${AVM_ROOT}/av2/arg_defs.c"
+       "${AVM_ROOT}/common/args_helper.c")
+endif()
+if(BUILD_SHARED_LIBS OR NOT CONFIG_AV2_ENCODER)
+  list(APPEND AVM_COMMON_APP_UTIL_SOURCES "${AVM_ROOT}/common/md5_utils.c"
+       "${AVM_ROOT}/common/rawenc.c")
+endif()
 
 list(APPEND AVM_LANCZOS_RESAMPLE_SOURCES
      "${AVM_ROOT}/common/lanczos_resample.c"
@@ -407,7 +416,11 @@ if(CONFIG_AV2_DECODER)
     add_executable(
       avmdec "${AVM_ROOT}/apps/avmdec.c" $<TARGET_OBJECTS:avm_common_app_util>
              $<TARGET_OBJECTS:avm_decoder_app_util>)
-    target_sources(avmdec PRIVATE $<TARGET_OBJECTS:lanczos_resample>)
+    # In static builds, avm already includes lanczos_resample; adding it here as
+    # well causes duplicate symbol errors with lld-link.
+    if(BUILD_SHARED_LIBS)
+      target_sources(avmdec PRIVATE $<TARGET_OBJECTS:lanczos_resample>)
+    endif()
     list(APPEND AVM_DECODER_APP_TARGETS avmdec)
   endif()
 
@@ -664,6 +677,24 @@ if(CONFIG_AV2_ENCODER)
     if(NOT APPLY_PATCH_ABSEIL_RESULT EQUAL 0)
       message(
         FATAL_ERROR "Failed to patch abseil-cpp (${APPLY_PATCH_ABSEIL_RESULT})")
+    endif()
+
+    # Guard init_qs8_to_f16_cvt_config() with XNN_ENABLE_ARM_FP16_VECTOR so
+    # builds with XNNPACK_ENABLE_ARM_FP16_VECTOR=OFF do not reference omitted
+    # FP16 microkernels.
+    string(
+      CONCAT
+        APPLY_PATCH_XNNPACK
+        "set -e; "
+        "cd ${CMAKE_BINARY_DIR}/XNNPACK; "
+        "patch -p1 < ${CMAKE_CURRENT_SOURCE_DIR}/third_party/xnnpack-arm-fp16-guard.patch; "
+    )
+
+    execute_process(COMMAND bash -c "${APPLY_PATCH_XNNPACK}"
+                    RESULT_VARIABLE APPLY_PATCH_XNNPACK_RESULT)
+    if(NOT APPLY_PATCH_XNNPACK_RESULT EQUAL 0)
+      message(
+        FATAL_ERROR "Failed to patch XNNPACK (${APPLY_PATCH_XNNPACK_RESULT})")
     endif()
 
     set(FP16_SOURCE_DIR ${CMAKE_BINARY_DIR}/fp16)
