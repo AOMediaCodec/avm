@@ -3015,6 +3015,13 @@ typedef struct AV2_COMP {
   int resize_dyn_base_qindex;
 
   /*!
+   * Lookahead frame-wide temporal-to-spatial activity ratio (mc_acr) for the
+   * current GF group in RESIZE_DYNAMIC mode (-1.0 when unavailable or when
+   * motion is confined to a static background).
+   */
+  double resize_dyn_gf_mc_acr;
+
+  /*!
    * Tracked full-resolution boosted-frame qindex across causal Low-Delay
    * mini-GOPs in RESIZE_DYNAMIC mode.
    */
