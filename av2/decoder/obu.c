@@ -228,7 +228,10 @@ int av2_get_stream_index(const AV2_COMMON *cm, int xlayer_id) {
 
 void av2_store_xlayer_context(AV2Decoder *pbi, AV2_COMMON *cm, int xlayer_id) {
   int stream_idx = av2_get_stream_index(cm, xlayer_id);
-  if (stream_idx < 0) return;  // Invalid or GLOBAL_XLAYER_ID
+  if (stream_idx < 0 || pbi->stream_info == NULL ||
+      stream_idx >= pbi->stream_info_num_allocated) {
+    return;  // Invalid, GLOBAL_XLAYER_ID, or stream_info not allocated
+  }
 
   for (int i = 0; i < REF_FRAMES; i++) {
     pbi->stream_info[stream_idx].ref_frame_map_buf[i] = cm->ref_frame_map[i];
@@ -296,11 +299,9 @@ void av2_store_xlayer_context(AV2Decoder *pbi, AV2_COMMON *cm, int xlayer_id) {
 void av2_restore_xlayer_context(AV2Decoder *pbi, AV2_COMMON *cm,
                                 int xlayer_id) {
   int stream_idx = av2_get_stream_index(cm, xlayer_id);
-  if (stream_idx < 0) return;  // Invalid or GLOBAL_XLAYER_ID
-
-  // Check if stream_info is valid
-  if (pbi->stream_info == NULL) {
-    return;
+  if (stream_idx < 0 || pbi->stream_info == NULL ||
+      stream_idx >= pbi->stream_info_num_allocated) {
+    return;  // Invalid, GLOBAL_XLAYER_ID, or stream_info not allocated
   }
 
   for (int i = 0; i < REF_FRAMES; i++) {
@@ -398,7 +399,9 @@ static void save_msdo_config(const AV2Decoder *pbi, MsdoConfig *config) {
   config->multistream_tier_idx = pbi->common.msdo_params.multistream_tier_idx;
   config->multistream_level_idx = pbi->common.msdo_params.multistream_level_idx;
   config->num_streams = cm->num_streams;
-  memcpy(config->stream_ids, cm->stream_ids, cm->num_streams * sizeof(int));
+  if (cm->num_streams > 0) {
+    memcpy(config->stream_ids, cm->stream_ids, cm->num_streams * sizeof(int));
+  }
 }
 
 /*!
@@ -410,6 +413,9 @@ static bool msdo_config_equal(const MsdoConfig *a, const MsdoConfig *b) {
   if (a->multistream_tier_idx != b->multistream_tier_idx) return false;
   if (a->multistream_level_idx != b->multistream_level_idx) return false;
   if (a->num_streams != b->num_streams) return false;
+  for (int i = 0; i < a->num_streams; i++) {
+    if (a->stream_ids[i] != b->stream_ids[i]) return false;
+  }
 
   return true;
 }
@@ -459,14 +465,8 @@ static uint32_t read_multi_stream_decoder_operation_obu(
   // Verify rb has been configured to report errors.
   assert(rb->error_handler);
 
-  // Save previous configuration if it exists
-  MsdoConfig prev_config;
-  bool has_previous = false;
-
-  if (pbi->stream_info != NULL) {
-    save_msdo_config(pbi, &prev_config);
-    has_previous = true;
-  }
+  MsdoConfig new_config;
+  memset(&new_config, 0, sizeof(new_config));
 
   const int num_streams =
       avm_rb_read_literal(rb, 3) + 2;  // read number of streams
@@ -475,15 +475,15 @@ static uint32_t read_multi_stream_decoder_operation_obu(
         &cm->error, AVM_CODEC_UNSUP_BITSTREAM,
         "The number of streams cannot exceed the max value (4).");
   }
-  cm->num_streams = num_streams;
+  new_config.num_streams = num_streams;
 
-  pbi->common.msdo_params.multistream_profile_idc =
+  new_config.multistream_profile_idc =
       avm_rb_read_literal(rb, PROFILE_BITS);  // read profile of multistream
 
-  pbi->common.msdo_params.multistream_level_idx =
+  new_config.multistream_level_idx =
       avm_rb_read_literal(rb, LEVEL_BITS);  // read level of multistream
 
-  pbi->common.msdo_params.multistream_tier_idx =
+  new_config.multistream_tier_idx =
       avm_rb_read_bit(rb);  // read tier of multistream
 
   const int multistream_even_allocation_flag =
@@ -494,13 +494,10 @@ static uint32_t read_multi_stream_decoder_operation_obu(
     multistream_large_picture_idc =
         avm_rb_read_literal(rb, 3);  // read multistream_large_picture_idc
   }
-  if (pbi->decoder_model_verifier != NULL) {
-    av2_decoder_model_verifier_on_multistream_configuration(
-        pbi, multistream_even_allocation_flag, multistream_large_picture_idc);
-  }
 
   for (int i = 0; i < num_streams; i++) {
-    cm->stream_ids[i] = avm_rb_read_literal(rb, XLAYER_BITS);  // read stream ID
+    new_config.stream_ids[i] =
+        avm_rb_read_literal(rb, XLAYER_BITS);  // read stream ID
     const int substream_profile_idc =
         avm_rb_read_literal(rb, PROFILE_BITS);  // read profile of multistream
     (void)substream_profile_idc;
@@ -514,15 +511,24 @@ static uint32_t read_multi_stream_decoder_operation_obu(
     (void)substream_tier_idx;
   }
 
-  cm->msdo_params.msdo_doh_constraint_flag = avm_rb_read_bit(rb);
+  const int msdo_doh_constraint_flag = avm_rb_read_bit(rb);
 
-  // Check if configuration changed
-  MsdoConfig new_config;
-  save_msdo_config(pbi, &new_config);
+  if (av2_check_trailing_bits(pbi, rb) != 0) {
+    return 0;
+  }
+
+  // Save previous configuration if it exists before updating cm fields.
+  MsdoConfig prev_config;
+  bool has_previous = false;
+  if (pbi->stream_info != NULL) {
+    save_msdo_config(pbi, &prev_config);
+    has_previous = true;
+  }
+
   bool config_changed =
       !has_previous || !msdo_config_equal(&prev_config, &new_config);
 
-  // Flush remaining frames from all active streams before switching config
+  // Flush remaining frames from all active streams before switching config.
   if (pbi->stream_info != NULL && config_changed) {
     av2_decoder_model_verifier_before_final_output(pbi, UINT64_MAX, false);
     if (av2_decoder_model_verifier_should_stop(pbi)) {
@@ -538,7 +544,8 @@ static uint32_t read_multi_stream_decoder_operation_obu(
     }
     avm_free(pbi->stream_info);
     pbi->stream_info = NULL;
-    pbi->glcr_stream_info_num_allocated = 0;
+    pbi->stream_info_num_allocated = 0;
+    cm->num_streams = 0;
 
     // Reset xlayer_id_map so only the new segment's layers are active
     for (int i = 0; i < AVM_MAX_NUM_STREAMS; i++) {
@@ -559,13 +566,22 @@ static uint32_t read_multi_stream_decoder_operation_obu(
     for (int i = 0; i < num_streams; i++) {
       init_stream_info(&pbi->stream_info[i]);
     }
+    pbi->stream_info_num_allocated = num_streams;
+  }
+
+  cm->num_streams = new_config.num_streams;
+  memcpy(cm->stream_ids, new_config.stream_ids, num_streams * sizeof(int));
+  cm->msdo_params.multistream_profile_idc = new_config.multistream_profile_idc;
+  cm->msdo_params.multistream_level_idx = new_config.multistream_level_idx;
+  cm->msdo_params.multistream_tier_idx = new_config.multistream_tier_idx;
+  cm->msdo_params.msdo_doh_constraint_flag = msdo_doh_constraint_flag;
+
+  if (pbi->decoder_model_verifier != NULL) {
+    av2_decoder_model_verifier_on_multistream_configuration(
+        pbi, multistream_even_allocation_flag, multistream_large_picture_idc);
   }
 
   pbi->msdo_is_present_in_tu = 1;
-
-  if (av2_check_trailing_bits(pbi, rb) != 0) {
-    return 0;
-  }
 
   return ((rb->bit_offset - saved_bit_offset + 7) >> 3);
 }
@@ -2477,7 +2493,7 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
           }
           avm_free(pbi->stream_info);
           pbi->stream_info = NULL;
-          pbi->glcr_stream_info_num_allocated = 0;
+          pbi->stream_info_num_allocated = 0;
         }
         cm->num_streams = 0;
         for (int i = 0; i < AVM_MAX_NUM_STREAMS; i++) pbi->xlayer_id_map[i] = 0;
@@ -2831,9 +2847,9 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
         // multi-stream mode and more space is needed.
         if (cm->xlayer_id == GLOBAL_XLAYER_ID && pbi->glcr_is_present_in_tu &&
             !pbi->msdo_is_present_in_tu &&
-            pbi->glcr_num_xlayers > pbi->glcr_stream_info_num_allocated) {
+            pbi->glcr_num_xlayers > pbi->stream_info_num_allocated) {
           const int num_streams = pbi->glcr_num_xlayers;
-          const int old_count = pbi->glcr_stream_info_num_allocated;
+          const int old_count = pbi->stream_info_num_allocated;
           StreamInfo *new_info =
               (StreamInfo *)avm_malloc(num_streams * sizeof(StreamInfo));
           if (new_info == NULL) {
@@ -2850,7 +2866,7 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
             init_stream_info(&new_info[i]);
           }
           pbi->stream_info = new_info;
-          pbi->glcr_stream_info_num_allocated = num_streams;
+          pbi->stream_info_num_allocated = num_streams;
         }
         if (pbi->sbe_state.extraction_enabled &&
             cm->xlayer_id == GLOBAL_XLAYER_ID && pbi->glcr_is_present_in_tu) {
