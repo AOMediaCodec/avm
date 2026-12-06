@@ -1350,14 +1350,15 @@ static void set_rt_speed_features_framesize_dependent(AV2_COMP *const cpi,
       const bool is_scr =
           is_screen_content || cm->features.allow_screen_content_tools;
       const bool is_cam = !is_scr;
-      const bool cam_le_720p = is_cam && is_le_720p;
       if (!frame_is_intra_only(cm)) {
         sf->mv_sf.subpel_force_stop = is_cam ? EIGHTH_PEL : QUARTER_PEL;
       }
-      // Evaluate chroma uniformly across candidates on <= 720p camera to avoid
-      // asymmetric uv_dist (0 vs. > 0) biasing reference and mode selection.
+      // Keep uniform chroma evaluation on < 360p camera (where small-block UV
+      // evaluation is cheap), and use block-uniform chroma sensitivity (mode 3)
+      // on 360p..720p camera so every inter candidate evaluates the same chroma
+      // planes without asymmetric uv_dist biasing reference or mode selection.
       sf->rt_sf.use_color_sensitivity_nonrd =
-          cam_le_720p ? 0 : (is_cam ? 2 : 1);
+          is_cam ? (is_lowres ? 0 : (is_le_720p ? 3 : 2)) : 1;
       sf->rt_sf.nonrd_preserve_sec_ref_zeromv = is_cam ? 1 : 0;
     }
     set_speed_feature_params(cpi);

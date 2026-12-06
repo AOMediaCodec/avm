@@ -545,7 +545,9 @@ static INLINE void init_encode_rd_sb(AV2_COMP *cpi, ThreadData *td,
 
   // Reset hash state for transform/mode rd hash information
   reset_hash_records(&x->txfm_search_info);
-  av2_zero(x->picked_ref_frames_mask);
+  if (!sf->rt_sf.use_nonrd_pickmode) {
+    av2_zero(x->picked_ref_frames_mask);
+  }
   av2_invalid_rd_stats(rd_cost);
   if (sf->part_sf.partition_search_type != VAR_BASED_PARTITION &&
       sf->part_sf.partition_search_type != FIXED_PARTITION) {
@@ -2454,8 +2456,7 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
   av2_initialize_rd_consts(cpi);
   av2_set_sad_per_bit(cpi, &x->mv_costs, quant_params->base_qindex);
 
-  if (!(cpi->sf.rt_sf.use_nonrd_pickmode && cm->bru.enabled &&
-        cm->bru.frame_inactive_flag)) {
+  if (!cpi->sf.rt_sf.use_nonrd_pickmode) {
     av2_reset_txk_skip_array(cm);
   }
 

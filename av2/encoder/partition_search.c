@@ -2677,7 +2677,7 @@ void av2_nonrd_use_partition(AV2_COMP *cpi, ThreadData *td,
       // Record picked ref frame in the superblock mask to allow subsequent
       // sub-blocks to prune unselected reference frames in non-RD mode.
       if (cpi->sf.inter_sf.prune_ref_frames >= 3 &&
-          xd->tree_type != CHROMA_PART) {
+          !cpi->sf.rt_sf.use_nonrd_pickmode && xd->tree_type != CHROMA_PART) {
         const int ref_type = av2_ref_frame_type(ctx_none->mic.ref_frame);
         av2_update_picked_ref_frames_mask(x, ref_type, bsize, cm->mib_size,
                                           mi_row, mi_col);

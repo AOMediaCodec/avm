@@ -1649,6 +1649,9 @@ typedef struct REALTIME_SPEED_FEATURES {
   // 2: Apply 4:2:0 luma-to-chroma SAD scaling across all camera variance/motion
   //    regimes and populate unchecked U/V RD stats on non-skipped winning inter
   //    modes before intra comparison
+  // 3: Same as 2, but aggregates superblock sensitivity across all active
+  //    references into a single block-uniform decision so every inter candidate
+  //    evaluates the same chroma planes
   int use_color_sensitivity_nonrd;
 
   // Skip NEWMV motion search on stationary or spatially flat screen-content
