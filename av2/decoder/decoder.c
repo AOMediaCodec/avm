@@ -389,6 +389,25 @@ void av2_dec_free_cb_buf(AV2Decoder *pbi) {
   pbi->cb_buffer_alloc_size = 0;
 }
 
+void av2_dec_free_stream_info(AV2Decoder *pbi) {
+  if (pbi->stream_info != NULL) {
+    for (int s = 0; s < pbi->stream_info_num_allocated; s++) {
+      for (int qm_pos = 0; qm_pos < NUM_CUSTOM_QMS; qm_pos++) {
+        struct quantization_matrix_set *qmset =
+            &pbi->stream_info[s].qm_list_buf[qm_pos];
+        if (qmset->quantizer_matrix != NULL) {
+          av2_free_qmset(qmset->quantizer_matrix);
+          qmset->quantizer_matrix = NULL;
+        }
+        qmset->quantizer_matrix_allocated = false;
+      }
+    }
+    avm_free(pbi->stream_info);
+    pbi->stream_info = NULL;
+  }
+  pbi->stream_info_num_allocated = 0;
+}
+
 void av2_decoder_remove(AV2Decoder *pbi) {
   int i;
 
@@ -459,18 +478,14 @@ void av2_decoder_remove(AV2Decoder *pbi) {
   }
 #endif
   for (int qm_pos = 0; qm_pos < NUM_CUSTOM_QMS; qm_pos++) {
-    if (pbi->qm_list[qm_pos].quantizer_matrix != NULL)
+    if (pbi->qm_list[qm_pos].quantizer_matrix != NULL) {
       av2_free_qmset(pbi->qm_list[qm_pos].quantizer_matrix);
+      pbi->qm_list[qm_pos].quantizer_matrix = NULL;
+    }
+    pbi->qm_list[qm_pos].quantizer_matrix_allocated = false;
   }
 
-  if (pbi->is_multistream) {
-    // Release intermediate buffers to store internal variables per sub-stream
-    if (pbi->stream_info != NULL) {
-      avm_free(pbi->stream_info);
-      pbi->stream_info = NULL;
-      pbi->glcr_stream_info_num_allocated = 0;
-    }
-  }
+  av2_dec_free_stream_info(pbi);
 
   avm_free(pbi);
 }

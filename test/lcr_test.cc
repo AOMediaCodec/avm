@@ -11,17 +11,26 @@
  */
 
 #include <cstring>
+#include <vector>
 
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
 
 #include "av2/encoder/lcr_syntax.h"
 #include "av2/encoder/atlas_syntax.h"
+#include "av2/common/alloccommon.h"
 #include "av2/common/annexA.h"
+#include "av2/common/obu_util.h"
 #include "av2/decoder/decoder.h"
 #include "av2/decoder/decodeframe.h"
 extern "C" {
 #include "av2/decoder/obu.h"
 }
+#include "avm/avm_codec.h"
+#include "avm/avm_decoder.h"
+#include "avm/avm_encoder.h"
+#include "avm/avm_image.h"
+#include "avm/avmcx.h"
+#include "avm/avmdx.h"
 #include "avm_dsp/bitwriter_buffer.h"
 #include "avm_dsp/bitreader_buffer.h"
 #include "avm_mem/avm_mem.h"
@@ -1289,6 +1298,270 @@ TEST_F(LcrTest, ConformanceIntegrationOpsAndLcr) {
   pbi_->common.seq_params.seq_profile_idc = MAIN_420_10_IP1;
 
   EXPECT_TRUE(conformance_check_msdo_lcr(pbi_, false, true));
+}
+
+static size_t append_obu(OBU_TYPE type, int xlayer_id, const uint8_t *payload,
+                         size_t payload_size, uint8_t *dst) {
+  const size_t obu_size = 2 + payload_size;
+  size_t length_field_size = 0;
+  if (avm_uleb_encode(obu_size, 8, dst, &length_field_size) != 0) {
+    return 0;
+  }
+  dst[length_field_size] = static_cast<uint8_t>((1 << 7) | (type << 2));
+  dst[length_field_size + 1] = static_cast<uint8_t>(xlayer_id & 0x1F);
+  if (payload_size > 0) {
+    memcpy(dst + length_field_size + 2, payload, payload_size);
+  }
+  return length_field_size + obu_size;
+}
+
+static size_t append_minimal_glcr_obu(int record_id, uint32_t xlayer_map,
+                                      uint8_t *dst) {
+  LayerConfigurationRecord lcr;
+  memset(&lcr, 0, sizeof(lcr));
+  lcr.valid = 1;
+  lcr.is_global = true;
+  lcr.xlayer_id = GLOBAL_XLAYER_ID;
+  lcr.lcr_id = record_id;
+  lcr.global_lcr.lcr_global_config_record_id = record_id;
+  lcr.global_lcr.lcr_xlayer_map = xlayer_map;
+  for (int i = 0; i < 31; i++) {
+    if ((xlayer_map & (1u << i)) != 0) {
+      lcr.global_lcr.LcrXLayerID[lcr.global_lcr.LcrMaxNumXLayerCount++] = i;
+    }
+  }
+  uint8_t payload[64] = { 0 };
+  const uint32_t payload_size = write_lcr_obu(&lcr, GLOBAL_XLAYER_ID, payload);
+  return append_obu(OBU_LAYER_CONFIGURATION_RECORD, GLOBAL_XLAYER_ID, payload,
+                    payload_size, dst);
+}
+
+static size_t append_msdo_obu(const int *stream_ids, int num_streams,
+                              int level_idx, uint8_t *dst) {
+  uint8_t payload[64] = { 0 };
+  struct avm_write_bit_buffer wb = { payload, 0 };
+  avm_wb_write_literal(&wb, num_streams - 2, 3);
+  avm_wb_write_literal(&wb, 0, PROFILE_BITS);
+  avm_wb_write_literal(&wb, level_idx, LEVEL_BITS);
+  avm_wb_write_bit(&wb, 0);
+  avm_wb_write_bit(&wb, 1);  // multistream_even_allocation_flag
+  for (int i = 0; i < num_streams; i++) {
+    avm_wb_write_literal(&wb, stream_ids[i], XLAYER_BITS);
+    avm_wb_write_literal(&wb, 0, PROFILE_BITS);
+    avm_wb_write_literal(&wb, level_idx, LEVEL_BITS);
+    avm_wb_write_bit(&wb, 0);
+  }
+  avm_wb_write_bit(&wb, 0);  // msdo_doh_constraint_flag
+  avm_wb_write_bit(&wb, 1);  // trailing stop bit
+  const int pad = (8 - wb.bit_offset % 8) % 8;
+  if (pad > 0) {
+    avm_wb_write_literal(&wb, 0, pad);
+  }
+  return append_obu(OBU_MULTI_STREAM_DECODER_OPERATION, GLOBAL_XLAYER_ID,
+                    payload, avm_wb_bytes_written(&wb), dst);
+}
+
+class StreamInfoLifetimeTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    memset(&pool_, 0, sizeof(pool_));
+#if CONFIG_PARAKIT_COLLECT_DATA
+    pbi_ = av2_decoder_create(&pool_, nullptr, nullptr);
+#else
+    pbi_ = av2_decoder_create(&pool_);
+#endif
+    ASSERT_NE(pbi_, nullptr);
+    memset(obu_list_, -1, sizeof(obu_list_));
+    pbi_->obu_list = obu_list_;
+  }
+
+  void TearDown() override {
+    if (pbi_ != nullptr) {
+      av2_remove_common(&pbi_->common);
+      av2_decoder_remove(pbi_);
+    }
+  }
+
+  int DecodeObus(const uint8_t *data, size_t size, bool has_msdo) {
+    memset(pbi_->obus_in_frame_unit_data, 0,
+           sizeof(pbi_->obus_in_frame_unit_data));
+    pbi_->obus_in_frame_unit_data[0][0][OBU_MULTI_STREAM_DECODER_OPERATION] =
+        has_msdo;
+    const uint8_t *data_end = nullptr;
+    return avm_decode_frame_from_obus(pbi_, data, data + size, &data_end);
+  }
+
+  BufferPool pool_;
+  AV2Decoder *pbi_ = nullptr;
+  obu_info obu_list_[16];
+};
+
+TEST_F(StreamInfoLifetimeTest, GlobalLcrWithoutMultistreamFreesOnRemove) {
+  uint8_t tu[128] = { 0 };
+  size_t len =
+      append_obu(OBU_TEMPORAL_DELIMITER, GLOBAL_XLAYER_ID, nullptr, 0, tu);
+  len += append_minimal_glcr_obu(1, 0x7, tu + len);
+
+  ASSERT_EQ(DecodeObus(tu, len, false), 0);
+  EXPECT_EQ(pbi_->is_multistream, 0);
+  EXPECT_NE(pbi_->stream_info, nullptr);
+}
+
+TEST_F(StreamInfoLifetimeTest, MsdoFollowedBySameSizeGlobalLcrFreesCleanly) {
+  const int kStreams[2] = { 0, 1 };
+  uint8_t tu1[128] = { 0 };
+  size_t len1 =
+      append_obu(OBU_TEMPORAL_DELIMITER, GLOBAL_XLAYER_ID, nullptr, 0, tu1);
+  len1 += append_msdo_obu(kStreams, 2, 0, tu1 + len1);
+  ASSERT_EQ(DecodeObus(tu1, len1, true), 0);
+  ASSERT_NE(pbi_->stream_info, nullptr);
+
+  uint8_t tu2[128] = { 0 };
+  size_t len2 =
+      append_obu(OBU_TEMPORAL_DELIMITER, GLOBAL_XLAYER_ID, nullptr, 0, tu2);
+  len2 += append_minimal_glcr_obu(1, 0x3, tu2 + len2);
+  ASSERT_EQ(DecodeObus(tu2, len2, false), 0);
+  EXPECT_NE(pbi_->stream_info, nullptr);
+}
+
+TEST_F(StreamInfoLifetimeTest, MsdoFollowedByExpandingGlobalLcrFreesOldBuffer) {
+  const int kStreams[2] = { 0, 1 };
+  uint8_t tu1[128] = { 0 };
+  size_t len1 =
+      append_obu(OBU_TEMPORAL_DELIMITER, GLOBAL_XLAYER_ID, nullptr, 0, tu1);
+  len1 += append_msdo_obu(kStreams, 2, 0, tu1 + len1);
+  ASSERT_EQ(DecodeObus(tu1, len1, true), 0);
+  ASSERT_NE(pbi_->stream_info, nullptr);
+  pbi_->stream_info[1].lcr_counter_buf = 42;
+
+  uint8_t tu2[128] = { 0 };
+  size_t len2 =
+      append_obu(OBU_TEMPORAL_DELIMITER, GLOBAL_XLAYER_ID, nullptr, 0, tu2);
+  len2 += append_minimal_glcr_obu(1, 0xF, tu2 + len2);
+  ASSERT_EQ(DecodeObus(tu2, len2, false), 0);
+  ASSERT_NE(pbi_->stream_info, nullptr);
+  EXPECT_EQ(pbi_->common.num_streams, 4);
+  EXPECT_EQ(pbi_->stream_info[1].lcr_counter_buf, 42);
+}
+
+TEST_F(StreamInfoLifetimeTest, MsdoAndExpandingGlobalLcrInSameTu) {
+  const int kStreams[2] = { 0, 1 };
+  uint8_t tu[128] = { 0 };
+  size_t len =
+      append_obu(OBU_TEMPORAL_DELIMITER, GLOBAL_XLAYER_ID, nullptr, 0, tu);
+  len += append_msdo_obu(kStreams, 2, 0, tu + len);
+  len += append_minimal_glcr_obu(1, 0x7, tu + len);
+  ASSERT_EQ(DecodeObus(tu, len, true), 0);
+  ASSERT_NE(pbi_->stream_info, nullptr);
+  EXPECT_EQ(pbi_->common.num_streams, 3);
+  EXPECT_EQ(pbi_->stream_info_num_allocated, 3);
+  av2_restore_xlayer_context(pbi_, &pbi_->common, 2);
+  av2_store_xlayer_context(pbi_, &pbi_->common, 2);
+}
+
+TEST_F(StreamInfoLifetimeTest, MsdoConfigChangeWithRemappedStreamIds) {
+  const int kStreams2[2] = { 0, 2 };
+  uint8_t tu1[128] = { 0 };
+  size_t len1 =
+      append_obu(OBU_TEMPORAL_DELIMITER, GLOBAL_XLAYER_ID, nullptr, 0, tu1);
+  len1 += append_msdo_obu(kStreams2, 2, 0, tu1 + len1);
+  ASSERT_EQ(DecodeObus(tu1, len1, true), 0);
+  pbi_->xlayer_id_map[0] = 1;
+  pbi_->xlayer_id_map[2] = 1;
+
+  const int kStreams3[3] = { 0, 1, 2 };
+  uint8_t tu2[128] = { 0 };
+  size_t len2 =
+      append_obu(OBU_TEMPORAL_DELIMITER, GLOBAL_XLAYER_ID, nullptr, 0, tu2);
+  len2 += append_msdo_obu(kStreams3, 3, 4, tu2 + len2);
+  ASSERT_EQ(DecodeObus(tu2, len2, true), 0);
+  EXPECT_EQ(pbi_->common.num_streams, 3);
+  EXPECT_EQ(pbi_->stream_info_num_allocated, 3);
+}
+
+TEST_F(StreamInfoLifetimeTest, GlobalLcrExpandedThenReplacedByMsdo) {
+  uint8_t tu1[128] = { 0 };
+  size_t len1 =
+      append_obu(OBU_TEMPORAL_DELIMITER, GLOBAL_XLAYER_ID, nullptr, 0, tu1);
+  len1 += append_minimal_glcr_obu(1, 0x3, tu1 + len1);
+  ASSERT_EQ(DecodeObus(tu1, len1, false), 0);
+
+  uint8_t tu2[128] = { 0 };
+  size_t len2 =
+      append_obu(OBU_TEMPORAL_DELIMITER, GLOBAL_XLAYER_ID, nullptr, 0, tu2);
+  len2 += append_minimal_glcr_obu(2, 0x7, tu2 + len2);
+  ASSERT_EQ(DecodeObus(tu2, len2, false), 0);
+
+  const int kStreams[4] = { 0, 1, 2, 3 };
+  uint8_t tu3[128] = { 0 };
+  size_t len3 =
+      append_obu(OBU_TEMPORAL_DELIMITER, GLOBAL_XLAYER_ID, nullptr, 0, tu3);
+  len3 += append_msdo_obu(kStreams, 4, 5, tu3 + len3);
+  ASSERT_EQ(DecodeObus(tu3, len3, true), 0);
+  EXPECT_EQ(pbi_->common.num_streams, 4);
+}
+
+TEST(LcrDecodeApiTest, SingleFrameWithGlobalLcrDoesNotLeakStreamInfo) {
+  avm_codec_enc_cfg_t cfg;
+  ASSERT_EQ(avm_codec_enc_config_default(avm_codec_av2_cx(), &cfg, 0),
+            AVM_CODEC_OK);
+  cfg.g_w = 64;
+  cfg.g_h = 64;
+  cfg.g_lag_in_frames = 0;
+  cfg.rc_end_usage = AVM_Q;
+  cfg.rc_min_quantizer = 200;
+  cfg.rc_max_quantizer = 200;
+
+  avm_codec_ctx_t enc;
+  ASSERT_EQ(avm_codec_enc_init(&enc, avm_codec_av2_cx(), &cfg, 0),
+            AVM_CODEC_OK);
+  ASSERT_EQ(avm_codec_control(&enc, AVME_SET_CPUUSED, 6), AVM_CODEC_OK);
+
+  avm_image_t raw;
+  ASSERT_NE(avm_img_alloc(&raw, AVM_IMG_FMT_I420, cfg.g_w, cfg.g_h, 16),
+            nullptr);
+  memset(raw.planes[0], 64, raw.stride[0] * cfg.g_h);
+  memset(raw.planes[1], 128, raw.stride[1] * (cfg.g_h / 2));
+  memset(raw.planes[2], 128, raw.stride[2] * (cfg.g_h / 2));
+
+  ASSERT_EQ(avm_codec_encode(&enc, &raw, 0, 1, AVM_EFLAG_FORCE_KF),
+            AVM_CODEC_OK);
+  avm_codec_iter_t iter = nullptr;
+  const avm_codec_cx_pkt_t *pkt = avm_codec_get_cx_data(&enc, &iter);
+  ASSERT_NE(pkt, nullptr);
+  ASSERT_EQ(pkt->kind, AVM_CODEC_CX_FRAME_PKT);
+
+  const uint8_t *src = static_cast<const uint8_t *>(pkt->data.frame.buf);
+  const size_t src_sz = pkt->data.frame.sz;
+  ObuHeader first_hdr;
+  memset(&first_hdr, 0, sizeof(first_hdr));
+  size_t first_payload = 0;
+  size_t first_read = 0;
+  ASSERT_EQ(avm_read_obu_header_and_size(src, src_sz, &first_hdr,
+                                         &first_payload, &first_read),
+            AVM_CODEC_OK);
+  const size_t prefix_sz = (first_hdr.type == OBU_TEMPORAL_DELIMITER)
+                               ? (first_read + first_payload)
+                               : 0;
+
+  std::vector<uint8_t> spliced(src_sz + 64, 0);
+  size_t pos = 0;
+  if (prefix_sz > 0) {
+    memcpy(spliced.data(), src, prefix_sz);
+    pos += prefix_sz;
+  }
+  pos += append_minimal_glcr_obu(1, 0x3F, spliced.data() + pos);
+  memcpy(spliced.data() + pos, src + prefix_sz, src_sz - prefix_sz);
+  pos += src_sz - prefix_sz;
+
+  avm_codec_ctx_t dec;
+  ASSERT_EQ(avm_codec_dec_init(&dec, avm_codec_av2_dx(), nullptr, 0),
+            AVM_CODEC_OK);
+  EXPECT_EQ(avm_codec_decode(&dec, spliced.data(), pos, nullptr), AVM_CODEC_OK);
+  EXPECT_EQ(avm_codec_destroy(&dec), AVM_CODEC_OK);
+
+  avm_img_free(&raw);
+  EXPECT_EQ(avm_codec_destroy(&enc), AVM_CODEC_OK);
 }
 
 }  // namespace
