@@ -23,7 +23,9 @@ if("${AVM_TARGET_CPU}" STREQUAL "arm64")
   # compiler. This may not be the case for new architecture features on old
   # compiler versions.
   foreach(flavor ${ARM64_FLAVORS})
-    if(ENABLE_${flavor} AND NOT DEFINED AVM_${flavor}_FLAG)
+    if(MSVC AND NOT "${flavor}" STREQUAL "NEON")
+      set(ENABLE_${flavor} 0)
+    elseif(ENABLE_${flavor} AND NOT DEFINED AVM_${flavor}_FLAG)
       set(AVM_${flavor}_FLAG "${AVM_${flavor}_DEFAULT_FLAG}")
       string(TOLOWER "${flavor}" flavor_lower)
       # Do not use check_c_compiler_flag here since the regex used to match

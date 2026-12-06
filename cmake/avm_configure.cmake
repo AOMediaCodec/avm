@@ -153,7 +153,7 @@ if("${AVM_TARGET_CPU}" STREQUAL "x86" OR "${AVM_TARGET_CPU}" STREQUAL "x86_64")
         "your cmake command line.")
   endif()
   string(STRIP "${AVM_AS_FLAGS}" AVM_AS_FLAGS)
-elseif("${AVM_TARGET_CPU}" MATCHES "arm")
+elseif("${AVM_TARGET_CPU}" MATCHES "arm" AND NOT MSVC)
   if("${AVM_TARGET_SYSTEM}" STREQUAL "Darwin")
     if(NOT CMAKE_ASM_COMPILER)
       set(CMAKE_ASM_COMPILER ${CMAKE_C_COMPILER})
@@ -211,6 +211,8 @@ if("${AVM_TARGET_SYSTEM}" STREQUAL "Windows")
   # Tell windows.h to not define the min() and max() macros. This allows us to
   # use std::min(), std::numeric_limits<T>::max(), etc. in C++ code.
   add_compiler_flag_if_supported("-DNOMINMAX")
+  # Quiet warnings related to fopen, printf, etc.
+  add_compiler_flag_if_supported("-D_CRT_SECURE_NO_WARNINGS")
 endif()
 
 # We increase stack size for MSVC to 8 MB (default stack size on Linux) to avoid

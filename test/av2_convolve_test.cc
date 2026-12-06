@@ -16,10 +16,14 @@
 #include "avm_ports/avm_timer.h"
 #include "config/av2_rtcd.h"
 #include "config/avm_dsp_rtcd.h"
+#if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wuninitialized"
+#endif
 #include "test/acm_random.h"
+#if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop
+#endif
 #include "test/clear_system_state.h"
 #include "test/util.h"
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"

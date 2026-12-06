@@ -35,7 +35,7 @@
 #define UNINITIALIZED_IS_SAFE(x) x
 #endif
 
-#if HAVE_NEON && defined(_MSC_VER)
+#if HAVE_NEON && defined(_MSC_VER) && !defined(__clang__)
 #define __builtin_prefetch(x)
 #endif
 

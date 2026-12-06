@@ -2459,7 +2459,7 @@ typedef struct {
 // Returns the RD cost of the candidate, or INT64_MAX if it is pruned.
 static AVM_FORCE_INLINE int64_t evaluate_tx_candidate(
     const TxSearchCtx *ctx, PRIMARY_TX_TYPE primary_tx_type, int stx,
-    uint16_t stx_set, TxfmParam *txfm_param, QUANT_PARAM *quant_param,
+    SEC_TX_SET stx_set, TxfmParam *txfm_param, QUANT_PARAM *quant_param,
     int skip_trellis, int skip_trellis_in, int *skip_trellis_based_on_satd,
     int *coeffs_available, bool *eob_found, int64_t *best_rd,
     RD_STATS *best_rd_stats, TX_TYPE *best_tx_type, uint8_t *best_txb_ctx,
@@ -2955,8 +2955,8 @@ static void search_tx_type(const AV2_COMP *cpi, MACROBLOCK *x, int plane,
     const uint8_t set_id_0 =
         get_ist_set_id(0, is_inter, intra_mode, txw, txh, primary_tx_type);
     const int64_t primary_tx_rd = evaluate_tx_candidate(
-        &ctx, primary_tx_type, 0, set_id_0, &txfm_param, &quant_param,
-        skip_trellis, skip_trellis_in, skip_trellis_based_on_satd,
+        &ctx, primary_tx_type, 0, (SEC_TX_SET)set_id_0, &txfm_param,
+        &quant_param, skip_trellis, skip_trellis_in, skip_trellis_based_on_satd,
         coeffs_available, &eob_found, &best_rd, best_rd_stats, &best_tx_type,
         &best_txb_ctx, &best_eob, &best_dqcoeff, &skip_idx);
     if (skip_idx) break;
@@ -2999,8 +2999,9 @@ static void search_tx_type(const AV2_COMP *cpi, MACROBLOCK *x, int plane,
       txfm_param.sec_tx_set_idx = set_idx;
       const uint8_t set_id = get_ist_set_id(set_idx, is_inter, intra_mode, txw,
                                             txh, primary_tx_type);
-      const uint16_t stx_set =
-          (primary_tx_type == ADST_ADST) ? set_id + IST_SET_SIZE : set_id;
+      const SEC_TX_SET stx_set =
+          (SEC_TX_SET)((primary_tx_type == ADST_ADST) ? set_id + IST_SET_SIZE
+                                                      : set_id);
       for (int stx = 1; stx < STX_TYPES && !skip_idx; ++stx) {
         if (tx_cache_hit &&
             pack_tx_type(primary_tx_type, stx, stx_set).packed_tx_type !=

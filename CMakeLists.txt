@@ -169,22 +169,31 @@ list(
   APPEND
   AVM_COMMON_APP_UTIL_SOURCES
   "${AVM_ROOT}/av2/arg_defs.h"
-  "${AVM_ROOT}/av2/arg_defs.c"
-  "${AVM_ROOT}/common/args_helper.c"
   "${AVM_ROOT}/common/args_helper.h"
   "${AVM_ROOT}/common/args.c"
   "${AVM_ROOT}/common/args.h"
   "${AVM_ROOT}/common/av2_config.c"
   "${AVM_ROOT}/common/av2_config.h"
-  "${AVM_ROOT}/common/md5_utils.c"
   "${AVM_ROOT}/common/md5_utils.h"
   "${AVM_ROOT}/common/tools_common.c"
   "${AVM_ROOT}/common/tools_common.h"
   "${AVM_ROOT}/common/video_common.h"
-  "${AVM_ROOT}/common/rawenc.c"
   "${AVM_ROOT}/common/rawenc.h"
   "${AVM_ROOT}/common/y4menc.c"
   "${AVM_ROOT}/common/y4menc.h")
+
+# For static builds, avm already contains arg_defs.c and args_helper.c (via
+# avm_av2_common), and md5_utils.c and rawenc.c when CONFIG_AV2_ENCODER is
+# enabled (via avm_av2_encoder). Avoid duplicating those object files in
+# avm_common_app_util, which causes duplicate symbol errors with lld-link.
+if(BUILD_SHARED_LIBS)
+  list(APPEND AVM_COMMON_APP_UTIL_SOURCES "${AVM_ROOT}/av2/arg_defs.c"
+       "${AVM_ROOT}/common/args_helper.c")
+endif()
+if(BUILD_SHARED_LIBS OR NOT CONFIG_AV2_ENCODER)
+  list(APPEND AVM_COMMON_APP_UTIL_SOURCES "${AVM_ROOT}/common/md5_utils.c"
+       "${AVM_ROOT}/common/rawenc.c")
+endif()
 
 list(APPEND AVM_LANCZOS_RESAMPLE_SOURCES
      "${AVM_ROOT}/common/lanczos_resample.c"
@@ -407,7 +416,11 @@ if(CONFIG_AV2_DECODER)
     add_executable(
       avmdec "${AVM_ROOT}/apps/avmdec.c" $<TARGET_OBJECTS:avm_common_app_util>
              $<TARGET_OBJECTS:avm_decoder_app_util>)
-    target_sources(avmdec PRIVATE $<TARGET_OBJECTS:lanczos_resample>)
+    # In static builds, avm already includes lanczos_resample; adding it here as
+    # well causes duplicate symbol errors with lld-link.
+    if(BUILD_SHARED_LIBS)
+      target_sources(avmdec PRIVATE $<TARGET_OBJECTS:lanczos_resample>)
+    endif()
     list(APPEND AVM_DECODER_APP_TARGETS avmdec)
   endif()
 
@@ -584,8 +597,11 @@ if(CONFIG_AV2_ENCODER)
     string(
       CONCAT
         EXTRACT_TF_UPDATE_DEPS_CMAKE_CONFIG
-        "cd ${CMAKE_CURRENT_SOURCE_DIR}/third_party;"
-        "tar -xzf tensorflow.tar.gz; "
+        "set -e; "
+        "cd ${CMAKE_CURRENT_SOURCE_DIR}/third_party; "
+        "tar --exclude=tensorflow/.pylintrc "
+        "--exclude=tensorflow/tensorflow/tools/tf_sig_build_dockerfiles/devel.usertools/nvidia.bazelrc "
+        "-xzf tensorflow.tar.gz; "
         "cd tensorflow; "
         "patch -p1 < ../tensorflow-designated-initializers.patch; "
         "patch -p1 < ../tensorflow-elementwise.patch; "
@@ -605,43 +621,81 @@ if(CONFIG_AV2_ENCODER)
         "cp deps_cmake/xnnpack.cmake ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tensorflow/tensorflow/lite/tools/cmake/modules"
     )
 
-    execute_process(COMMAND bash -c "${EXTRACT_TF_UPDATE_DEPS_CMAKE_CONFIG}")
+    execute_process(COMMAND bash -c "${EXTRACT_TF_UPDATE_DEPS_CMAKE_CONFIG}"
+                    RESULT_VARIABLE EXTRACT_TF_RESULT)
+    if(NOT EXTRACT_TF_RESULT EQUAL 0)
+      message(
+        FATAL_ERROR
+          "Failed to extract or patch TensorFlow (${EXTRACT_TF_RESULT})")
+    endif()
     string(
-      CONCAT EXTRACT_DEPS_TO_BUILD
-             "cd ${CMAKE_CURRENT_SOURCE_DIR}/third_party; "
-             "tar -xzf abseil-cpp.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf eigen.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             # https://github.com/intel/ARM_NEON_2_x86_SSE commit 662a859
-             "tar -xzf neon2sse.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf xnnpack.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf ruy.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf farmhash.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf fft2d.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf gemmlowp.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf ml_dtypes.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf cpuinfo.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf protobuf.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf flatbuffers.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             # https://github.com/Maratyszcza/FP16 commit 3d2de18
-             "tar -xzf fp16.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf pthreadpool.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf psimd.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf FXdiv.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf benchmark.tar.gz -C ${CMAKE_BINARY_DIR}; "
-             "tar -xzf googletest.tar.gz -C ${CMAKE_BINARY_DIR}")
+      CONCAT
+        EXTRACT_DEPS_TO_BUILD
+        "set -e; "
+        "cd ${CMAKE_CURRENT_SOURCE_DIR}/third_party; "
+        "tar -xzf abseil-cpp.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf eigen.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        # https://github.com/intel/ARM_NEON_2_x86_SSE commit 662a859
+        "tar -xzf neon2sse.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar --exclude=XNNPACK/tools/xngen -xzf xnnpack.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf ruy.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf farmhash.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf fft2d.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf gemmlowp.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf ml_dtypes.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf cpuinfo.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf protobuf.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf flatbuffers.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        # https://github.com/Maratyszcza/FP16 commit 3d2de18
+        "tar -xzf fp16.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf pthreadpool.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf psimd.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf FXdiv.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf benchmark.tar.gz -C ${CMAKE_BINARY_DIR}; "
+        "tar -xzf googletest.tar.gz -C ${CMAKE_BINARY_DIR}")
 
-    execute_process(COMMAND bash -c "${EXTRACT_DEPS_TO_BUILD}")
+    execute_process(COMMAND bash -c "${EXTRACT_DEPS_TO_BUILD}"
+                    RESULT_VARIABLE EXTRACT_DEPS_RESULT)
+    if(NOT EXTRACT_DEPS_RESULT EQUAL 0)
+      message(
+        FATAL_ERROR
+          "Failed to extract TFLite dependencies (${EXTRACT_DEPS_RESULT})")
+    endif()
 
     # Patch in this commit.
     # https://github.com/abseil/abseil-cpp/commit/809e5de7b92950849289236a5a09e9cb4f32c7b9
     string(
       CONCAT
         APPLY_PATCH_ABSEIL_CPP
-        "cd ${CMAKE_BINARY_DIR}/abseil-cpp;"
+        "set -e; "
+        "cd ${CMAKE_BINARY_DIR}/abseil-cpp; "
         "patch -p1 < ${CMAKE_CURRENT_SOURCE_DIR}/third_party/abseil-cpp-add-include.patch; "
     )
 
-    execute_process(COMMAND bash -c "${APPLY_PATCH_ABSEIL_CPP}")
+    execute_process(COMMAND bash -c "${APPLY_PATCH_ABSEIL_CPP}"
+                    RESULT_VARIABLE APPLY_PATCH_ABSEIL_RESULT)
+    if(NOT APPLY_PATCH_ABSEIL_RESULT EQUAL 0)
+      message(
+        FATAL_ERROR "Failed to patch abseil-cpp (${APPLY_PATCH_ABSEIL_RESULT})")
+    endif()
+
+    # Guard init_qs8_to_f16_cvt_config() with XNN_ENABLE_ARM_FP16_VECTOR so
+    # builds with XNNPACK_ENABLE_ARM_FP16_VECTOR=OFF do not reference omitted
+    # FP16 microkernels.
+    string(
+      CONCAT
+        APPLY_PATCH_XNNPACK
+        "set -e; "
+        "cd ${CMAKE_BINARY_DIR}/XNNPACK; "
+        "patch -p1 < ${CMAKE_CURRENT_SOURCE_DIR}/third_party/xnnpack-arm-fp16-guard.patch; "
+    )
+
+    execute_process(COMMAND bash -c "${APPLY_PATCH_XNNPACK}"
+                    RESULT_VARIABLE APPLY_PATCH_XNNPACK_RESULT)
+    if(NOT APPLY_PATCH_XNNPACK_RESULT EQUAL 0)
+      message(
+        FATAL_ERROR "Failed to patch XNNPACK (${APPLY_PATCH_XNNPACK_RESULT})")
+    endif()
 
     set(FP16_SOURCE_DIR ${CMAKE_BINARY_DIR}/fp16)
     set(PTHREADPOOL_SOURCE_DIR ${CMAKE_BINARY_DIR}/pthreadpool)
@@ -669,6 +723,22 @@ if(CONFIG_AV2_ENCODER)
     set(TFLITE_ENABLE_RUY ON)
     # Turn XNNPack on.
     set(TFLITE_ENABLE_XNNPACK ON)
+    if(MSVC AND "${AVM_TARGET_CPU}" STREQUAL "arm64")
+      # XNNPACK's AArch64 GNU assembly (.S) and ARMv8.2+ microkernel -march
+      # flags are only configured when NOT MSVC.
+      set(XNNPACK_ENABLE_ASSEMBLY
+          OFF
+          CACHE BOOL "" FORCE)
+      set(XNNPACK_ENABLE_ARM_FP16_VECTOR
+          OFF
+          CACHE BOOL "" FORCE)
+      set(XNNPACK_ENABLE_ARM_DOTPROD
+          OFF
+          CACHE BOOL "" FORCE)
+      set(XNNPACK_ENABLE_ARM_I8MM
+          OFF
+          CACHE BOOL "" FORCE)
+    endif()
 
     # Some of the subprojects (e.g. Eigen) are very noisy and emit status
     # messages all the time. Temporary ignore status messages while adding this
@@ -679,10 +749,25 @@ if(CONFIG_AV2_ENCODER)
     set(CMAKE_MESSAGE_LOG_LEVEL ${OLD_CMAKE_MESSAGE_LOG_LEVEL})
 
     # Disable some noisy warnings in tflite
-    target_compile_options(tensorflow-lite PRIVATE -w)
-    include_directories(${AVM_ROOT}/third_party/tensorflow)
-    include_directories("${CMAKE_CURRENT_BINARY_DIR}/flatbuffers/include/")
+    if(MSVC)
+      target_compile_options(tensorflow-lite PRIVATE /W0 /wd4267 /WX-)
+      # Upstream TFLite relies on weak symbols for DumpArenaInfo, which triggers
+      # LNK4006 in lib.exe on MSVC static builds.
+      set_property(
+        TARGET tensorflow-lite
+        APPEND
+        PROPERTY STATIC_LIBRARY_OPTIONS /IGNORE:4006)
+    else()
+      target_compile_options(tensorflow-lite PRIVATE -w)
+    endif()
+    include_directories(SYSTEM ${AVM_ROOT}/third_party/tensorflow)
+    include_directories(SYSTEM
+                        "${CMAKE_CURRENT_BINARY_DIR}/flatbuffers/include/")
     add_dependencies(avm_av2_common tensorflow-lite)
+    if(NOT BUILD_SHARED_LIBS)
+      target_compile_definitions(avm_av2_encoder
+                                 PRIVATE TFL_STATIC_LIBRARY_BUILD)
+    endif()
 
     # Figure out all the directories that were add_subdirectory-ed.
     set(ALL_DEP_DIRS ${AVM_ROOT}/third_party/tensorflow/tensorflow/lite/c)
@@ -700,18 +785,32 @@ if(CONFIG_AV2_ENCODER)
         break()
       endif()
     endwhile()
-    # Suppress the warnings for each target defined in the dependecy
-    # directories.
+    # Suppress warnings for each target defined in the dependency directories
+    # and mark their exported headers as SYSTEM so third-party header warnings
+    # do not leak into AVM targets without suppressing warnings on AVM targets.
     foreach(DEP_DIR ${ALL_DEP_DIRS})
       get_directory_property(DEP_TARGETS DIRECTORY ${DEP_DIR}
                                                    BUILDSYSTEM_TARGETS)
       foreach(DEP_TARGET ${DEP_TARGETS})
         get_target_property(DEP_TYPE ${DEP_TARGET} TYPE)
-        if(${DEP_TYPE} STREQUAL "INTERFACE_LIBRARY")
-          target_compile_options(${DEP_TARGET} INTERFACE -w)
-        elseif(NOT (${DEP_TYPE} STREQUAL "UTILITY"))
+        if(${DEP_TYPE} STREQUAL "UTILITY")
           # There is a custom UTILITY type, so do not deal with it.
-          target_compile_options(${DEP_TARGET} PUBLIC -w)
+          continue()
+        endif()
+        get_target_property(DEP_INCLUDES ${DEP_TARGET}
+                            INTERFACE_INCLUDE_DIRECTORIES)
+        if(DEP_INCLUDES)
+          set_property(
+            TARGET ${DEP_TARGET}
+            APPEND
+            PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES ${DEP_INCLUDES})
+        endif()
+        if(NOT (${DEP_TYPE} STREQUAL "INTERFACE_LIBRARY"))
+          if(MSVC)
+            target_compile_options(${DEP_TARGET} PRIVATE /W0 /WX-)
+          else()
+            target_compile_options(${DEP_TARGET} PRIVATE -w)
+          endif()
         endif()
       endforeach()
     endforeach()

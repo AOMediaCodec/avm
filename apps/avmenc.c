@@ -1919,7 +1919,7 @@ static void get_cx_data(struct stream_state *stream,
           stream->psnr_count[0]++;
 
           if (stream->config.cfg.g_input_bit_depth <
-              stream->config.cfg.g_bit_depth) {
+              (unsigned int)stream->config.cfg.g_bit_depth) {
             stream->psnr_sse_total[1] += pkt->data.psnr.sse_hbd[0];
             stream->psnr_samples_total[1] += pkt->data.psnr.samples_hbd[0];
             for (i = 0; i < 4; i++) {
@@ -2182,8 +2182,9 @@ int main(int argc, const char **argv_) {
                 "match input format.\n",
                 stream->config.cfg.g_profile);
       }
-      if ((global.show_psnr == 2) && (stream->config.cfg.g_input_bit_depth ==
-                                      stream->config.cfg.g_bit_depth)) {
+      if ((global.show_psnr == 2) &&
+          (stream->config.cfg.g_input_bit_depth ==
+           (unsigned int)stream->config.cfg.g_bit_depth)) {
         fprintf(stderr,
                 "Warning: --psnr==2 and --psnr==1 will provide same "
                 "results when input bit-depth == stream bit-depth, "
