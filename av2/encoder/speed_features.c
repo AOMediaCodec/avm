@@ -1000,6 +1000,9 @@ static void set_good_speed_features_framesize_independent(
     // Off for screen content, where it costs more than it saves.
     sf->inter_sf.prune_drl_candidates = !is_scc_strong;
 
+    sf->inter_sf.skip_near_new_mv_modes = 1;
+    sf->inter_sf.reuse_mv_for_warp_newmv = 1;
+
     sf->hl_sf.disable_unequal_scale_refs = true;
 
     sf->gm_sf.downsample_level = 2;
@@ -1539,6 +1542,7 @@ static AVM_INLINE void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
   inter_sf->inter_mode_rd_model_estimation = 0;
   inter_sf->prune_compound_using_single_ref = 0;
   inter_sf->skip_amvd_new_near_near_new_modes = 0;
+  inter_sf->skip_near_new_mv_modes = 0;
   inter_sf->skip_compound_prune_top_refs_num_ref0 = 0;
   inter_sf->skip_compound_prune_top_refs_num_ref1 = 0;
   inter_sf->prune_refinemv_by_ref_idx = 0;
@@ -1580,6 +1584,7 @@ static AVM_INLINE void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
   inter_sf->limit_max_ref_mv_idx_lvl = 0;
   inter_sf->prune_drl_candidates = 0;
   inter_sf->limit_single_ref_mv_idx = 0;
+  inter_sf->reuse_mv_for_warp_newmv = 0;
   inter_sf->skip_amvd_search_in_dry_pass = false;
   inter_sf->inter_cand_gate_level = 0;
 }

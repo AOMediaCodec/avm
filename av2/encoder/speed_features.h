@@ -928,6 +928,9 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // and opfl modes by tid
   int skip_amvd_new_near_near_new_modes;
 
+  // Skip the NEW_NEARMV and NEAR_NEWMV modes in the inter-mode search.
+  int skip_near_new_mv_modes;
+
   // Top-ref0 / top-ref1 cutoffs used inside the prune_compound_using_single_ref
   // pruning. Compound pairs with refs[0] <
   // skip_compound_prune_top_refs_num_ref0 AND refs[1] <
@@ -1152,6 +1155,10 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // Maximum number of ref_mv_idx candidates searched for single-reference
   // modes (excluding WARPMV) in the full (non-dry) pass. 0: no cap.
   int limit_single_ref_mv_idx;
+
+  // Skip WARP_NEWMV when no single_newmv candidate is available instead of
+  // running a full motion search.
+  int reuse_mv_for_warp_newmv;
 
   // Skip the AMVD (use_amvd = 1) loop iteration in the partition-search dry
   // pass. Evaluated only when apply_dry_pass_shortcuts is also true.
