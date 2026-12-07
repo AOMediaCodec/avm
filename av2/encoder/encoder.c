@@ -1125,6 +1125,7 @@ static void init_config(struct AV2_COMP *cpi, AV2EncoderConfig *oxcf) {
   cpi->resize_dyn_is_screen_content = 0;
   cpi->kf_resize_dyn_is_sc = 0;
   cpi->resize_dyn_base_qindex = 0;
+  cpi->resize_dyn_gf_mc_acr = -1.0;
   cpi->resize_dyn_causal_boost_qindex = 0;
   cpi->resize_dyn_causal_leaf_qindex = 0;
   cpi->resize_dyn_ema_p50 = 0.0;
@@ -2506,7 +2507,7 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
     features->allow_screen_content_tools = features->allow_intrabc = 0;
     cpi->is_screen_content_type = SCC_FRAME_NONE;
     cpi->resize_dyn_is_screen_content =
-        (cpi->oxcf.resize_cfg.resize_mode == RESIZE_DYNAMIC)
+        is_dynamic_resize_mode(cpi->oxcf.resize_cfg.resize_mode)
             ? av2_is_unfiltered_source_resize_dyn_sc(cpi)
             : (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN);
     return GOP_SCC_NONE;
