@@ -468,7 +468,7 @@ static void set_good_speed_features_framesize_independent(
     sf->inter_sf.prune_comp_mode_eval_using_est_rd = true;
     sf->inter_sf.prune_warp_newmv_ref_mv_idx = true;
     sf->inter_sf.early_term_warp_delta_refine = true;
-    sf->inter_sf.limit_max_ref_mv_idx = boosted ? false : true;
+    sf->inter_sf.limit_max_ref_mv_idx_lvl = boosted ? 0 : 1;
     sf->inter_sf.ref_mv_idx_mask_use_best_rd = true;
 
     sf->intra_sf.include_dip_for_top_n_model_rd_pruning = true;
@@ -921,6 +921,7 @@ static void set_good_speed_features_framesize_independent(
     sf->inter_sf.enable_six_param_warp_in_winner_mode_by_tid =
         boosted ? (cm->current_frame.pyramid_level >= 2 ? 1 : 0) : 1;
     sf->inter_sf.prune_motion_mode_level = 3;
+    sf->inter_sf.limit_max_ref_mv_idx_lvl = boosted ? 0 : 2;
     // Propagating picked_ref_frames_mask to 1:2 rectangular sub-blocks is only
     // beneficial at speed 4; keep bsize > BLOCK_LARGEST pruning at speed >= 5.
     sf->inter_sf.prune_subblock_ref_frames = 1;
@@ -1576,7 +1577,7 @@ static AVM_INLINE void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
   inter_sf->enable_fast_bawp = 0;
   inter_sf->prune_bawp_by_gop_usage = 0;
   inter_sf->disable_bawp = 0;
-  inter_sf->limit_max_ref_mv_idx = false;
+  inter_sf->limit_max_ref_mv_idx_lvl = 0;
   inter_sf->prune_drl_candidates = 0;
   inter_sf->limit_single_ref_mv_idx = 0;
   inter_sf->skip_amvd_search_in_dry_pass = false;

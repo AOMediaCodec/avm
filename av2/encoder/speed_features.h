@@ -1133,10 +1133,14 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // 1: on
   int disable_bawp;
 
-  // Limit the maximum number of reference MVs searched for single-DRL compound
-  // prediction modes. The cap is applicable for larger blocks and is not
-  // applied on key/golden/arf frames.
-  bool limit_max_ref_mv_idx;
+  // Limit the maximum number of reference MVs searched based on block area for
+  // larger blocks (32x64 / 64x32 / 64x64 and above). Not applied on boosted
+  // frames (key/golden/arf).
+  // 0: off
+  // 1: cap ref_set[0] for single-DRL compound prediction modes
+  // 2: cap ref_set[] for all inter modes (single-ref, single-DRL compound,
+  //    and dual-DRL compound)
+  int limit_max_ref_mv_idx_lvl;
 
   // Prune the DRL candidates in ref_mv_idx_to_search(). Modes without NEARMV
   // search the lowest-index candidate in the dry pass and the two lowest-index
