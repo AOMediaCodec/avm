@@ -37,6 +37,7 @@
 #include "av2/encoder/encodemb.h"
 #include "av2/encoder/encodemv.h"
 #include "av2/encoder/encoder.h"
+#include "av2/encoder/encodetxb.h"
 #include "av2/encoder/intra_mode_search.h"
 #include "av2/encoder/intra_mode_search_utils.h"
 #include "av2/encoder/mcomp.h"
@@ -610,8 +611,8 @@ static int cost_inter_mode_nonrd(const AV2_COMMON *cm, MACROBLOCK *x,
 }
 
 static bool combined_motion_search(const AV2_COMP *cpi, MACROBLOCK *x,
-                                   BLOCK_SIZE bsize, int_mv *tmp_mv,
-                                   int *rate_mv) {
+                                   BLOCK_SIZE bsize, bool block_has_color,
+                                   int_mv *tmp_mv, int *rate_mv) {
   const AV2_COMMON *const cm = &cpi->common;
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *const mbmi = xd->mi[0];
@@ -654,6 +655,22 @@ static bool combined_motion_search(const AV2_COMP *cpi, MACROBLOCK *x,
       /*is_ibc_cost=*/0, cpi->mv_search_params.search_site_cfg[SS_CFG_SRC],
       /*fine_search_interval=*/0);
   full_pel_lower_mv_precision(&start_mv, mbmi->pb_mv_precision);
+
+  // Gate FAST_DIAMOND on camera motion/source_sad and chroma sensitivity so
+  // low-SAD, well-predicted, non-color-sensitive blocks use local radius-2
+  // search while high-SAD, poorly-predicted, strong-color, scene-change, and
+  // screen blocks keep multi-scale DIAMOND/BIGDIA. Note: block_has_color is
+  // only populated when use_color_sensitivity_nonrd >= 3 (false otherwise).
+  const MV_REFERENCE_FRAME rf0 = mbmi->ref_frame[0];
+  const int num_pels = block_size_wide[bsize] * block_size_high[bsize];
+  if (!is_screen_content_nonrd(cpi) && !cm->seq_params.enable_flex_mvres &&
+      !cpi->rc.high_source_sad && !block_has_color &&
+      x->source_sad_level < kHighSad && x->pred_mv_sad[rf0] < INT_MAX &&
+      x->pred_mv_sad[rf0] <= (num_pels << 4)) {
+    av2_set_mv_search_method(&full_ms_params,
+                             cpi->mv_search_params.search_site_cfg[SS_CFG_SRC],
+                             FAST_DIAMOND);
+  }
 
   FULLPEL_MV best_full_mv;
   int cost_list[5];
@@ -791,7 +808,10 @@ static int set_default_interp_filter_nonrd(const AV2_COMMON *cm,
 
 static void search_filter_ref_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
                                     RD_STATS *this_rdc, unsigned int *pred_var,
-                                    BLOCK_SIZE bsize, uint16_t *orig_dst_buf,
+                                    BLOCK_SIZE bsize, bool allow_filter_search,
+                                    InterpFilter fallback_fltr,
+                                    bool block_has_color,
+                                    uint16_t *orig_dst_buf,
                                     int orig_dst_stride) {
   const AV2_COMMON *const cm = &cpi->common;
   MACROBLOCKD *const xd = &x->e_mbd;
@@ -807,11 +827,19 @@ static void search_filter_ref_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
   // motion as well, so it takes this path after checking force_multitap_sharp.
   const bool force_multitap_sharp =
       should_force_multitap_sharp_nonrd(cm, xd, mbmi);
-  if (force_multitap_sharp || frame_filter != SWITCHABLE ||
-      has_second_ref(mbmi) || x->source_sad_level == kZeroSad ||
-      !av2_is_interp_needed(cm, xd)) {
-    const int filter_rate =
-        set_default_interp_filter_nonrd(cm, x, mbmi, force_multitap_sharp);
+  if (!allow_filter_search || force_multitap_sharp ||
+      frame_filter != SWITCHABLE || has_second_ref(mbmi) ||
+      x->source_sad_level == kZeroSad || !av2_is_interp_needed(cm, xd)) {
+    int filter_rate;
+    if (!allow_filter_search && !force_multitap_sharp &&
+        frame_filter == SWITCHABLE && !has_second_ref(mbmi) &&
+        av2_is_interp_needed(cm, xd)) {
+      mbmi->interp_fltr = fallback_fltr;
+      filter_rate = av2_get_switchable_rate(x, xd, frame_filter);
+    } else {
+      filter_rate =
+          set_default_interp_filter_nonrd(cm, x, mbmi, force_multitap_sharp);
+    }
     av2_enc_build_inter_predictor(cm, xd, xd->mi_row, xd->mi_col, NULL, bsize,
                                   AVM_PLANE_Y, AVM_PLANE_Y, x->tip_unit_hooks);
     unsigned int sse_u = 0;
@@ -836,13 +864,32 @@ static void search_filter_ref_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
   int64_t best_sse = INT64_MAX;
   unsigned int best_var = 0;
   int64_t best_rd = INT64_MAX;
+  int64_t sse_reg = 0;
+  int64_t sse_sm = 0;
+  bool best_in_tmp = false;
+  const bool is_scr = is_screen_content_nonrd(cpi);
 
   for (int i = 0; i < 3; ++i) {
+    // Prune MULTITAP_SHARP on screen content (where force_multitap_sharp
+    // already handles BRU/OPFL/TIP) and on non-scene-change, non-color camera
+    // blocks when EIGHTTAP_SMOOTH already beats or ties EIGHTTAP_REGULAR.
+    // Note: block_has_color is only populated when
+    // use_color_sensitivity_nonrd >= 3 (false otherwise).
+    if (i == 2 && (is_scr || (!cpi->rc.high_source_sad && !block_has_color &&
+                              sse_reg >= sse_sm))) {
+      break;
+    }
     mbmi->interp_fltr = kFilters[i];
     const int rs = av2_get_switchable_rate(x, xd, frame_filter);
-    if (i > 0) {
+    // Ping-pong between orig_dst_buf and tmp_pred_buf to avoid intermediate
+    // row-by-row copies.
+    const bool write_to_tmp = (i > 0) && !best_in_tmp;
+    if (write_to_tmp) {
       pd->dst.buf = tmp_pred_buf;
       pd->dst.stride = bw;
+    } else {
+      pd->dst.buf = best_pred_buf;
+      pd->dst.stride = best_pred_stride;
     }
     av2_enc_build_inter_predictor(cm, xd, xd->mi_row, xd->mi_col, NULL, bsize,
                                   AVM_PLANE_Y, AVM_PLANE_Y, x->tip_unit_hooks);
@@ -850,6 +897,8 @@ static void search_filter_ref_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
     const unsigned int var_u = cpi->fn_ptr[bsize].vf(
         p->src.buf, p->src.stride, pd->dst.buf, pd->dst.stride, &sse_u);
     const int64_t sse = (int64_t)sse_u;
+    if (i == 0) sse_reg = sse;
+    if (i == 1) sse_sm = sse;
     int rate_q = 0;
     int64_t dist_q = 0;
     model_rd_from_sse(cpi, x, bsize, AVM_PLANE_Y, sse, bw * bh, &rate_q,
@@ -861,12 +910,14 @@ static void search_filter_ref_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
       best_rs = rs;
       best_sse = sse;
       best_var = var_u;
-      if (i > 0) {
-        for (int r = 0; r < bh; ++r) {
-          memcpy(best_pred_buf + r * best_pred_stride, tmp_pred_buf + r * bw,
-                 bw * sizeof(uint16_t));
-        }
-      }
+      best_in_tmp = write_to_tmp;
+    }
+  }
+
+  if (best_in_tmp) {
+    for (int r = 0; r < bh; ++r) {
+      memcpy(best_pred_buf + r * best_pred_stride, tmp_pred_buf + r * bw,
+             bw * sizeof(uint16_t));
     }
   }
 
@@ -966,6 +1017,55 @@ static void set_color_sensitivity_nonrd(
     } else {
       out_sens[i] = sb_sens[i];
     }
+  }
+}
+
+// Aggregates superblock chroma sensitivity across all active references into a
+// single block-uniform decision so every inter candidate evaluates the same
+// chroma planes.
+static void compute_sym_color_sensitivity_nonrd(
+    const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
+    const int *active_refs, int num_active_refs, const bool *ref_mv_ready,
+    const struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE],
+    uint8_t out_sens[2]) {
+  uint8_t agg[2] = { 0, 0 };
+  MV_REFERENCE_FRAME refine_rf[2] = { NONE_FRAME, NONE_FRAME };
+  for (int r = 0; r < num_active_refs; ++r) {
+    const MV_REFERENCE_FRAME rf = active_refs[r];
+    const uint8_t *const s = (rf == x->vbp_ref_frame)
+                                 ? x->color_sensitivity_sb_nonrd
+                                 : x->color_sensitivity_sb_alt_nonrd[rf];
+    for (int p = 0; p < 2; ++p) {
+      if (s[p] == 1) {
+        agg[p] = 1;
+      } else if (s[p] == 2 && agg[p] == 0) {
+        agg[p] = 2;
+        refine_rf[p] = rf;
+      }
+    }
+  }
+  uint8_t refined[INTER_REFS_PER_FRAME][2];
+  bool refined_ready[INTER_REFS_PER_FRAME] = { false };
+  for (int p = 0; p < 2; ++p) {
+    if (agg[p] != 2) {
+      out_sens[p] = agg[p];
+      continue;
+    }
+    const MV_REFERENCE_FRAME rf = refine_rf[p];
+    if (rf < 0 || rf >= INTER_REFS_PER_FRAME || !ref_mv_ready[rf]) {
+      // Fall back conservatively instead of eagerly running ref-MV setup on a
+      // secondary reference before primary-reference early termination.
+      out_sens[p] = 1;
+      continue;
+    }
+    if (!refined_ready[rf]) {
+      refined[rf][0] = 1;
+      refined[rf][1] = 1;
+      set_color_sensitivity_nonrd(cpi, x, bsize, rf, x->pred_mv_sad[rf],
+                                  yv12_mb, refined[rf]);
+      refined_ready[rf] = true;
+    }
+    out_sens[p] = refined[rf][p];
   }
 }
 
@@ -2604,6 +2704,89 @@ static bool try_exact_zeromv_skip_nonrd(
   return true;
 }
 
+// Evaluates inter IDTX once on the winning non-skipped <= 16x16 luma inter
+// block for low-resolution camera content, charging the inter tx_type signaling
+// cost delta relative to DCT_DCT.
+static void try_winner_inter_idtx_nonrd(
+    const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
+    const struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE],
+    PICK_MODE_CONTEXT *ctx, RD_STATS *best_rdc, const MB_MODE_INFO *best_mbmi,
+    int best_y_rate, int64_t best_y_dist, int64_t best_y_sse) {
+  const AV2_COMMON *const cm = &cpi->common;
+  MACROBLOCKD *const xd = &x->e_mbd;
+  MB_MODE_INFO *const mbmi = xd->mi[0];
+  const TX_SIZE win_tx_size = best_mbmi->tx_size;
+  if (win_tx_size != TX_8X8 && win_tx_size != TX_16X16) {
+    return;
+  }
+  const TxSetType win_tx_set = av2_get_ext_tx_set_type(
+      win_tx_size, /*is_inter=*/1, cm->features.reduced_tx_set_used);
+  if (!av2_ext_tx_used[win_tx_set][IDTX]) {
+    return;
+  }
+
+  const MV_REFERENCE_FRAME win_rf0 = best_mbmi->ref_frame[0];
+  const MV_REFERENCE_FRAME win_rf1 = best_mbmi->ref_frame[1];
+  const bool win_is_comp = (win_rf1 >= 0 && win_rf1 < INTER_REFS_PER_FRAME);
+  *mbmi = *best_mbmi;
+  set_ref_ptrs(cm, xd, win_rf0, win_rf1);
+  xd->plane[AVM_PLANE_Y].pre[0] = yv12_mb[win_rf0][AVM_PLANE_Y];
+  if (win_is_comp) {
+    xd->plane[AVM_PLANE_Y].pre[1] = yv12_mb[win_rf1][AVM_PLANE_Y];
+  }
+  av2_enc_build_inter_predictor(cm, xd, xd->mi_row, xd->mi_col, NULL, bsize,
+                                AVM_PLANE_Y, AVM_PLANE_Y, x->tip_unit_hooks);
+
+  RD_STATS idtx_rdc_y;
+  int idtx_skip_y = 0;
+  av2_block_yrd(cpi, x, &idtx_rdc_y, &idtx_skip_y, bsize, win_tx_size, IDTX);
+  if (idtx_skip_y) {
+    return;
+  }
+
+  // Use nominal eob=8 so get_lp2tx_ctx() selects the middle context
+  // (eob_tx_ctx = 0) for both 8x8 and 16x16; note that 8 > 3 also includes the
+  // secondary tx_type flag cost on 16x16 DCT_DCT when xd->enable_ist is set.
+  const TX_TYPE dct_tx = MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(DCT_DCT);
+  const TX_TYPE idtx_tx = MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(IDTX);
+  const int dct_tc =
+      get_tx_type_cost(x, xd, AVM_PLANE_Y, win_tx_size, dct_tx,
+                       cm->features.reduced_tx_set_used, /*eob=*/8,
+                       /*bob_code=*/0, /*is_fsc=*/0);
+  const int idtx_tc =
+      get_tx_type_cost(x, xd, AVM_PLANE_Y, win_tx_size, idtx_tx,
+                       cm->features.reduced_tx_set_used, /*eob=*/8,
+                       /*bob_code=*/0, /*is_fsc=*/0);
+  const int tx_w_mi = tx_size_wide_unit[win_tx_size];
+  const int tx_h_mi = tx_size_high_unit[win_tx_size];
+  const int bw_mi = mi_size_wide[bsize];
+  const int bh_mi = mi_size_high[bsize];
+  int num_idtx_blks = 0;
+  for (int r = 0; r < bh_mi; r += tx_h_mi) {
+    for (int c = 0; c < bw_mi; c += tx_w_mi) {
+      if (!is_blk_skip(x->txfm_search_info.blk_skip[AVM_PLANE_Y],
+                       r * bw_mi + c)) {
+        ++num_idtx_blks;
+      }
+    }
+  }
+  const int extra_tc = AVMMAX(0, idtx_tc - dct_tc) * num_idtx_blks;
+  if (RDCOST(x->rdmult, idtx_rdc_y.rate + extra_tc, idtx_rdc_y.dist) <
+      RDCOST(x->rdmult, best_y_rate, best_y_dist)) {
+    best_rdc->rate = best_rdc->rate - best_y_rate + idtx_rdc_y.rate + extra_tc;
+    best_rdc->dist = best_rdc->dist - best_y_dist + idtx_rdc_y.dist;
+    best_rdc->sse = best_rdc->sse - best_y_sse + idtx_rdc_y.sse;
+    best_rdc->rdcost = RDCOST(x->rdmult, best_rdc->rate, best_rdc->dist);
+    for (int i = 0; i < ctx->num_4x4_blk; ++i) {
+      const int sub_skip =
+          is_blk_skip(x->txfm_search_info.blk_skip[AVM_PLANE_Y], i);
+      set_blk_skip(ctx->blk_skip[AVM_PLANE_Y], i, sub_skip);
+      ctx->tx_type_map[i] =
+          MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(sub_skip ? DCT_DCT : IDTX);
+    }
+  }
+}
+
 void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
                                   MACROBLOCK *x, RD_STATS *rd_cost,
                                   BLOCK_SIZE bsize, PICK_MODE_CONTEXT *ctx) {
@@ -2844,6 +3027,7 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
   int best_skip_y = 0;
   int best_rate_mode = 0;
   int best_skip_ctx = 0;
+  int best_y_rate = 0;
   int64_t best_y_dist = 0;
   int64_t best_y_sse = 0;
   int best_uv_rate = 0;
@@ -2857,6 +3041,22 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
       sf->part_sf.partition_search_type == VAR_BASED_PARTITION &&
       !cpi->partition_search_skippable_frame &&
       is_inter_ref_frame(x->vbp_ref_frame) && !lossless;
+  const bool use_sym_color_sens =
+      use_color_sens && sf->rt_sf.use_color_sensitivity_nonrd >= 3;
+
+  uint8_t sym_uv_sens[2] = { 0, 0 };
+  // Intentionally populated only when use_color_sensitivity_nonrd >= 3.
+  bool block_has_color = false;
+  if (use_sym_color_sens && num_active_refs > 0) {
+    compute_sym_color_sensitivity_nonrd(cpi, x, bsize, active_refs,
+                                        num_active_refs, ref_mv_ready, yv12_mb,
+                                        sym_uv_sens);
+    block_has_color = (sym_uv_sens[0] != 0 || sym_uv_sens[1] != 0);
+  }
+
+  InterpFilter best_pri_fltr =
+      av2_unswitchable_filter(cm->features.interp_filter);
+  int64_t best_pri_rd = INT64_MAX;
 
   for (int c_idx = 0; c_idx < num_candidates; ++c_idx) {
     const PREDICTION_MODE this_mode = candidates[c_idx].mode;
@@ -2965,7 +3165,8 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
     if (!is_comp) {
       if (this_mode == NEWMV) {
         int_mv tmp_mv = frame_mv[NEWMV][rf0];
-        if (!combined_motion_search(cpi, x, bsize, &tmp_mv, &rate_mv)) {
+        if (!combined_motion_search(cpi, x, bsize, block_has_color, &tmp_mv,
+                                    &rate_mv)) {
           continue;
         }
         if (best_rdc.rdcost < INT64_MAX &&
@@ -3032,8 +3233,11 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
     RD_STATS filter_rdc;
     unsigned int pred_var = 0;
     av2_init_rd_stats(&filter_rdc);
-    search_filter_ref_nonrd(cpi, x, &filter_rdc, &pred_var, bsize, orig_dst_buf,
-                            orig_dst_stride);
+    const bool allow_filter_search =
+        !is_comp && (rf0 == active_refs[0] || rf0 == x->vbp_ref_frame);
+    search_filter_ref_nonrd(cpi, x, &filter_rdc, &pred_var, bsize,
+                            allow_filter_search, best_pri_fltr, block_has_color,
+                            orig_dst_buf, orig_dst_stride);
 
     if (!is_comp && this_mode == NEARMV) {
       x->pred_sse[rf0] = (unsigned int)filter_rdc.sse;
@@ -3100,27 +3304,30 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
     PRIMARY_TX_TYPE tx_type_y = DCT_DCT;
     const TxSetType cand_tx_set_type = av2_get_ext_tx_set_type(
         cand_coded_tx_size, /*is_inter=*/1, cm->features.reduced_tx_set_used);
-    const bool allow_inter_idtx =
-        (is_screen ||
-         (cm->seq_params.enable_fsc && block_size_wide[bsize] <= 16 &&
-          block_size_high[bsize] <= 16)) &&
-        !lossless && !cpi->oxcf.txfm_cfg.use_inter_dct_only &&
-        av2_ext_tx_used[cand_tx_set_type][IDTX];
+    const bool allow_inter_idtx = is_screen && !lossless &&
+                                  !cpi->oxcf.txfm_cfg.use_inter_dct_only &&
+                                  av2_ext_tx_used[cand_tx_set_type][IDTX];
     if (allow_inter_idtx && !is_skippable_y && block_size_wide[bsize] >= 8 &&
         block_size_high[bsize] >= 8) {
-      uint8_t dct_blk_skip[MAX_MIB_SIZE * MAX_MIB_SIZE];
-      memcpy(dct_blk_skip, x->txfm_search_info.blk_skip[AVM_PLANE_Y],
-             sizeof(dct_blk_skip[0]) * ctx->num_4x4_blk);
-      RD_STATS idtx_rdc_y;
-      int idtx_skippable_y = 0;
-      av2_block_yrd(cpi, x, &idtx_rdc_y, &idtx_skippable_y, bsize,
-                    cand_yrd_tx_size, IDTX);
-      if (!idtx_skippable_y && idtx_rdc_y.rdcost < this_rdc_y.rdcost) {
-        this_rdc_y = idtx_rdc_y;
-        tx_type_y = IDTX;
-      } else {
-        memcpy(x->txfm_search_info.blk_skip[AVM_PLANE_Y], dct_blk_skip,
+      const int64_t dct_y_rd =
+          RDCOST(x->rdmult, rate_mode + min_skip_cost + this_rdc_y.rate,
+                 this_rdc_y.dist);
+      if (best_rdc.rdcost == INT64_MAX || best_rdc.rdcost >= (INT64_MAX >> 1) ||
+          dct_y_rd < (best_rdc.rdcost << 1)) {
+        uint8_t dct_blk_skip[MAX_MIB_SIZE * MAX_MIB_SIZE];
+        memcpy(dct_blk_skip, x->txfm_search_info.blk_skip[AVM_PLANE_Y],
                sizeof(dct_blk_skip[0]) * ctx->num_4x4_blk);
+        RD_STATS idtx_rdc_y;
+        int idtx_skippable_y = 0;
+        av2_block_yrd(cpi, x, &idtx_rdc_y, &idtx_skippable_y, bsize,
+                      cand_yrd_tx_size, IDTX);
+        if (!idtx_skippable_y && idtx_rdc_y.rdcost < this_rdc_y.rdcost) {
+          this_rdc_y = idtx_rdc_y;
+          tx_type_y = IDTX;
+        } else {
+          memcpy(x->txfm_search_info.blk_skip[AVM_PLANE_Y], dct_blk_skip,
+                 sizeof(dct_blk_skip[0]) * ctx->num_4x4_blk);
+        }
       }
     }
 
@@ -3130,7 +3337,10 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
       continue;
     }
 
-    if (use_color_sens) {
+    if (use_sym_color_sens) {
+      x->color_sensitivity_nonrd[0] = sym_uv_sens[0];
+      x->color_sensitivity_nonrd[1] = sym_uv_sens[1];
+    } else if (use_color_sens) {
       if (!ref_color_sens_ready[rf0]) {
         set_color_sensitivity_nonrd(cpi, x, bsize, rf0, x->pred_mv_sad[rf0],
                                     yv12_mb, ref_color_sens[rf0]);
@@ -3165,12 +3375,18 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
         &this_rdc_uv, is_skippable_uv, tx_type_y, cand_tx_partition,
         inter_tx_size, signal_tx_partition, &this_rdc);
 
+    if (!is_comp && rf0 == active_refs[0] && this_rdc.rdcost < best_pri_rd) {
+      best_pri_rd = this_rdc.rdcost;
+      best_pri_fltr = mbmi->interp_fltr;
+    }
+
     if (this_rdc.rdcost < best_rdc.rdcost) {
       save_best_mode_context(cm, x, ctx, &this_rdc, is_skippable, &best_rdc,
                              &best_mbmi, &best_skip);
       best_skip_y = is_skippable_y;
       best_rate_mode = rate_mode;
       best_skip_ctx = skip_ctx;
+      best_y_rate = is_skippable_y ? 0 : this_rdc_y.rate;
       best_y_dist = this_rdc_y.dist;
       best_y_sse = this_rdc_y.sse;
       best_uv_rate = this_rdc_uv.rate;
@@ -3181,12 +3397,15 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
           (cpi->oxcf.q_cfg.aq_mode == CYCLIC_REFRESH_AQ ||
            (lt_ref >= 0 && lt_ref < INTER_REFS_PER_FRAME && lt_ref != rf0) ||
            (is_inter_ref_frame(x->vbp_ref_frame) && x->vbp_ref_frame != rf0));
+      const bool exact_match_et =
+          this_rdc_y.sse == 0 && is_skippable && !best_unchecked_uv;
       if (is_skippable_y && (this_mode == NEARMV || this_mode == GLOBALMV) &&
-          mbmi->mv[0].as_int == 0 &&
-          (this_rdc_y.sse == 0 ||
-           (x->source_sad_level == kZeroSad &&
-            (!strict_kzerosad_et ||
-             this_rdc_y.dist <= (skip_dist_thresh >> 1))))) {
+          (exact_match_et ||
+           (mbmi->mv[0].as_int == 0 &&
+            (this_rdc_y.sse == 0 ||
+             (x->source_sad_level == kZeroSad &&
+              (!strict_kzerosad_et ||
+               this_rdc_y.dist <= (skip_dist_thresh >> 1))))))) {
         best_early_term = true;
       }
       if (x->force_zeromv_skip_for_sb_nonrd == 1 && is_skippable && !is_comp &&
@@ -3259,6 +3478,18 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
     }
   }
 
+  if (!is_screen && (int64_t)cm->width * cm->height < 640 * 360 &&
+      cm->seq_params.enable_fsc && !lossless &&
+      !cpi->oxcf.txfm_cfg.use_inter_dct_only &&
+      best_mbmi.mode != MODE_INVALID && is_inter_mode(best_mbmi.mode) &&
+      !best_skip && !best_skip_y && block_size_wide[bsize] >= 8 &&
+      block_size_high[bsize] >= 8 && block_size_wide[bsize] <= 16 &&
+      block_size_high[bsize] <= 16) {
+    try_winner_inter_idtx_nonrd(cpi, x, bsize, yv12_mb, ctx, &best_rdc,
+                                &best_mbmi, best_y_rate, best_y_dist,
+                                best_y_sse);
+  }
+
   const unsigned int intra_ref_frame_cost = ref_costs_single[INTRA_FRAME_INDEX];
   int is_intra_mode_allowed = 1;
   if (mbmi->tree_type == SHARED_PART &&
@@ -3274,18 +3505,19 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
                               &best_mbmi, &best_skip, best_skip_y, ctx);
   }
 
-  // Evaluate luma Palette mode when enabled (pruned to <= 16x16 high-variance
-  // blocks or intra-winning blocks).
+  // Evaluate luma Palette mode when enabled (pruned to <= 32x32 intra-winning
+  // blocks or <= 16x16 high-variance, high-SSE inter-winning screen blocks).
   if (is_intra_mode_allowed && cpi->oxcf.tool_cfg.enable_palette &&
       av2_allow_palette(PLANE_TYPE_Y, cm->features.allow_screen_content_tools,
                         bsize) &&
       !best_early_term && best_mbmi.mode != MODE_INVALID) {
     const bool try_palette_nonrd =
-        !is_inter_mode(best_mbmi.mode) ||
+        (!is_inter_mode(best_mbmi.mode) && block_size_wide[bsize] <= 32 &&
+         block_size_high[bsize] <= 32) ||
         (is_screen && block_size_wide[bsize] <= 16 &&
          block_size_high[bsize] <= 16 && !best_skip_y &&
          x->source_sad_level > kZeroSad && x->source_variance > 200 &&
-         best_rdc.sse > (num_pels * 256));
+         best_rdc.sse > (num_pels * 1024));
     if (try_palette_nonrd) {
       const int palette_cost_header =
           (int)intra_ref_frame_cost + no_skip_mode_cost;
