@@ -334,6 +334,12 @@ int av2_get_deltaq_offset(const struct AV2_COMP *cpi, int qindex, double beta);
 int av2_scale_resized_lpf_rdmult(const struct AV2_COMP *cpi, int rdmult,
                                  int is_uv);
 
+// Scales transform-block / trellis quantization rdmult on dynamically
+// downscaled frames at fine-to-moderate QPs (q8_base < 235) to reduce
+// over-zeroing of coefficients spanning multiple upscaled output pixels.
+int64_t av2_scale_resized_txb_rdmult(const struct AV2_COMP *cpi,
+                                     int64_t rdmult);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

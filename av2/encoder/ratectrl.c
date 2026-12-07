@@ -1407,9 +1407,11 @@ static int apply_resize_qp_offset(const AV2_COMP *cpi, int q, int *bottom_index,
         ((int)cpi->common.seq_params.bit_depth - AVM_BITS_8) * MAXQ_OFFSET;
     // On anisotropic downscales (dh != dv), area-only QP scaling leaves the
     // finer-resolution axis under-allocated relative to isotropic/native GOPs.
-    // Apply an additional aspect-ratio-proportional offset (-6 * log2(ar)),
-    // linearly tapered to 0 over q8_base in [210, 235] to prevent low-rate
-    // tail overshoots at coarse QPs.
+    // On HD+ sources (matching the full-resolution axis quantizer step via
+    // -12 * log2(area_ratio) - 12 * log2(ar) = -24 * log2(max(dh, dv) / 8)),
+    // apply -12 * log2(ar); keep a gentler -6 * log2(ar) below HD. Taper
+    // linearly to 0 over q8_base in [210, 235] to prevent low-rate tail
+    // overshoots at coarse QPs.
     if (dh != dv && q8_base < 235) {
       const int dh_c = clamp(dh, SCALE_NUMERATOR, 2 * SCALE_NUMERATOR);
       const int dv_c = clamp(dv, SCALE_NUMERATOR, 2 * SCALE_NUMERATOR);
@@ -1417,7 +1419,14 @@ static int apply_resize_qp_offset(const AV2_COMP *cpi, int q, int *bottom_index,
       const double taper =
           (q8_base > 210) ? 1.0 - AVMMIN((double)(q8_base - 210) / 25.0, 1.0)
                           : 1.0;
-      offset += (int)rint(-6.0 * log2(ar) * taper);
+      const int orig_w = cpi->oxcf.frm_dim_cfg.width;
+      const int orig_h = cpi->oxcf.frm_dim_cfg.height;
+      const double ar_coeff =
+          ((size_t)orig_w * (size_t)orig_h >= 1920u * 1080u ||
+           AVMMAX(orig_w, orig_h) >= 1920)
+              ? 12.0
+              : 6.0;
+      offset += (int)rint(-ar_coeff * log2(ar) * taper);
     }
     if ((int)dh * (int)dv >= (SCALE_NUMERATOR + 3) * (SCALE_NUMERATOR + 3) &&
         q8_base > 210) {
@@ -1425,6 +1434,23 @@ static int apply_resize_qp_offset(const AV2_COMP *cpi, int q, int *bottom_index,
       const double mod_weight =
           (cpi->oxcf.gf_cfg.lag_in_frames == 0) ? 0.18 : 0.30;
       offset = (int)rint((double)offset * (1.0 - mod_weight * ramp));
+    }
+    // On frame-wide high-motion downscaled subgops (mc_acr > 0.30, area
+    // reduction >= (10/8)^2), inter-prediction gain from reference frames is
+    // weak, so fixed pyramid QP offsets over-boost ARFs relative to leaf
+    // frames. Smoothly flatten the resize QP offset across pyramid layers
+    // while keeping keyframes largely protected.
+    if (cpi->resize_dyn_gf_mc_acr > 0.30 && (int)dh * (int)dv >= 100) {
+      const double tilt =
+          0.45 * AVMMIN((cpi->resize_dyn_gf_mc_acr - 0.30) / 0.30, 1.0);
+      const int is_kf = (cpi->common.current_frame.frame_type == KEY_FRAME);
+      const int ld = is_kf ? 0 : cpi->gf_group.layer_depth[cpi->gf_group.index];
+      const double w = (ld == 0)   ? -0.30
+                       : (ld == 1) ? -0.80
+                       : (ld == 2) ? -0.20
+                       : (ld == 3) ? 0.0
+                                   : 0.30;
+      offset = (int)rint((double)offset * (1.0 + w * tilt));
     }
   }
   const int max_qp = MAXQ_FOR_GIVEN_BIT_DEPTH(cpi->common.seq_params.bit_depth);

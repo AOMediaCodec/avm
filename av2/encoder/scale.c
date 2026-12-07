@@ -2394,7 +2394,8 @@ static void refine_subgop_anisotropic_hv(
   if (!th->have_mc) return;
 
   const int is_lowres =
-      ((double)ctx->orig_w * (double)ctx->orig_h < RESIZE_DYNAMIC_REF_PELS);
+      ((double)ctx->orig_w * (double)ctx->orig_h < RESIZE_DYNAMIC_REF_PELS &&
+       AVMMAX(ctx->orig_w, ctx->orig_h) < 1920);
   const int is_low_qp_an =
       (th->max_qindex < RESIZE_DYNAMIC_SUBGOP_MINQP + th->qp_offset);
   const int is_lowqp_extreme_an =
@@ -3019,6 +3020,10 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
                             bit_depth, &mc_p50, &mc_nz, &mc_acr, &mc_p50_nz)) {
     have_mc = 1;
   }
+  cpi->resize_dyn_gf_mc_acr =
+      (have_mc && mc_p50 > 8.0 * bds2 && mc_p50 / AVMMAX(mc_nz, bds2) > 0.05)
+          ? mc_acr
+          : -1.0;
   // Fast zero-probe exit for fine QPs (q130..154) unless strong high-activity
   // Full-HD temporal residual warrants low-QP blur/anisotropy probing.
   if (max_grp_qindex < RESIZE_DYNAMIC_SUBGOP_MINQP + qp_off_min &&
@@ -3577,11 +3582,12 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
         AVMMAX(kf_q_thresh, RESIZE_DYN_LOWQP_ANISO_Q_MULT * base_thresh_pre);
   }
 
-  // In RESIZE_DYNAMIC_SUBGOP, preserve same-resolution inter prediction
-  // (TIP_FRAME_DIRECT, MFMV, WARP, GLOBALMV) across consecutive downscaled
-  // subgops within a closed GOP whenever holding the previous subgop's scale
-  // does not incur excessive resampling distortion (e.g. across a sharp cut).
-  if (oxcf->resize_cfg.resize_mode == RESIZE_DYNAMIC_SUBGOP && !from_keyframe) {
+  // Preserve same-resolution inter prediction (TIP_FRAME_DIRECT, MFMV, WARP,
+  // GLOBALMV) across consecutive downscaled subgops within a closed GOP
+  // whenever holding the previous subgop's scale does not incur excessive
+  // resampling distortion (e.g. across a sharp cut).
+  if (!from_keyframe && (!can_split_halves ||
+                         (chosen_L == chosen_R && chosen_L_v == chosen_R_v))) {
     const uint8_t pah = cpi->resize_dyn_prev_aniso_h;
     const uint8_t pav = cpi->resize_dyn_prev_aniso_v;
     if ((pah > SCALE_NUMERATOR || pav > SCALE_NUMERATOR) &&
@@ -3659,11 +3665,11 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
                  RESIZE_DYNAMIC_KF_COSCALE_MIN_DENOM ||
          (chosen_L != chosen_L_v &&
           AVMMAX(chosen_L, chosen_L_v) >= SCALE_NUMERATOR + 2));
-    // In RESIZE_DYNAMIC_SUBGOP on >1080p content (pel_ratio >= 2.0), co-scale
-    // the keyframe whenever the first inter subgop downscales sufficiently so
-    // the closed GOP avoids a 2-4x larger native keyframe and cross-scale RPR.
+    // On >1080p content (pel_ratio >= 2.0), co-scale the keyframe whenever the
+    // first inter subgop downscales sufficiently so the closed GOP avoids a
+    // 2-4x larger native keyframe and cross-scale RPR.
     const int subgop_highres_kf =
-        (oxcf->resize_cfg.resize_mode == RESIZE_DYNAMIC_SUBGOP &&
+        (is_dynamic_resize_mode(oxcf->resize_cfg.resize_mode) &&
          pel_ratio >= RESIZE_DYNAMIC_HIGHRES_PEL_RATIO);
     *out_coscale_kf =
         (kf_area_ok &&
