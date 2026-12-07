@@ -504,13 +504,18 @@ int av2_get_max_level_ref_frames(const AV2_COMMON *const cm, OBU_TYPE obu_type,
   const SequenceHeader *const seq_params = &cm->seq_params;
   const int cap = (seq_params->ref_frames != 8) ? 16 : 8;
 
-  const int max_picture_size = av2_level_defs[level_index].max_picture_size;
+  const int max_level_picture_size =
+      av2_level_defs[level_index].max_picture_size;
 
-  const int64_t current_picture_size =
+  const int64_t max_seq_picture_size =
       (int64_t)seq_params->max_frame_width * seq_params->max_frame_height;
-  assert(current_picture_size > 0);
+  assert(max_seq_picture_size > 0);
 
-  int64_t limit = (int64_t)max_picture_size * 8 / current_picture_size;
+  // Note that there is no uppper limit in the spec for `max_seq_picture_size`
+  // because none of the frames may individually attain `max_seq_picture_size`.
+  // Instead, there is a limit on maximum number of reference frames allowed
+  // based on `max_seq_picture_size`.
+  int64_t limit = (int64_t)max_level_picture_size * 8 / max_seq_picture_size;
 
   const int decode_count =
       cm->features.allow_global_intrabc && is_filter_enabled_frame(cm) ? 2 : 1;
