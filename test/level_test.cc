@@ -2270,6 +2270,52 @@ TEST(LevelDecoderModelTest, FinishThenResetStartsNewCvsModel) {
   EXPECT_FALSE(model->finalized);
   av2_encoder_decoder_models_destroy(&level_info);
 }
+
+TEST(LevelTest, MaxLevelRefFramesLargeDimensionsNoOverflow) {
+  std::unique_ptr<AV2_COMMON> cm(new AV2_COMMON());
+  std::memset(cm.get(), 0, sizeof(*cm));
+  RefCntBuffer cur_frame = {};
+  cm->cur_frame = &cur_frame;
+  cm->seq_params.ref_frames = 8;
+
+  // Large dimensions matching OSS-Fuzz testcase 5054041263243264 (65536 *
+  // 65509 > INT_MAX).
+  cm->seq_params.max_frame_width = 65536;
+  cm->seq_params.max_frame_height = 65509;
+  EXPECT_EQ(0, av2_get_max_level_ref_frames(cm.get(), OBU_REGULAR_TILE_GROUP,
+                                            SEQ_LEVEL_8_3));
+
+  // Product 65536 * 65536 wraps to 0 in 32-bit int; must not overflow or
+  // divide by zero.
+  cm->seq_params.max_frame_width = 65536;
+  cm->seq_params.max_frame_height = 65536;
+  EXPECT_EQ(0, av2_get_max_level_ref_frames(cm.get(), OBU_REGULAR_TILE_GROUP,
+                                            SEQ_LEVEL_8_3));
+
+  // With decode_count == 2 and limit == 0, Annex A.4 yields limit - 1 == -1
+  // (still rejected by caller since ref_frames >= 1).
+  cm->features.allow_global_intrabc = 1;
+  cm->lf.apply_deblocking_filter[0] = 1;
+  EXPECT_EQ(-1, av2_get_max_level_ref_frames(cm.get(), OBU_REGULAR_TILE_GROUP,
+                                             SEQ_LEVEL_8_3));
+
+  // Valid level 5.0 dimensions (3840 * 2160 = 8294400 <= 8912896):
+  // (8912896 * 8) / 8294400 = 8; reduced to 7 when decode_count == 2 unless
+  // OBU_CLOSED_LOOP_KEY with max_mlayer_id == 0.
+  cm->seq_params.max_frame_width = 3840;
+  cm->seq_params.max_frame_height = 2160;
+  cm->features.allow_global_intrabc = 0;
+  cm->lf.apply_deblocking_filter[0] = 0;
+  EXPECT_EQ(8, av2_get_max_level_ref_frames(cm.get(), OBU_REGULAR_TILE_GROUP,
+                                            SEQ_LEVEL_5_0));
+
+  cm->features.allow_global_intrabc = 1;
+  cm->lf.apply_deblocking_filter[0] = 1;
+  EXPECT_EQ(7, av2_get_max_level_ref_frames(cm.get(), OBU_REGULAR_TILE_GROUP,
+                                            SEQ_LEVEL_5_0));
+  EXPECT_EQ(8, av2_get_max_level_ref_frames(cm.get(), OBU_CLOSED_LOOP_KEY,
+                                            SEQ_LEVEL_5_0));
+}
 #endif  // !CONFIG_SHARED
 
 // Speed settings tested

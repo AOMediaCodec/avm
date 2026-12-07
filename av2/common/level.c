@@ -507,7 +507,8 @@ int av2_get_max_level_ref_frames(const AV2_COMMON *const cm, OBU_TYPE obu_type,
   const int max_picture_size = av2_level_defs[level_index].max_picture_size;
 
   const int64_t current_picture_size =
-      seq_params->max_frame_width * seq_params->max_frame_height;
+      (int64_t)seq_params->max_frame_width * seq_params->max_frame_height;
+  assert(current_picture_size > 0);
 
   int64_t limit = (int64_t)max_picture_size * 8 / current_picture_size;
 
