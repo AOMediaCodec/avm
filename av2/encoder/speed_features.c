@@ -597,6 +597,10 @@ static void set_good_speed_features_framesize_independent(
   // enable_six_param_warp_in_winner_mode cost speed 1 about 1.3% BD-rate for
   // 11% fewer instructions.
   if (speed >= 2) {
+    // IST pruning: pre-RD check on every IST trial, and no intra IST on
+    // transform blocks with a side of 4.
+    sf->tx_sf.prune_ist_by_pre_rd_and_size = true;
+
     sf->part_sf.prune_rect_split_by_rd = 1;
     sf->inter_sf.early_term_warp_delta_refine = true;
     sf->inter_sf.prune_comp_search_by_single_result = boosted ? 2 : 1;
@@ -685,6 +689,16 @@ static void set_good_speed_features_framesize_independent(
   }
 
   if (speed >= 4) {
+    // The IST pruning above is on where the anchor runs no pre-RD of its own,
+    // which is speeds 2 and 3: prune_tx_search_by_pre_rd is !boosted from
+    // speed 5 and true from speed 6, so from speed 4 up only the expensive
+    // remainder of this feature is left and it does not pay. Measured on CTC
+    // RA: speed 4 fails A2 on two jobs, speed 5 fails both classes, speed 6
+    // fails both and saves under the 1.0 pp floor, and speed 7 is bit-identical
+    // to the anchor. Those speeds are the ones #5889 renumbered from 3, 4, 5
+    // and 6.
+    sf->tx_sf.prune_ist_by_pre_rd_and_size = false;
+
     sf->lpf_sf.ccso_terminate_search_luma_pass_count = 8;
     sf->lpf_sf.ccso_terminate_search_chroma_pass_count = 16;
 
@@ -1710,6 +1724,7 @@ static AVM_INLINE void init_tx_sf(TX_SPEED_FEATURES *tx_sf) {
   tx_sf->prune_tx_part_stationarity = false;
   tx_sf->disable_cctx_dry_pass = false;
   tx_sf->prune_tx_search_by_pre_rd = false;
+  tx_sf->prune_ist_by_pre_rd_and_size = false;
   tx_sf->prune_inter_ist_by_dct_rd = false;
 }
 
