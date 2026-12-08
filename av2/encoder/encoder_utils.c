@@ -599,7 +599,7 @@ void reallocate_sb_size_dependent_buffers(AV2_COMP *cpi) {
   AV2_COMMON *const cm = &cpi->common;
   const int num_planes = av2_num_planes(cm);
 
-  av2_set_tile_info(cm, &cpi->oxcf.tile_cfg);
+  av2_set_tile_info(cm, &cpi->oxcf.tile_cfg, cpi->oxcf.resize_cfg.resize_mode);
   av2_free_context_buffers(cm);
   av2_free_shared_coeff_buffer(&cpi->td.shared_coeff_buf);
   av2_free_sms_tree(&cpi->td);
@@ -676,7 +676,7 @@ void av2_setup_frame(AV2_COMP *cpi) {
   }
   av2_set_frame_sb_size(cm, cm->seq_params.sb_size);
   cpi->td.sb_size = cm->sb_size;
-  av2_set_tile_info(cm, &cpi->oxcf.tile_cfg);
+  av2_set_tile_info(cm, &cpi->oxcf.tile_cfg, cpi->oxcf.resize_cfg.resize_mode);
   if (cm->sb_size != old_sb_size) {
     // Reallocate sb_size-dependent buffers if the sb_size has changed.
     reallocate_sb_size_dependent_buffers(cpi);

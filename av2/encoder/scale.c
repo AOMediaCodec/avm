@@ -248,6 +248,23 @@
 #define RESIZE_DYN_HIGHRES_SOFT_HIGH_ACR_P50_MIN 5.0
 #define RESIZE_DYN_HIGHRES_SOFT_HIGH_ACR_Q_MULT 3.60
 #define RESIZE_DYN_HIGHRES_SOFT_HIGH_ACR_MC_THRESH 0.035
+// Stage-2 deep dynamic RPR (d > 16, up to RESIZE_DYN_MAX_DENOM = 32):
+// Evaluated only after Stage-1 saturates at 1/2x on HD+ content at coarse QPs.
+#define RESIZE_DYN_DEEP_MIN_Q8 205
+#define RESIZE_DYN_DEEP_COARSE_Q8 225
+#define RESIZE_DYN_DEEP_MIN_PELS_MID (768 * 432)
+#define RESIZE_DYN_DEEP_MIN_PELS_COARSE (640 * 360)
+#define RESIZE_DYN_DEEP_MARGINAL_RD_MAX 0.000060
+#define RESIZE_DYN_DEEP_BASE_CR_MIN 0.25
+#define RESIZE_DYN_DEEP_BASE_CR_MAX 0.85
+#define RESIZE_DYN_DEEP_GRAIN_SHARP_MAX 1.60
+#define RESIZE_DYN_DEEP_GRAIN_LOW_CR_MAX 0.15
+#define RESIZE_DYN_DEEP_GRAIN_RD_MAX_1080 0.000500
+#define RESIZE_DYN_DEEP_GRAIN_SHARP_4K_MAX 1.30
+#define RESIZE_DYN_DEEP_GRAIN_ACR_MIN 0.20
+#define RESIZE_DYN_DEEP_GRAIN_RD_MAX_4K 0.000400
+#define RESIZE_DYN_DEEP_GRAIN_BG_MAX_4K 2.50
+#define RESIZE_DYN_DEEP_GRAIN_CR_MAX_4K 1.35
 
 // This function is used to compute the resolution for low delay mode
 static uint8_t get_resolution_ratio_pattern1(const int display_order_hint) {
@@ -298,6 +315,84 @@ static uint8_t get_resolution_bridge_frame_pattern(const int frame_count) {
 
 static int dimension_is_ok(int orig_dim, int resized_dim, int denom) {
   return (resized_dim * SCALE_NUMERATOR >= orig_dim * denom / 2);
+}
+
+static int gcd_int(int a, int b) {
+  while (b != 0) {
+    const int t = a % b;
+    a = b;
+    b = t;
+  }
+  return a > 0 ? a : 1;
+}
+
+static int deep_scale_dims_valid(int orig_w, int orig_h, int dh, int dv,
+                                 int *out_w, int *out_h) {
+  if (dh < SCALE_NUMERATOR || dv < SCALE_NUMERATOR ||
+      dh > RESIZE_DYN_MAX_DENOM || dv > RESIZE_DYN_MAX_DENOM) {
+    return 0;
+  }
+  int sw = orig_w;
+  int sh = orig_h;
+  av2_calculate_scaled_size_hv(&sw, &sh, dh, dv);
+  if (sw < 16 || sh < 16) return 0;
+  if (dh > 2 * SCALE_NUMERATOR || dv > 2 * SCALE_NUMERATOR) {
+    // Require exact reduced rational factors <= MAX_RATIONAL_FACTOR for both
+    // encoder downscaling and unmodified avmdec -S Lanczos upscaling.
+    if (dh / gcd_int(dh, SCALE_NUMERATOR) > MAX_RATIONAL_FACTOR ||
+        dv / gcd_int(dv, SCALE_NUMERATOR) > MAX_RATIONAL_FACTOR) {
+      return 0;
+    }
+#if CONFIG_LANCZOS_RESAMPLE
+    int ph = 0, qh = 0, pv = 0, qv = 0;
+    int uph = 0, uqh = 0, upv = 0, uqv = 0;
+    av2_derive_scale_factor(sw, orig_w, &ph, &qh);
+    av2_derive_scale_factor(sh, orig_h, &pv, &qv);
+    av2_derive_scale_factor(orig_w, sw, &uph, &uqh);
+    av2_derive_scale_factor(orig_h, sh, &upv, &uqv);
+    if (ph <= 0 || qh <= 0 || pv <= 0 || qv <= 0 || uph <= 0 || uqh <= 0 ||
+        upv <= 0 || uqv <= 0) {
+      return 0;
+    }
+#endif  // CONFIG_LANCZOS_RESAMPLE
+  } else if (!dimension_is_ok(orig_w, sw, SCALE_NUMERATOR) ||
+             !dimension_is_ok(orig_h, sh, SCALE_NUMERATOR)) {
+    return 0;
+  }
+  if (out_w != NULL) *out_w = sw;
+  if (out_h != NULL) *out_h = sh;
+  return 1;
+}
+
+static int ref_dpb_allows_size(const AV2_COMP *cpi, int target_w,
+                               int target_h) {
+  const AV2_COMMON *const cm = &cpi->common;
+  if (cm->current_frame.frame_type == KEY_FRAME || frame_is_intra_only(cm)) {
+    return 1;
+  }
+  const int cur_mlayer_id = cm->current_frame.mlayer_id;
+  const int cur_tlayer_id = cm->current_frame.tlayer_id;
+  int has_any_ref = 0;
+  for (int i = 0; i < cm->seq_params.ref_frames; ++i) {
+    const RefCntBuffer *const buf = cm->ref_frame_map[i];
+    if (buf == NULL || buf->is_restricted) continue;
+    const RefFrameMapPair pair = cm->ref_frame_map_pairs[i];
+    if (pair.ref_frame_for_inference == -1 || pair.ref_frame_restricted == 1) {
+      continue;
+    }
+    if (!is_tlayer_scalable_and_dependent(&cm->seq_params, cur_tlayer_id,
+                                          pair.tlayer_id, cur_mlayer_id) ||
+        !is_mlayer_scalable_and_dependent(&cm->seq_params, cur_mlayer_id,
+                                          pair.mlayer_id)) {
+      continue;
+    }
+    has_any_ref = 1;
+    if (valid_ref_frame_size(buf->buf.y_crop_width, buf->buf.y_crop_height,
+                             target_w, target_h)) {
+      return 1;
+    }
+  }
+  return !has_any_ref;
 }
 
 static int cmp_double(const void *a, const void *b) {
@@ -539,7 +634,7 @@ static void compute_nonflat_resample_mse_and_ac_cached(
     const YV12_BUFFER_CONFIG *src, const uint16_t *upscaled_y, int orig_w,
     int orig_h, avm_bit_depth_t bit_depth, ResizeFrameSharpCache *cache,
     double *scratch_mse, double *scratch_ac, double *out_mse,
-    double *out_ac_ratio) {
+    double *out_ac_ratio, double *out_all_mse) {
   const int bsize = 16;
   const int num_pels = bsize * bsize;
   const uint16_t *const src_y = src->y_buffer;
@@ -604,6 +699,9 @@ static void compute_nonflat_resample_mse_and_ac_cached(
     }
   }
 
+  if (out_all_mse != NULL) {
+    *out_all_mse = (all_count > 0) ? (all_mse_sum / (double)all_count) : 0.0;
+  }
   if (nz_count > 0) {
     if (sharp_mse_arr != NULL && sharp_ac_ratio_arr != NULL) {
       const int pct_idx =
@@ -643,14 +741,18 @@ static void resample_plane_roundtrip_hv(const uint16_t *src, int orig_h,
                           : LANCZOS_A_ENC_NONNORMATIVE_HOR_Y;
   const int a_ver = is_uv ? LANCZOS_A_ENC_NONNORMATIVE_VER_C
                           : LANCZOS_A_ENC_NONNORMATIVE_VER_Y;
-  av2_resample_plane_2d_lanczos_hv(src, orig_h, orig_w, src_stride, scratch_dn,
-                                   scaled_h, scaled_w, scaled_w, subx, suby,
-                                   (int)bit_depth, dh, SCALE_NUMERATOR, dv,
-                                   SCALE_NUMERATOR, a_hor, a_ver);
-  av2_resample_plane_2d_lanczos_hv(scratch_dn, scaled_h, scaled_w, scaled_w,
-                                   dst_up, orig_h, orig_w, orig_w, subx, suby,
-                                   (int)bit_depth, SCALE_NUMERATOR, dh,
-                                   SCALE_NUMERATOR, dv, a_hor, a_ver);
+  const int gh = (dh > MAX_RATIONAL_FACTOR) ? gcd_int(dh, SCALE_NUMERATOR) : 1;
+  const int gv = (dv > MAX_RATIONAL_FACTOR) ? gcd_int(dv, SCALE_NUMERATOR) : 1;
+  const int num_h = SCALE_NUMERATOR / gh;
+  const int den_h = dh / gh;
+  const int num_v = SCALE_NUMERATOR / gv;
+  const int den_v = dv / gv;
+  av2_resample_plane_2d_lanczos_hv(
+      src, orig_h, orig_w, src_stride, scratch_dn, scaled_h, scaled_w, scaled_w,
+      subx, suby, (int)bit_depth, den_h, num_h, den_v, num_v, a_hor, a_ver);
+  av2_resample_plane_2d_lanczos_hv(
+      scratch_dn, scaled_h, scaled_w, scaled_w, dst_up, orig_h, orig_w, orig_w,
+      subx, suby, (int)bit_depth, num_h, den_h, num_v, den_v, a_hor, a_ver);
 #else
   (void)subx;
   (void)suby;
@@ -1169,7 +1271,7 @@ static uint8_t calculate_dynamic_resize_scale(AV2_COMP *cpi) {
     compute_nonflat_resample_mse_and_ac_cached(
         unscaled, upscaled_y, orig_w, orig_h, bit_depth, &sharp_cache,
         cpi->resize_dyn_sharp_mse, cpi->resize_dyn_sharp_ac, &luma_mse,
-        &ac_ratio);
+        &ac_ratio, NULL);
     const int luma_content_ok =
         have_mc ? (luma_mse / mc_eff < mc_thresh) : (ac_ratio < ac_thresh_kf);
     const int luma_bg_ok =
@@ -2049,7 +2151,7 @@ static int eval_subgop_candidate_denom(const ResizeSubgopEvalCtx *ctx, int d,
         compute_nonflat_resample_mse_and_ac_cached(
             src, ctx->upscaled_y, orig_w, orig_h, bit_depth,
             &ctx->sharp_caches[k], ctx->sharp_mse, ctx->sharp_ac,
-            &cached_luma[p], &cached_ac[p]);
+            &cached_luma[p], &cached_ac[p], NULL);
         luma_done[p] = 1;
         probe_luma_l += cached_luma[p];
         if ((probe_luma_l * inv_q2_lb) / (double)probe_half_n >=
@@ -2072,7 +2174,7 @@ static int eval_subgop_candidate_denom(const ResizeSubgopEvalCtx *ctx, int d,
           compute_nonflat_resample_mse_and_ac_cached(
               src, ctx->upscaled_y, orig_w, orig_h, bit_depth,
               &ctx->sharp_caches[k], ctx->sharp_mse, ctx->sharp_ac,
-              &cached_luma[p], &cached_ac[p]);
+              &cached_luma[p], &cached_ac[p], NULL);
           luma_done[p] = 1;
           probe_luma_r += cached_luma[p];
           if ((probe_luma_r * inv_q2_lb) / (double)probe_right_n >=
@@ -2102,7 +2204,7 @@ static int eval_subgop_candidate_denom(const ResizeSubgopEvalCtx *ctx, int d,
         compute_nonflat_resample_mse_and_ac_cached(
             src, ctx->upscaled_y, orig_w, orig_h, bit_depth,
             &ctx->sharp_caches[k], ctx->sharp_mse, ctx->sharp_ac,
-            &cached_luma[p], &cached_ac[p]);
+            &cached_luma[p], &cached_ac[p], NULL);
         luma_done[p] = 1;
         probe_luma += cached_luma[p];
         if ((probe_luma * inv_q2_lb) / (double)num_probes >= ub_q_thresh_d) {
@@ -2133,7 +2235,7 @@ static int eval_subgop_candidate_denom(const ResizeSubgopEvalCtx *ctx, int d,
       compute_nonflat_resample_mse_and_ac_cached(
           src, ctx->upscaled_y, orig_w, orig_h, bit_depth,
           &ctx->sharp_caches[k], ctx->sharp_mse, ctx->sharp_ac, &cached_luma[p],
-          &cached_ac[p]);
+          &cached_ac[p], NULL);
       luma_done[p] = 1;
     }
     const int qindex_d =
@@ -2250,14 +2352,13 @@ static int eval_subgop_candidate_denom(const ResizeSubgopEvalCtx *ctx, int d,
 static int eval_subgop_aniso_pair_strided(const ResizeSubgopEvalCtx *ctx,
                                           int dh, int dv, int p_start,
                                           int p_end, int stride, int luma_only,
-                                          double *out_dist, double *out_ratio) {
+                                          double *out_dist, double *out_ratio,
+                                          double *out_all_mse) {
   const int orig_w = ctx->orig_w;
   const int orig_h = ctx->orig_h;
   int scaled_w = orig_w;
   int scaled_h = orig_h;
-  av2_calculate_scaled_size_hv(&scaled_w, &scaled_h, dh, dv);
-  if (!dimension_is_ok(orig_w, scaled_w, SCALE_NUMERATOR) ||
-      !dimension_is_ok(orig_h, scaled_h, SCALE_NUMERATOR)) {
+  if (!deep_scale_dims_valid(orig_w, orig_h, dh, dv, &scaled_w, &scaled_h)) {
     return 0;
   }
   if (p_end <= p_start || stride <= 0) return 0;
@@ -2277,6 +2378,7 @@ static int eval_subgop_aniso_pair_strided(const ResizeSubgopEvalCtx *ctx,
   }
 
   double sum_dist = 0.0;
+  double sum_all = 0.0;
   int count = 0;
   for (int p = p_start; p < p_end; p += stride) {
     const int k = ctx->probe_idx[p];
@@ -2286,26 +2388,30 @@ static int eval_subgop_aniso_pair_strided(const ResizeSubgopEvalCtx *ctx,
                                 ctx->upscaled_y, /*subx=*/0, /*suby=*/0, dh, dv,
                                 ctx->bit_depth, /*is_uv=*/0);
     avm_clear_system_state();
-    double luma_mse = 0.0, ac_ratio = 0.0;
+    double luma_mse = 0.0, ac_ratio = 0.0, all_luma_mse = 0.0;
     compute_nonflat_resample_mse_and_ac_cached(
         src, ctx->upscaled_y, orig_w, orig_h, ctx->bit_depth,
         &ctx->sharp_caches[k], ctx->sharp_mse, ctx->sharp_ac, &luma_mse,
-        &ac_ratio);
+        &ac_ratio, &all_luma_mse);
     double dist = luma_mse;
+    double all_dist = all_luma_mse;
     if (!luma_only) {
       const double uv_mse = compute_resample_chroma_mse_hv(
           src, orig_w, orig_h, scaled_w, scaled_h, dh, dv, ctx->bit_depth,
           ctx->downscaled_buf, ctx->upscaled_uv);
       avm_clear_system_state();
       dist += RESIZE_DYNAMIC_CHROMA_WEIGHT * uv_mse;
+      all_dist += RESIZE_DYNAMIC_CHROMA_WEIGHT * uv_mse;
     }
     sum_dist += dist;
+    sum_all += all_dist;
     ++count;
   }
   if (count <= 0) return 0;
   const double avg_dist = sum_dist / (double)count;
   if (out_dist != NULL) *out_dist = avg_dist;
   if (out_ratio != NULL) *out_ratio = avg_dist * inv_q2_mean;
+  if (out_all_mse != NULL) *out_all_mse = sum_all / (double)count;
   return 1;
 }
 
@@ -2314,7 +2420,7 @@ static int eval_subgop_aniso_pair(const ResizeSubgopEvalCtx *ctx, int dh,
                                   double *out_dist, double *out_ratio) {
   return eval_subgop_aniso_pair_strided(ctx, dh, dv, p_start, p_end,
                                         /*stride=*/1, luma_only, out_dist,
-                                        out_ratio);
+                                        out_ratio, NULL);
 }
 
 static int aniso_pair_passes_gates(int dh, int dv, double dist, double ratio,
@@ -2431,10 +2537,10 @@ static void refine_subgop_anisotropic_hv(
   double dv_1d[SCALE_NUMERATOR * 2 + 1] = { 0.0 };
   if (!eval_subgop_aniso_pair_strided(
           ctx, SCALE_NUMERATOR + 4, SCALE_NUMERATOR, p_start, p_end, pre_stride,
-          /*luma_only=*/1, &dh_1d[SCALE_NUMERATOR + 4], NULL) ||
+          /*luma_only=*/1, &dh_1d[SCALE_NUMERATOR + 4], NULL, NULL) ||
       !eval_subgop_aniso_pair_strided(
           ctx, SCALE_NUMERATOR, SCALE_NUMERATOR + 4, p_start, p_end, pre_stride,
-          /*luma_only=*/1, &dv_1d[SCALE_NUMERATOR + 4], NULL)) {
+          /*luma_only=*/1, &dv_1d[SCALE_NUMERATOR + 4], NULL, NULL)) {
     return;
   }
   const double luma_h12 = dh_1d[SCALE_NUMERATOR + 4];
@@ -2599,11 +2705,11 @@ static void refine_subgop_anisotropic_hv(
   for (int i = 0; i < 4; ++i) {
     const int d = kProbe1D[i];
     if (!eval_subgop_aniso_pair_strided(ctx, d, SCALE_NUMERATOR, p_start, p_end,
-                                        pre_stride, 1, &dh_1d[d], NULL)) {
+                                        pre_stride, 1, &dh_1d[d], NULL, NULL)) {
       dh_1d[d] = 1e18;
     }
     if (!eval_subgop_aniso_pair_strided(ctx, SCALE_NUMERATOR, d, p_start, p_end,
-                                        pre_stride, 1, &dv_1d[d], NULL)) {
+                                        pre_stride, 1, &dv_1d[d], NULL, NULL)) {
       dv_1d[d] = 1e18;
     }
   }
@@ -3035,7 +3141,10 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
     return;
   }
 
-  const uint8_t prev_denom = from_keyframe ? 0 : cpi->resize_dyn_prev_denom;
+  const uint8_t prev_denom_raw = from_keyframe ? 0 : cpi->resize_dyn_prev_denom;
+  const uint8_t prev_denom = (prev_denom_raw > SCALE_NUMERATOR * 2)
+                                 ? (uint8_t)(SCALE_NUMERATOR * 2)
+                                 : prev_denom_raw;
   const int half_n = total_valid_frames / 2;
   const int can_split_halves =
       (oxcf->resize_cfg.resize_mode != RESIZE_DYNAMIC_SUBGOP &&
@@ -3582,6 +3691,146 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
         AVMMAX(kf_q_thresh, RESIZE_DYN_LOWQP_ANISO_Q_MULT * base_thresh_pre);
   }
 
+  // Stage-2 deep-scale extension (d > 16, up to RESIZE_DYN_MAX_DENOM = 32):
+  // Evaluated only when Stage-1 saturated at isotropic 1/2x (d=16, or d=15 on
+  // diffuse-grain >1080p content) on HD+ sources at coarse QPs, and only when
+  // normative valid_ref_frame_size is satisfied against active DPB references.
+  int deep_kf_coscale = 0;
+  const int q8_grp = max_grp_qindex - qp_offset_pre;
+  const int stage1_iso = (chosen_L == chosen_R && chosen_L_v == chosen_R_v &&
+                          chosen_L == chosen_L_v);
+  const int stage1_saturated =
+      stage1_iso && (chosen_L == SCALE_NUMERATOR * 2 ||
+                     (chosen_L == SCALE_NUMERATOR * 2 - 1 && pel_ratio > 1.0 &&
+                      have_mc && mc_acr > RESIZE_DYN_DEEP_GRAIN_ACR_MIN));
+  if (stage1_saturated && d_full > SCALE_NUMERATOR &&
+      (double)pel_count >= RESIZE_DYNAMIC_REF_PELS &&
+      q8_grp >= RESIZE_DYN_DEEP_MIN_Q8) {
+    const int kf_will_coscale =
+        from_keyframe &&
+        (pel_ratio >= RESIZE_DYNAMIC_HIGHRES_PEL_RATIO ||
+         ((pel_ratio <= 1.0 || allow_highres_coscale) &&
+          (is_uniform_noise || first_seg_ratio_at_chosen < kf_q_thresh)));
+    const int kf_coscaled_reval =
+        !from_keyframe && prev_denom_raw == 0 && cpi->resize_dyn_gop_coscaled;
+    const int inter_step_ok =
+        !from_keyframe &&
+        (prev_denom_raw >= SCALE_NUMERATOR * 2 - 1 || kf_coscaled_reval);
+    if (kf_will_coscale || inter_step_ok) {
+      static const int kDeepCands[4] = { 20, 24, 28, 32 };
+      const int min_deep_pels = (q8_grp >= RESIZE_DYN_DEEP_COARSE_Q8)
+                                    ? RESIZE_DYN_DEEP_MIN_PELS_COARSE
+                                    : RESIZE_DYN_DEEP_MIN_PELS_MID;
+      const int grain_only_entry = (chosen_L < SCALE_NUMERATOR * 2);
+      const double c_thr_deep = (full_thresh.base_content_thresh > 0.0
+                                     ? full_thresh.base_content_thresh
+                                     : RESIZE_DYNAMIC_SUBGOP_MC_THRESH);
+      const double base_cr_cap =
+          AVMMIN(AVMMAX(c_thr_deep, RESIZE_DYN_DEEP_BASE_CR_MIN),
+                 RESIZE_DYN_DEEP_BASE_CR_MAX);
+      const double mc_eff_d = full_thresh.mc_eff;
+      const double mc_bg_d = full_thresh.mc_bg;
+
+      // Compute unresized subgop mean 1 / Q_0^2 for scale-invariant marginal
+      // BD-rate slope evaluation: delta_dist * inv_q2_0 / (2 * ln(d / d_prev)).
+      double sum_inv_q2_0 = 0.0;
+      for (int k = 0; k < total_valid_frames; ++k) {
+        const int f = ord[k];
+        const int q0 = clamp(grp_qindex[f], 1, max_qp);
+        const double qs0 = av2_convert_qindex_to_q(q0, bit_depth) * bds;
+        sum_inv_q2_0 += 1.0 / (qs0 * qs0);
+      }
+      const double inv_q2_0 = sum_inv_q2_0 / (double)total_valid_frames;
+
+      int prev_w = orig_w, prev_h = orig_h;
+      if (!from_keyframe && prev_denom_raw > SCALE_NUMERATOR) {
+        av2_calculate_scaled_size_hv(&prev_w, &prev_h,
+                                     cpi->resize_dyn_prev_aniso_h,
+                                     cpi->resize_dyn_prev_aniso_v);
+      }
+
+      int prev_d = (int)chosen_L;
+      double prev_dist =
+          (prev_d <= max_eval_d && d_eval[prev_d]) ? avg_dist_arr[prev_d] : 0.0;
+      if (prev_dist <= 0.0) {
+        eval_subgop_aniso_pair_strided(&eval_ctx, prev_d, prev_d, 0, num_probes,
+                                       1, /*luma_only=*/0, &prev_dist, NULL,
+                                       NULL);
+      }
+      int best_deep = prev_d;
+      double best_deep_ratio = first_seg_ratio_at_chosen;
+
+      for (int ci = 0; ci < 4; ++ci) {
+        const int dd = kDeepCands[ci];
+        int sw = orig_w, sh = orig_h;
+        if (!deep_scale_dims_valid(orig_w, orig_h, dd, dd, &sw, &sh)) continue;
+        if ((int64_t)sw * (int64_t)sh < (int64_t)min_deep_pels) break;
+        const int ref_ok =
+            from_keyframe ? kf_will_coscale
+                          : (inter_step_ok &&
+                             (kf_coscaled_reval ||
+                              valid_ref_frame_size(prev_w, prev_h, sw, sh)) &&
+                             ref_dpb_allows_size(cpi, sw, sh));
+        if (!ref_ok) break;
+
+        double dist_d = 0.0, ratio_d = 0.0, all_d = 0.0;
+        if (!eval_subgop_aniso_pair_strided(&eval_ctx, dd, dd, 0, num_probes, 1,
+                                            /*luma_only=*/0, &dist_d, &ratio_d,
+                                            &all_d)) {
+          break;
+        }
+        const double log_pel_red = 2.0 * log((double)dd / (double)prev_d);
+        const double m_step =
+            AVMMAX(dist_d - prev_dist, 0.0) * inv_q2_0 / log_pel_red;
+        const double sharp_ratio = dist_d / AVMMAX(all_d, 1e-6);
+        const double dec_frac =
+            1.0 -
+            (double)(SCALE_NUMERATOR * SCALE_NUMERATOR) / (double)(dd * dd);
+        const double cr_d =
+            (have_mc && mc_eff_d > 1e-6) ? (dist_d / mc_eff_d) : 0.0;
+        const double bg_d = (have_mc && pel_ratio > 1.0 && mc_bg_d > 1e-6)
+                                ? (dist_d / (dec_frac * mc_bg_d))
+                                : 0.0;
+
+        // Path 1: General marginal-RD + MC-content + background-safe gate.
+        const int base_pass = !grain_only_entry &&
+                              m_step < RESIZE_DYN_DEEP_MARGINAL_RD_MAX &&
+                              cr_d < base_cr_cap && bg_d < 1.0;
+        // Path 2: Diffuse broadband noise/grain (flat sharpness concentration
+        // sharp_ratio = dist / all_mse) where temporal MC energy dominates.
+        const int grain_1080_pass =
+            !grain_only_entry && have_mc && pel_ratio <= 1.0 &&
+            sharp_ratio < RESIZE_DYN_DEEP_GRAIN_SHARP_MAX &&
+            cr_d < RESIZE_DYN_DEEP_GRAIN_LOW_CR_MAX &&
+            m_step < RESIZE_DYN_DEEP_GRAIN_RD_MAX_1080;
+        const int grain_4k_pass =
+            have_mc && pel_ratio > 1.0 &&
+            sharp_ratio < RESIZE_DYN_DEEP_GRAIN_SHARP_4K_MAX &&
+            mc_acr > RESIZE_DYN_DEEP_GRAIN_ACR_MIN &&
+            cr_d < RESIZE_DYN_DEEP_GRAIN_CR_MAX_4K &&
+            bg_d < RESIZE_DYN_DEEP_GRAIN_BG_MAX_4K &&
+            m_step < RESIZE_DYN_DEEP_GRAIN_RD_MAX_4K;
+
+        if (base_pass || grain_1080_pass || grain_4k_pass) {
+          best_deep = dd;
+          best_deep_ratio = ratio_d;
+          prev_d = dd;
+          prev_dist = dist_d;
+        } else {
+          break;
+        }
+      }
+
+      if (best_deep > (int)chosen_L) {
+        chosen_L = chosen_R = (uint8_t)best_deep;
+        chosen_L_v = chosen_R_v = (uint8_t)best_deep;
+        iso_R = (uint8_t)best_deep;
+        first_seg_ratio_at_chosen = best_deep_ratio;
+        if (kf_will_coscale) deep_kf_coscale = 1;
+      }
+    }
+  }
+
   // Preserve same-resolution inter prediction (TIP_FRAME_DIRECT, MFMV, WARP,
   // GLOBALMV) across consecutive downscaled subgops within a closed GOP
   // whenever holding the previous subgop's scale does not incur excessive
@@ -3592,15 +3841,28 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
     const uint8_t pav = cpi->resize_dyn_prev_aniso_v;
     if ((pah > SCALE_NUMERATOR || pav > SCALE_NUMERATOR) &&
         (chosen_L > SCALE_NUMERATOR || chosen_L_v > SCALE_NUMERATOR) &&
+        !(chosen_L > SCALE_NUMERATOR * 2 && pah == SCALE_NUMERATOR * 2 &&
+          pav == SCALE_NUMERATOR * 2) &&
         (chosen_L != pah || chosen_L_v != pav)) {
+      int lock_dims_ok = 1;
+      if (pah > SCALE_NUMERATOR * 2 || pav > SCALE_NUMERATOR * 2) {
+        int sw_p = orig_w, sh_p = orig_h;
+        lock_dims_ok =
+            (chosen_L >= SCALE_NUMERATOR * 2 &&
+             chosen_L_v >= SCALE_NUMERATOR * 2 &&
+             deep_scale_dims_valid(orig_w, orig_h, pah, pav, &sw_p, &sh_p) &&
+             ref_dpb_allows_size(cpi, sw_p, sh_p));
+      }
       double dist_p = 0.0, ratio_p = 0.0;
       int have_p = 0;
-      if (pah == pav && pah <= max_eval_d && d_eval[pah] && !d_pruned[pah]) {
-        ratio_p = avg_ratio_arr[pah];
-        have_p = 1;
-      } else {
-        have_p = eval_subgop_aniso_pair(&eval_ctx, pah, pav, 0, num_probes,
-                                        /*luma_only=*/0, &dist_p, &ratio_p);
+      if (lock_dims_ok) {
+        if (pah == pav && pah <= max_eval_d && d_eval[pah] && !d_pruned[pah]) {
+          ratio_p = avg_ratio_arr[pah];
+          have_p = 1;
+        } else {
+          have_p = eval_subgop_aniso_pair(&eval_ctx, pah, pav, 0, num_probes,
+                                          /*luma_only=*/0, &dist_p, &ratio_p);
+        }
       }
       const double lock_thresh = (full_thresh.seg_thresh > 0.0)
                                      ? full_thresh.seg_thresh
@@ -3673,7 +3935,7 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
          pel_ratio >= RESIZE_DYNAMIC_HIGHRES_PEL_RATIO);
     *out_coscale_kf =
         (kf_area_ok &&
-         (subgop_highres_kf ||
+         (deep_kf_coscale || subgop_highres_kf ||
           ((pel_ratio <= 1.0 || allow_highres_coscale) &&
            (is_uniform_noise || first_seg_ratio_at_chosen < kf_q_thresh))));
   }
@@ -3898,7 +4160,7 @@ static uint8_t calculate_dynamic_causal_frame_scale(AV2_COMP *cpi) {
     compute_nonflat_resample_mse_and_ac_cached(
         unscaled, upscaled_y, orig_w, orig_h, bit_depth, &sharp_cache,
         cpi->resize_dyn_sharp_mse, cpi->resize_dyn_sharp_ac, &luma_mse,
-        &ac_ratio);
+        &ac_ratio, NULL);
     const double uv_mse = compute_resample_chroma_mse(
         unscaled, orig_w, orig_h, scaled_w, scaled_h, d, bit_depth,
         downscaled_buf, upscaled_uv);
@@ -4383,10 +4645,34 @@ static size_params_type calculate_next_size_params(AV2_COMP *cpi) {
     av2_calculate_scaled_size_hv(&rsz.resize_width, &rsz.resize_height,
                                  rsz.resize_denom, rsz.resize_denom_v);
   }
-  if (oxcf->resize_cfg.resize_mode != RESIZE_BRIDGE_FRAME_PATTERN)
-    if (!validate_size_scales(oxcf->resize_cfg.resize_mode, frm_dim_cfg->width,
-                              frm_dim_cfg->height, &rsz))
+  if (oxcf->resize_cfg.resize_mode != RESIZE_BRIDGE_FRAME_PATTERN) {
+    if (is_dynamic_resize_mode(oxcf->resize_cfg.resize_mode) &&
+        (rsz.resize_denom > 2 * SCALE_NUMERATOR ||
+         rsz.resize_denom_v > 2 * SCALE_NUMERATOR)) {
+      // Deep dynamic RPR (d > 16): verify valid Lanczos rational scale factors
+      // and normative valid_ref_frame_size against active DPB references;
+      // fall back to 1/2x if any check fails.
+      if (!deep_scale_dims_valid(frm_dim_cfg->width, frm_dim_cfg->height,
+                                 rsz.resize_denom, rsz.resize_denom_v, NULL,
+                                 NULL) ||
+          !ref_dpb_allows_size(cpi, rsz.resize_width, rsz.resize_height)) {
+        rsz.resize_denom = (uint8_t)(2 * SCALE_NUMERATOR);
+        rsz.resize_denom_v = (uint8_t)(2 * SCALE_NUMERATOR);
+        rsz.resize_width = frm_dim_cfg->width;
+        rsz.resize_height = frm_dim_cfg->height;
+        av2_calculate_scaled_size(&rsz.resize_width, &rsz.resize_height,
+                                  rsz.resize_denom);
+        if (!validate_size_scales(oxcf->resize_cfg.resize_mode,
+                                  frm_dim_cfg->width, frm_dim_cfg->height,
+                                  &rsz))
+          assert(0 && "Invalid scale parameters");
+      }
+    } else if (!validate_size_scales(oxcf->resize_cfg.resize_mode,
+                                     frm_dim_cfg->width, frm_dim_cfg->height,
+                                     &rsz)) {
       assert(0 && "Invalid scale parameters");
+    }
+  }
   return rsz;
 }
 

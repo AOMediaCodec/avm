@@ -882,6 +882,148 @@ TEST_P(ResizeDynamicAnisotropicTest, DisallowsAnisotropicWhenDisabled) {
 AV2_INSTANTIATE_TEST_SUITE(ResizeDynamicAnisotropicTest,
                            ::testing::Values(::libavm_test::kOnePassGood));
 
+// Synthetic 1080p source whose first subgop has smooth, low-frequency moving
+// waves (triggering Stage-2 deep dynamic RPR below 1/2x, e.g. 640x360) and
+// whose second subgop cuts to sharp high-frequency checkerboard detail
+// (verifying clean recovery to native 1920x1080 with normative DPB refs).
+class SyntheticDeepScaleVideoSource : public ::libavm_test::DummyVideoSource {
+ public:
+  static constexpr unsigned int kWidth = 1920;
+  static constexpr unsigned int kHeight = 1080;
+  static constexpr unsigned int kFrames = 17;
+
+  SyntheticDeepScaleVideoSource() {
+    SetSize(kWidth, kHeight);
+    set_limit(kFrames);
+  }
+
+  ~SyntheticDeepScaleVideoSource() override {}
+
+ protected:
+  void FillFrame() override {
+    if (img_ == NULL) return;
+    uint8_t *y_plane = img_->planes[AVM_PLANE_Y];
+    const int y_stride = img_->stride[AVM_PLANE_Y];
+    if (frame_ <= 8) {
+      const double t = static_cast<double>(frame_);
+      const double phase_r = std::cos(1.3 * t);
+      const double phase_c = std::sin(1.3 * t);
+      double row_lut[kHeight];
+      double col_lut[kWidth];
+      for (unsigned int r = 0; r < height_; ++r) {
+        row_lut[r] = 48.0 * phase_r * std::sin(0.06 * static_cast<double>(r));
+      }
+      for (unsigned int c = 0; c < width_; ++c) {
+        col_lut[c] = 48.0 * phase_c * std::sin(0.055 * static_cast<double>(c));
+      }
+      for (unsigned int r = 0; r < height_; ++r) {
+        uint8_t *row = y_plane + r * y_stride;
+        const double rv = 128.0 + row_lut[r];
+        for (unsigned int c = 0; c < width_; ++c) {
+          const int val = static_cast<int>(rv + col_lut[c]);
+          row[c] =
+              static_cast<uint8_t>(val < 16 ? 16 : (val > 235 ? 235 : val));
+        }
+      }
+    } else {
+      const unsigned int shift = frame_ & 3u;
+      for (unsigned int r = 0; r < height_; ++r) {
+        uint8_t *row = y_plane + r * y_stride;
+        const unsigned int ry = ((r + shift) >> 1) & 1u;
+        for (unsigned int c = 0; c < width_; ++c) {
+          const unsigned int cx = ((c + shift) >> 1) & 1u;
+          row[c] = ((ry ^ cx) != 0u) ? 200 : 56;
+        }
+      }
+    }
+    for (int plane = AVM_PLANE_U; plane <= AVM_PLANE_V; ++plane) {
+      uint8_t *uv_plane = img_->planes[plane];
+      const int uv_stride = img_->stride[plane];
+      const unsigned int uv_h = (height_ + 1) >> 1;
+      const unsigned int uv_w = (width_ + 1) >> 1;
+      for (unsigned int r = 0; r < uv_h; ++r) {
+        memset(uv_plane + r * uv_stride, 128, uv_w);
+      }
+    }
+  }
+};
+
+class ResizeDynamicDeepScaleTest
+    : public ::libavm_test::CodecTestWith2Params<libavm_test::TestMode, int>,
+      public ::libavm_test::EncoderTest {
+ protected:
+  ResizeDynamicDeepScaleTest() : EncoderTest(GET_PARAM(0)) {}
+  ~ResizeDynamicDeepScaleTest() override {}
+
+  void SetUp() override {
+    InitializeConfig();
+    SetMode(GET_PARAM(1));
+    const avm_rational timebase = { 1, 30 };
+    cfg_.g_timebase = timebase;
+    cfg_.rc_end_usage = AVM_Q;
+    cfg_.g_threads = 4;
+    cfg_.g_lag_in_frames = 17;
+    cfg_.rc_resize_mode = GET_PARAM(2);
+    cfg_.kf_min_dist = 65;
+    cfg_.kf_max_dist = 65;
+    cfg_.use_fixed_qp_offsets = 1;
+  }
+
+  void PreEncodeFrameHook(::libavm_test::VideoSource *video,
+                          ::libavm_test::Encoder *encoder) override {
+    if (video->frame() == 0) {
+      encoder->Control(AVME_SET_CPUUSED, 6);
+      encoder->Control(AV2E_SET_TILE_COLUMNS, 2);
+      encoder->Control(AVME_SET_ENABLEAUTOALTREF, 1);
+      encoder->Control(AV2E_SET_MIN_GF_INTERVAL, 8);
+      encoder->Control(AV2E_SET_MAX_GF_INTERVAL, 8);
+      encoder->Control(AVME_SET_QP, 235);
+    }
+  }
+
+  void DecompressedFrameHook(const avm_image_t &img,
+                             avm_codec_pts_t pts) override {
+    frame_info_list_.push_back(FrameInfo(pts, img.d_w, img.d_h));
+  }
+
+  std::vector<FrameInfo> frame_info_list_;
+};
+
+TEST_P(ResizeDynamicDeepScaleTest, DeepScaleBelowHalfAndRecoverOnCut) {
+  frame_info_list_.clear();
+  SyntheticDeepScaleVideoSource video;
+  ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
+  ASSERT_EQ(frame_info_list_.size(),
+            static_cast<size_t>(SyntheticDeepScaleVideoSource::kFrames));
+  int deep_frames = 0;
+  int recovered_frames = 0;
+  for (size_t i = 0; i < frame_info_list_.size(); ++i) {
+    const unsigned int w = frame_info_list_[i].w;
+    const unsigned int h = frame_info_list_[i].h;
+    if (w < SyntheticDeepScaleVideoSource::kWidth / 2 &&
+        h < SyntheticDeepScaleVideoSource::kHeight / 2) {
+      ++deep_frames;
+    }
+    if (i >= 10 && w == SyntheticDeepScaleVideoSource::kWidth &&
+        h == SyntheticDeepScaleVideoSource::kHeight) {
+      ++recovered_frames;
+    }
+  }
+  EXPECT_GT(deep_frames, 0)
+      << "Expected Stage-2 deep RPR (<960x540) on smooth 1080p subgop (f0="
+      << frame_info_list_[0].w << "x" << frame_info_list_[0].h
+      << ", f4=" << frame_info_list_[4].w << "x" << frame_info_list_[4].h
+      << ")";
+  EXPECT_GT(recovered_frames, 0)
+      << "Expected clean recovery to 1920x1080 after cut to sharp content (f12="
+      << frame_info_list_[12].w << "x" << frame_info_list_[12].h << ")";
+}
+
+AV2_INSTANTIATE_TEST_SUITE(
+    ResizeDynamicDeepScaleTest, ::testing::Values(::libavm_test::kOnePassGood),
+    ::testing::Values(static_cast<int>(RESIZE_DYNAMIC),
+                      static_cast<int>(RESIZE_DYNAMIC_SUBGOP)));
+
 #if !CONFIG_SHARED
 TEST(LanczosResampleSimdTest, Resample1DBitExact) {
   ::libavm_test::ACMRandom rnd(::libavm_test::ACMRandom::DeterministicSeed());
