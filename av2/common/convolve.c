@@ -325,7 +325,7 @@ void av2_highbd_cwp_convolve_2d_copy_c(const uint16_t *src, int src_stride,
                                        int bd) {
   CONV_BUF_TYPE *dst16 = conv_params->dst;
   const int dst16_stride = conv_params->dst_stride;
-  const HighbdCwpCopyScale sc = highbd_cwp_copy_scale(conv_params, bd);
+  const HighbdCwpConsts sc = highbd_cwp_consts(conv_params, bd);
 
   if (!conv_params->do_average) {
     for (int y = 0; y < h; ++y) {
@@ -339,14 +339,15 @@ void av2_highbd_cwp_convolve_2d_copy_c(const uint16_t *src, int src_stride,
   }
 
   // Fused compound averaging:
-  // clip((w0*D + (w1*2^b)*s + c3) >> (b+4)).
+  // clip((w0*D + (w1*2^b)*s + avg_c) >> (b+4)).
   const int w0 = conv_params->fwd_offset;
   const int src_weight = conv_params->bck_offset * (1 << sc.bits);
   for (int y = 0; y < h; ++y) {
     for (int x = 0; x < w; ++x) {
       const int d = dst16[y * dst16_stride + x];
       const int s = src[y * src_stride + x];
-      const int32_t val = (w0 * d + src_weight * s + sc.c3) >> sc.fused_shift;
+      const int32_t val =
+          (w0 * d + src_weight * s + sc.avg_c) >> sc.fused_shift;
       dst[y * dst_stride + x] = clip_pixel_highbd(val, bd);
     }
   }
