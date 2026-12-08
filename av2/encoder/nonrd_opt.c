@@ -215,10 +215,14 @@ void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
   }
 
   // Fall back to model RD for 4x4/rectangular/64x64 transform sizes, or when
-  // dimensions are not multiples of 8.
-  const bool use_hadamard =
-      (tx_size == TX_8X8 || tx_size == TX_16X16 || tx_size == TX_32X32) &&
-      (bw >= 8 && bh >= 8 && (bw & 7) == 0 && (bh & 7) == 0);
+  // the block dimensions are not non-zero multiples of the transform size.
+  const bool is_hadamard_tx =
+      (tx_size == TX_8X8 || tx_size == TX_16X16 || tx_size == TX_32X32);
+  const int max_tx_w = is_hadamard_tx ? tx_size_wide[tx_size] : 0;
+  const int max_tx_h = is_hadamard_tx ? tx_size_high[tx_size] : 0;
+  const bool use_hadamard = is_hadamard_tx && bw >= max_tx_w &&
+                            bh >= max_tx_h && (bw & (max_tx_w - 1)) == 0 &&
+                            (bh & (max_tx_h - 1)) == 0;
 
   if (!use_hadamard) {
     // The high bit-depth variance functions already return the SSE in the
@@ -247,8 +251,6 @@ void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
   avm_highbd_subtract_block(bh, bw, src_diff, bw, p->src.buf, p->src.stride,
                             pd->dst.buf, pd->dst.stride, xd->bd);
 
-  const int max_tx_w = tx_size_wide[tx_size];
-  const int max_tx_h = tx_size_high[tx_size];
   const int step_w = max_tx_w;
   const int step_h = max_tx_h;
   const int step_w_mi = step_w >> MI_SIZE_LOG2;
