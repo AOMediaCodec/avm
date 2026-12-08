@@ -23,7 +23,7 @@
 #include "avm_dsp/avm_dsp_common.h"
 #include "avm_dsp/avm_filter.h"
 #include "av2/common/convolve.h"
-#include "av2/common/x86/highbd_jnt_convolve_avx2.h"
+#include "av2/common/x86/highbd_jnt_convolve.h"
 
 #define CONVOLVE_CWP_VERT_FILTER_8TAP                                          \
   const __m256i s0 =                                                           \
@@ -966,42 +966,7 @@ void av2_highbd_cwp_convolve_2d_avx2(
   }
 }
 
-typedef struct {
-  __m256i round_const;
-  __m128i round_shift;
-  __m256i fused_weights;
-  __m256i fused_c;
-  __m128i fused_shift;
-  __m256i clip_pixel_to_bd;
-} HighbdCwpXConsts;
-
-static INLINE HighbdCwpXConsts
-highbd_cwp_x_setup(const ConvolveParams *conv_params, int bd) {
-  // Compound output always has round_1 == FILTER_BITS (COMPOUND_ROUND1_BITS),
-  // so the kernels skip the shift by FILTER_BITS - round_1, which is zero.
-  assert(conv_params->round_1 == FILTER_BITS);
-  const __m256i zero = _mm256_setzero_si256();
-  HighbdCwpXConsts k;
-  k.round_shift = _mm_cvtsi32_si128(conv_params->round_0);
-  const int round_const = (1 << conv_params->round_0) >> 1;
-  k.round_const = _mm256_set1_epi32(
-      conv_params->do_average ? round_const
-                              : round_const + (3 << (bd + FILTER_BITS - 1)));
-  k.fused_weights = zero;
-  k.fused_c = zero;
-  k.fused_shift = _mm_setzero_si128();
-  k.clip_pixel_to_bd = zero;
-  if (conv_params->do_average) {
-    const HighbdCwpConsts sc = highbd_cwp_consts(conv_params, bd);
-    const int w0 = conv_params->fwd_offset;
-    k.fused_weights = _mm256_set1_epi32(
-        highbd_cwp_madd_weight_pair(w0, conv_params->bck_offset));
-    k.fused_c = _mm256_set1_epi32(highbd_cwp_madd_c(&sc, w0));
-    k.fused_shift = _mm_cvtsi32_si128(sc.fused_shift);
-    k.clip_pixel_to_bd = _mm256_set1_epi16(sc.clip_max);
-  }
-  return k;
-}
+HIGHBD_CWP_DEFINE_X_SETUP(256, HighbdCwpXConsts, highbd_cwp_x_setup)
 
 static AVM_FORCE_INLINE __m256i highbd_cwp_x_pack_filter_result(
     const __m256i a, const __m256i b, const int do_average) {
@@ -1073,7 +1038,7 @@ static INLINE __m256i highbd_cwp_x_filter_tile(
                           k->round_shift);
 }
 
-static AVM_FORCE_INLINE __m256i highbd_cwp_x_filter_rows_w4(
+static AVM_FORCE_INLINE __m256i highbd_cwp_x_filter_rows(
     const uint16_t *p, const uint16_t *q, int stride, const __m256i shuf_a,
     const __m256i shuf_b, const __m256i *coeffs, const HighbdCwpXConsts *k,
     int do_average) {
@@ -1112,8 +1077,8 @@ static AVM_FORCE_INLINE void highbd_cwp_x_w4_w8(
 
   for (int i = 0; i < h; i += rows) {
     const uint16_t *const p = &src_ptr[i * src_stride];
-    __m256i res = highbd_cwp_x_filter_rows_w4(
-        p, p + src_q_off, src_stride, shuf_a, shuf_b, coeffs_x, k, do_average);
+    __m256i res = highbd_cwp_x_filter_rows(p, p + src_q_off, src_stride, shuf_a,
+                                           shuf_b, coeffs_x, k, do_average);
     if (do_average) {
       const CONV_BUF_TYPE *const d = &dst[i * dst_stride];
       const __m256i data = _mm256_unpacklo_epi64(

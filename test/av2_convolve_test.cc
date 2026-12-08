@@ -1539,6 +1539,12 @@ INSTANTIATE_TEST_SUITE_P(AVX2, AV2ConvolveXHighbdCompoundTest,
                          BuildHighbdLumaParams(av2_highbd_cwp_convolve_x_avx2));
 #endif
 
+#if HAVE_AVX512
+INSTANTIATE_TEST_SUITE_P(
+    AVX512, AV2ConvolveXHighbdCompoundTest,
+    BuildHighbdLumaParams(av2_highbd_cwp_convolve_x_avx512));
+#endif
+
 #if HAVE_NEON
 INSTANTIATE_TEST_SUITE_P(NEON, AV2ConvolveXHighbdCompoundTest,
                          BuildHighbdLumaParams(av2_highbd_cwp_convolve_x_neon));
