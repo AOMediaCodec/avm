@@ -238,6 +238,7 @@ if(NOT BUILD_SHARED_LIBS)
     "${AVM_ROOT}/test/model_rd_test.cc"
     "${AVM_ROOT}/test/motion_vector_test.cc"
     "${AVM_ROOT}/test/noise_model_test.cc"
+    "${AVM_ROOT}/test/nonrd_opt_test.cc"
     "${AVM_ROOT}/test/quantize_func_test.cc"
     "${AVM_ROOT}/test/sad_test.cc"
     "${AVM_ROOT}/test/stream_iter_test.cc"
