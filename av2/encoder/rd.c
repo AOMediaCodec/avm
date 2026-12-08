@@ -527,7 +527,7 @@ void av2_fill_mode_rates(AV2_COMMON *const cm, ModeCosts *mode_costs,
     av2_cost_tokens_from_cdf(mode_costs->wedge_dist_cost, fc->wedge_dist_cdf,
                              NUM_WEDGE_DIST, NULL);
     av2_cost_tokens_from_cdf(mode_costs->wedge_dist_cost2, fc->wedge_dist_cdf2,
-                             NUM_WEDGE_DIST, NULL);
+                             NUM_WEDGE_DIST - 1, NULL);
 
     for (i = 0; i < BLOCK_SIZE_GROUPS; ++i) {
       av2_cost_tokens_from_cdf(mode_costs->interintra_cost[i],
