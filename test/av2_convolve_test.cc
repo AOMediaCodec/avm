@@ -1310,30 +1310,28 @@ std::vector<TestParam<T>> GetLumaTestParams(
 
 template <typename T>
 std::vector<TestParam<T>> GetHighbdLumaTestParams(T test_func) {
-  return GetLumaTestParams({ 10, 12 }, test_func);
-}
-
-template <typename T>
-::testing::internal::ParamGenerator<TestParam<T>> GetCompoundCopyLumaTestParams(
-    T test_func) {
-  return ::testing::ValuesIn(GetLumaTestParams({ 8, 10, 12 }, test_func));
+  return GetLumaTestParams({ 8, 10, 12 }, test_func);
 }
 
 TEST_F(AV2ConvolveParametersTest, GetHighbdLumaTestParams) {
   auto v = GetHighbdLumaTestParams(av2_highbd_cwp_convolve_x_c);
-  ASSERT_EQ(static_cast<size_t>(BLOCK_SIZES_ALL * 2), v.size());
+  ASSERT_EQ(static_cast<size_t>(BLOCK_SIZES_ALL * 3), v.size());
+  int num_8 = 0;
   int num_10 = 0;
   int num_12 = 0;
   for (const auto &e : v) {
-    ASSERT_TRUE(10 == e.BitDepth() || 12 == e.BitDepth());
+    ASSERT_TRUE(8 == e.BitDepth() || 10 == e.BitDepth() || 12 == e.BitDepth());
     bool same_fn = av2_highbd_cwp_convolve_x_c == e.TestFunction();
     ASSERT_TRUE(same_fn);
-    if (e.BitDepth() == 10) {
+    if (e.BitDepth() == 8) {
+      ++num_8;
+    } else if (e.BitDepth() == 10) {
       ++num_10;
     } else {
       ++num_12;
     }
   }
+  ASSERT_EQ(num_8, num_10);
   ASSERT_EQ(num_10, num_12);
 }
 
@@ -1416,6 +1414,10 @@ class AV2ConvolveXHighbdCompoundTest
     }
   }
 
+  void SpeedTest() {
+    TestConvolveSpeed(EIGHTTAP_REGULAR, 8, 20000, GetCompoundParams().front());
+  }
+
  protected:
   virtual const InterpFilterParams *FilterParams(InterpFilter f,
                                                  const BlockSize &block) const {
@@ -1466,9 +1468,62 @@ class AV2ConvolveXHighbdCompoundTest
     test_func(src2, width, dst, kOutputStride, width, height, filter_params,
               sub_pix, &conv_params, bit_depth);
   }
+
+  void TestConvolveSpeed(const InterpFilter filter, const int sub_pix,
+                         const int num_iters, const CompoundParam &compound) {
+    const int width = GetParam().Block().Width();
+    const int height = GetParam().Block().Height();
+    const int bit_depth = GetParam().BitDepth();
+    const InterpFilterParams *filter_params =
+        FilterParams(filter, GetParam().Block());
+    const uint16_t *input1 = FirstRandomInput12(GetParam());
+    const uint16_t *input2 = SecondRandomInput12(GetParam());
+    highbd_convolve_x_func ref_func = ReferenceFunc();
+    highbd_convolve_x_func test_func = GetParam().TestFunction();
+
+    DECLARE_ALIGNED(32, uint16_t, reference[MAX_SB_SQUARE]);
+    DECLARE_ALIGNED(32, CONV_BUF_TYPE, reference_conv_buf[MAX_SB_SQUARE]);
+    ConvolveParams conv_params_ref0 = GetConvolveParams(
+        0, reference_conv_buf, kOutputStride, bit_depth, compound);
+    ConvolveParams conv_params_ref1 = GetConvolveParams(
+        1, reference_conv_buf, kOutputStride, bit_depth, compound);
+
+    avm_usec_timer timer;
+    avm_usec_timer_start(&timer);
+    for (int i = 0; i < num_iters; ++i) {
+      ref_func(input1, width, reference, kOutputStride, width, height,
+               filter_params, sub_pix, &conv_params_ref0, bit_depth);
+      ref_func(input2, width, reference, kOutputStride, width, height,
+               filter_params, sub_pix, &conv_params_ref1, bit_depth);
+    }
+    avm_usec_timer_mark(&timer);
+    const int time1 = static_cast<int>(avm_usec_timer_elapsed(&timer));
+
+    DECLARE_ALIGNED(32, uint16_t, test[MAX_SB_SQUARE]);
+    DECLARE_ALIGNED(32, CONV_BUF_TYPE, test_conv_buf[MAX_SB_SQUARE]);
+    ConvolveParams conv_params_mod0 =
+        GetConvolveParams(0, test_conv_buf, kOutputStride, bit_depth, compound);
+    ConvolveParams conv_params_mod1 =
+        GetConvolveParams(1, test_conv_buf, kOutputStride, bit_depth, compound);
+    avm_usec_timer_start(&timer);
+    for (int i = 0; i < num_iters; ++i) {
+      test_func(input1, width, test, kOutputStride, width, height,
+                filter_params, sub_pix, &conv_params_mod0, bit_depth);
+      test_func(input2, width, test, kOutputStride, width, height,
+                filter_params, sub_pix, &conv_params_mod1, bit_depth);
+    }
+    avm_usec_timer_mark(&timer);
+    const int time2 = static_cast<int>(avm_usec_timer_elapsed(&timer));
+
+    printf("f%d %3dx%-3d bd: %d ref: %d mod: %d (%3.2f)\n", filter, width,
+           height, bit_depth, time1, time2, (double)time1 / time2);
+    AssertOutputBufferEq(reference_conv_buf, test_conv_buf, width, height);
+    AssertOutputBufferEq(reference, test, width, height);
+  }
 };
 
 TEST_P(AV2ConvolveXHighbdCompoundTest, RunTest) { RunTest(); }
+TEST_P(AV2ConvolveXHighbdCompoundTest, DISABLED_Speed) { SpeedTest(); }
 
 INSTANTIATE_TEST_SUITE_P(C, AV2ConvolveXHighbdCompoundTest,
                          BuildHighbdLumaParams(av2_highbd_cwp_convolve_x_c));
@@ -1836,30 +1891,30 @@ TEST_P(AV2Convolve2DCopyHighbdCompoundTest, DISABLED_SpeedTest) { SpeedTest(); }
 
 INSTANTIATE_TEST_SUITE_P(
     C, AV2Convolve2DCopyHighbdCompoundTest,
-    GetCompoundCopyLumaTestParams(av2_highbd_cwp_convolve_2d_copy_c));
+    BuildHighbdLumaParams(av2_highbd_cwp_convolve_2d_copy_c));
 
 #if HAVE_SSE4_1
 INSTANTIATE_TEST_SUITE_P(
     SSE4_1, AV2Convolve2DCopyHighbdCompoundTest,
-    GetCompoundCopyLumaTestParams(av2_highbd_cwp_convolve_2d_copy_sse4_1));
+    BuildHighbdLumaParams(av2_highbd_cwp_convolve_2d_copy_sse4_1));
 #endif
 
 #if HAVE_AVX2
 INSTANTIATE_TEST_SUITE_P(
     AVX2, AV2Convolve2DCopyHighbdCompoundTest,
-    GetCompoundCopyLumaTestParams(av2_highbd_cwp_convolve_2d_copy_avx2));
+    BuildHighbdLumaParams(av2_highbd_cwp_convolve_2d_copy_avx2));
 #endif
 
 #if HAVE_AVX512
 INSTANTIATE_TEST_SUITE_P(
     AVX512, AV2Convolve2DCopyHighbdCompoundTest,
-    GetCompoundCopyLumaTestParams(av2_highbd_cwp_convolve_2d_copy_avx512));
+    BuildHighbdLumaParams(av2_highbd_cwp_convolve_2d_copy_avx512));
 #endif
 
 #if HAVE_NEON
 INSTANTIATE_TEST_SUITE_P(
     NEON, AV2Convolve2DCopyHighbdCompoundTest,
-    GetCompoundCopyLumaTestParams(av2_highbd_cwp_convolve_2d_copy_neon));
+    BuildHighbdLumaParams(av2_highbd_cwp_convolve_2d_copy_neon));
 #endif
 
 //////////////////////////////////////////////////
