@@ -87,6 +87,9 @@ class RtcTest : public ::libavm_test::CodecTestWithParam<int>,
       if (enable_sdp_ >= 0) {
         encoder->SetOption("enable-sdp", std::to_string(enable_sdp_).c_str());
       }
+      if (enable_cctx_ >= 0) {
+        encoder->SetOption("enable-cctx", std::to_string(enable_cctx_).c_str());
+      }
       if (enable_cfl_intra_ >= 0) {
         encoder->Control(AV2E_SET_ENABLE_CFL_INTRA, enable_cfl_intra_);
       }
@@ -119,6 +122,7 @@ class RtcTest : public ::libavm_test::CodecTestWithParam<int>,
   int max_reference_frames_ = 1;
   int dpb_size_ = 0;
   int enable_sdp_ = -1;
+  int enable_cctx_ = -1;
   int enable_cfl_intra_ = -1;
   bool reconfig_on_frame0_ = false;
   int explicit_ref_frame_map_ = 1;
@@ -313,6 +317,54 @@ TEST_P(RtcTest, RtcSpeed7SdpAndCflConfigTest) {
     }
     EXPECT_NE(total_bytes_, bytes_cfl0) << "speed=" << speed;
   }
+}
+
+TEST_P(RtcTest, RtcSpeed7CctxTest) {
+  cpu_used_ = 7;
+  init_flags_ = AVM_CODEC_USE_PSNR;
+  max_reference_frames_ = 3;
+  dpb_size_ = 3;
+  explicit_ref_frame_map_ = 0;
+  aq_mode_ = 3;
+  cfg_.kf_max_dist = 12;
+  cfg_.rc_end_usage = AVM_CBR;
+  cfg_.rc_min_quantizer = 20;
+  cfg_.rc_max_quantizer = 200;
+  cfg_.rc_target_bitrate = 400;
+
+  const char *clip = "niklas_1280_720_30.y4m";
+  if (tune_content_ == AVM_CONTENT_SCREEN) {
+    enable_screen_tools_ = true;
+    cfg_.g_w = 640;
+    cfg_.g_h = 480;
+    clip = "screendata.y4m";
+  } else {
+    cfg_.g_w = 1280;
+    cfg_.g_h = 720;
+  }
+
+  // Exercise Speed 7 non-RD CCTX across keyframes, CfL, inter, and screen
+  // tools (Palette/IntraBC), verifying decode and bitstream impact.
+  enable_cfl_intra_ = 1;
+
+  enable_cctx_ = 0;
+  total_bytes_ = 0;
+  {
+    ::libavm_test::Y4mVideoSource v0(clip, 0, 8);
+    ASSERT_NO_FATAL_FAILURE(RunLoop(&v0));
+  }
+  const size_t bytes_cctx0 = total_bytes_;
+
+  enable_cctx_ = 1;
+  total_bytes_ = 0;
+  {
+    ::libavm_test::Y4mVideoSource v1(clip, 0, 8);
+    ASSERT_NO_FATAL_FAILURE(RunLoop(&v1));
+  }
+  ASSERT_EQ(nframes_, 8);
+  EXPECT_NE(total_bytes_, bytes_cctx0);
+  EXPECT_GT(psnr_ / nframes_,
+            tune_content_ == AVM_CONTENT_SCREEN ? 22.0 : 27.0);
 }
 
 AV2_INSTANTIATE_TEST_SUITE(RtcTest, ::testing::Range(0, 2));
