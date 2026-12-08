@@ -1220,6 +1220,7 @@ static void set_rt_speed_features_framesize_independent(
   sf->part_sf.intra_two_pass_partition_search = TWO_PASS_PART_OFF;
   if (speed >= 6) {
     sf->inter_sf.prune_ref_frames = 3;
+    sf->inter_sf.limit_max_ref_mv_idx_lvl = 0;
     sf->intra_sf.intra_pruning_with_mlp = 0;
     sf->intra_sf.prune_palette_search_level = 2;
     sf->hl_sf.frame_parameter_update = 0;
