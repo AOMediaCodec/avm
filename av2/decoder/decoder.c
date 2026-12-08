@@ -132,6 +132,7 @@ static void dec_free_mi(CommonModeInfoParams *mi_params) {
   avm_free(mi_params->submi_grid_base);
   mi_params->submi_grid_base = NULL;
   mi_params->mi_alloc_size = 0;
+  mi_params->mi_grid_size = 0;
   avm_free(mi_params->tx_type_map);
   mi_params->tx_type_map = NULL;
   avm_free(mi_params->cctx_type_map);
