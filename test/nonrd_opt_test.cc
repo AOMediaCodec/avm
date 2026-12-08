@@ -50,6 +50,10 @@ class NonRdOptTest : public ::testing::Test {
     ASSERT_NE(cpi_, nullptr);
     std::memset(cpi_, 0, sizeof(*cpi_));
 
+    src_diff_buf_ = static_cast<int16_t *>(
+        avm_memalign(32, MAX_SB_SQUARE * sizeof(*src_diff_buf_)));
+    ASSERT_NE(src_diff_buf_, nullptr);
+
     auto *const quants = &cpi_->enc_quant_dequant_params.quants;
     auto *const dequants = &cpi_->enc_quant_dequant_params.dequants;
     av2_build_quantizer(AVM_BITS_8, 0, 0, 0, 0, 0, 0, 0, 0, quants, dequants);
@@ -72,12 +76,16 @@ class NonRdOptTest : public ::testing::Test {
     p->dequant_QTX = dequants->y_dequant_QTX[kQIndex];
     p->src.buf = src_buf_;
     p->src.stride = kBufStride;
+    p->src_diff = src_diff_buf_;
 
     x->e_mbd.plane[AVM_PLANE_Y].dst.buf = dst_buf_;
     x->e_mbd.plane[AVM_PLANE_Y].dst.stride = kBufStride;
   }
 
-  void TearDown() override { avm_free(cpi_); }
+  void TearDown() override {
+    avm_free(src_diff_buf_);
+    avm_free(cpi_);
+  }
 
   void RunBlockYrdCase(BLOCK_SIZE bsize, TX_SIZE tx_size, uint16_t src_val,
                        uint16_t dst_val, int16_t src_diff_fill,
@@ -122,6 +130,7 @@ class NonRdOptTest : public ::testing::Test {
   }
 
   AV2_COMP *cpi_ = nullptr;
+  int16_t *src_diff_buf_ = nullptr;
   alignas(32) uint16_t src_buf_[kBufSize]{};
   alignas(32) uint16_t dst_buf_[kBufSize]{};
   MB_MODE_INFO mbmi_{};

@@ -1316,6 +1316,7 @@ void av2_fill_coeff_costs(CoeffCosts *coeff_costs, FRAME_CONTEXT *fc,
 
 void fill_dv_costs(IntraBCMvCosts *dv_costs, const FRAME_CONTEXT *fc,
                    MvCosts *mv_costs) {
+  assert(dv_costs->dv_joint_shell_cost != NULL);
   // IntraBC only uses the precisions in av2_intraBc_precision_sets, so only
   // build the DV cost tables for those.
   for (int prec_idx = 0; prec_idx < av2_intraBc_precision_sets.num_precisions;
@@ -1387,6 +1388,7 @@ void av2_initialize_rd_consts(AV2_COMP *cpi) {
                       cm->features.fr_mv_precision, mv_costs);
 
   if (cm->features.allow_intrabc && !is_stat_generation_stage(cpi)) {
+    av2_alloc_dv_joint_shell_cost(cm, &cpi->td);
     fill_dv_costs(&x->dv_costs, cm->fc, mv_costs);
   }
 }

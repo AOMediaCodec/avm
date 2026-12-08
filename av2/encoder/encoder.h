@@ -1784,7 +1784,40 @@ typedef struct ThreadData {
   // Root node for pre-allocated partition context tree (PC_TREE) reused
   // across superblocks in real-time non-RD mode.
   struct PC_TREE *pc_root;
+  // Per-thread MV / IntraBC shell cost tables (NUM_MV_PRECISIONS rows each).
+  // Workers share cpi->td's tables read-only when cost_upd_freq.mv ==
+  // COST_UPD_OFF and lazily allocate private tables otherwise.
+  MvJointShellCost *nmv_joint_shell_cost;
+  MvJointShellCost *dv_joint_shell_cost;
+  // Per-thread transform search result cache, lazily allocated when
+  // TX_SPEED_FEATURES::use_tx_result_cache is enabled.
+  TxCache *tx_result_cache;
+  // Per-thread block-level transform RD hash record.
+  MB_RD_RECORD *mb_rd_record;
+  // Per-thread winner mode stats buffer (MAX_WINNER_MODE_COUNT entries).
+  WinnerModeStats *winner_mode_stats;
+  // Per-thread 32-byte-aligned plane scratch buffers (src_diff and temp_coeff).
+  int16_t *src_diff_buf;
+  int32_t *temp_coeff_buf;
 } ThreadData;
+
+static AVM_INLINE void av2_alloc_dv_joint_shell_cost(AV2_COMMON *cm,
+                                                     ThreadData *td) {
+  if (td->dv_joint_shell_cost == NULL) {
+    CHECK_MEM_ERROR(cm, td->dv_joint_shell_cost,
+                    (MvJointShellCost *)avm_calloc(
+                        NUM_MV_PRECISIONS, sizeof(*td->dv_joint_shell_cost)));
+  }
+  td->mb.dv_costs.dv_joint_shell_cost = td->dv_joint_shell_cost;
+}
+
+static AVM_INLINE void av2_bind_plane_scratch_bufs(ThreadData *td) {
+  assert(td->src_diff_buf != NULL && td->temp_coeff_buf != NULL);
+  for (int p = 0; p < MAX_MB_PLANE; ++p) {
+    td->mb.plane[p].src_diff = td->src_diff_buf + (size_t)p * MAX_SB_SQUARE;
+    td->mb.plane[p].temp_coeff = td->temp_coeff_buf + (size_t)p * 4096;
+  }
+}
 
 struct EncWorkerData;
 struct TipFirst;
