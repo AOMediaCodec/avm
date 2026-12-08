@@ -1302,7 +1302,8 @@ static void evaluate_intra_modes_nonrd(
           ? unsplit_tx_size
           : get_tx_partition_one_size(intra_partition,
                                       max_txsize_rect_lookup[bsize]);
-  const TX_SIZE yrd_tx_size = AVMMIN(TX_32X32, coded_intra_tx_size);
+  const TX_SIZE yrd_tx_size =
+      av2_clamp_yrd_tx_size_nonrd(coded_intra_tx_size, TX_32X32);
   const int tx_part_cost =
       signal_intra_tx_partition
           ? intra_tx_partition_cost(x, intra_partition,
@@ -2338,7 +2339,8 @@ static bool search_intrabc_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
             ? unsplit_tx_size
             : get_tx_partition_one_size(nonskip_tx_partition,
                                         max_txsize_rect_lookup[bsize]);
-    const TX_SIZE yrd_tx_size = AVMMIN(TX_16X16, coded_tx_size);
+    const TX_SIZE yrd_tx_size =
+        av2_clamp_yrd_tx_size_nonrd(coded_tx_size, TX_16X16);
 
     set_tx_partition_nonrd(xd, mbmi, bsize, TX_PARTITION_NONE, unsplit_tx_size);
     const int skip_ctx = av2_get_skip_txfm_context(xd);
@@ -3275,7 +3277,8 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
             ? inter_tx_size
             : get_tx_partition_one_size(cand_tx_partition,
                                         max_txsize_rect_lookup[bsize]);
-    const TX_SIZE cand_yrd_tx_size = AVMMIN(TX_16X16, cand_coded_tx_size);
+    const TX_SIZE cand_yrd_tx_size =
+        av2_clamp_yrd_tx_size_nonrd(cand_coded_tx_size, TX_16X16);
 
     set_tx_partition_nonrd(xd, mbmi, bsize, TX_PARTITION_NONE, inter_tx_size);
 

@@ -13,6 +13,8 @@
 #ifndef AVM_AV2_ENCODER_NONRD_OPT_H_
 #define AVM_AV2_ENCODER_NONRD_OPT_H_
 
+#include <assert.h>
+
 #include "av2/common/blockd.h"
 #include "av2/common/enums.h"
 #include "av2/common/mvref_common.h"
@@ -34,6 +36,15 @@ static AVM_INLINE void clamp_mv_for_nonrd(MV *mv, const MACROBLOCKD *xd) {
                                      xd->mb_to_bottom_edge +
                                          right_bottom_margin };
   clamp_mv(mv, &mv_limits);
+}
+
+// Caps square transform sizes for av2_block_yrd() while preserving rectangular
+// transform sizes (which have enum values >= TX_SIZES) so they fall back to
+// model RD instead of being mapped to a square transform size.
+static AVM_INLINE TX_SIZE av2_clamp_yrd_tx_size_nonrd(TX_SIZE tx_size,
+                                                      TX_SIZE max_sq_tx_size) {
+  assert(max_sq_tx_size < TX_SIZES);
+  return tx_size < TX_SIZES ? AVMMIN(max_sq_tx_size, tx_size) : tx_size;
 }
 
 // Computes exact full-bit-depth sum of squared errors over the visible samples
