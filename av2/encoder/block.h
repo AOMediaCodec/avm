@@ -145,8 +145,8 @@ typedef struct macroblock_plane {
   //! Stores source - pred so the txfm can be computed later (MAX_SB_SQUARE,
   //! 32-byte aligned, owned by ThreadData::src_diff_buf).
   int16_t *src_diff;
-  //! Temporary buffer for primary transform coeffs (4096 entries, 32-byte
-  //! aligned, owned by ThreadData::temp_coeff_buf).
+  //! Temporary buffer for primary transform coeffs (MAX_TX_SQUARE entries,
+  //! 32-byte aligned, owned by ThreadData::temp_coeff_buf).
   int32_t *temp_coeff;
   //! Pre-reordered IST input buffer; one slot per unique coeff8x8_mapping_idx
   //! value (IST_INPUT_BUF_SLOTS slots), cached across the STX kernel search
@@ -1837,9 +1837,10 @@ static AVM_INLINE bool is_bsize_gt(BLOCK_SIZE bsize1, BLOCK_SIZE bsize2) {
 
 /*!\brief Reset the winner-mode bookkeeping without clearing the palette map.
  *
- * `av2_zero(x->winner_mode_stats)` clears 132,480 bytes, of which 131,072
- * Zeroing them costs 128 KB of memory traffic per mode search, at both call
- * sites, to initialise storage that is written before it is read.
+ * Clearing the full `x->winner_mode_stats` buffer (`MAX_WINNER_MODE_COUNT`
+ * entries) would zero `MAX_WINNER_MODE_COUNT * MAX_SB_SQUARE` bytes (128 KB)
+ * of `color_index_map` storage per mode search, at both call sites, even
+ * though it is written before it is read.
  *
  * Every other field is still cleared, field by field rather than by a span, so
  * that adding a member to WinnerModeStats produces a compile-time reminder

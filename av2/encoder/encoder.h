@@ -1815,7 +1815,7 @@ static AVM_INLINE void av2_bind_plane_scratch_bufs(ThreadData *td) {
   assert(td->src_diff_buf != NULL && td->temp_coeff_buf != NULL);
   for (int p = 0; p < MAX_MB_PLANE; ++p) {
     td->mb.plane[p].src_diff = td->src_diff_buf + (size_t)p * MAX_SB_SQUARE;
-    td->mb.plane[p].temp_coeff = td->temp_coeff_buf + (size_t)p * 4096;
+    td->mb.plane[p].temp_coeff = td->temp_coeff_buf + (size_t)p * MAX_TX_SQUARE;
   }
 }
 

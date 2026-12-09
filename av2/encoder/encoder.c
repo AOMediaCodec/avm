@@ -1442,7 +1442,7 @@ void av2_change_config(struct AV2_COMP *cpi, const AV2EncoderConfig *oxcf) {
   }
   if (cpi->td.temp_coeff_buf == NULL) {
     CHECK_MEM_ERROR(cm, cpi->td.temp_coeff_buf,
-                    avm_memalign(32, MAX_MB_PLANE * 4096 *
+                    avm_memalign(32, MAX_MB_PLANE * MAX_TX_SQUARE *
                                          sizeof(*cpi->td.temp_coeff_buf)));
   }
   av2_bind_plane_scratch_bufs(&cpi->td);

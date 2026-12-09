@@ -781,7 +781,7 @@ void av2_create_workers(AV2_COMP *cpi, int num_workers) {
                                sizeof(*thread_data->td->src_diff_buf)));
       CHECK_MEM_ERROR(
           cm, thread_data->td->temp_coeff_buf,
-          avm_memalign(32, MAX_MB_PLANE * 4096 *
+          avm_memalign(32, MAX_MB_PLANE * MAX_TX_SQUARE *
                                sizeof(*thread_data->td->temp_coeff_buf)));
     }
     ++mt_info->num_workers;
@@ -964,12 +964,8 @@ static AVM_INLINE void prepare_enc_workers(AV2_COMP *cpi, AVxWorkerHook hook,
         thread_data->td->mb.mv_costs.nmv_joint_shell_cost =
             thread_data->td->nmv_joint_shell_cost;
         if (cpi->oxcf.cost_upd_freq.mv == COST_UPD_TILE) {
-          const MvSubpelPrecision fr_mv_precision =
-              cm->features.fr_mv_precision;
           const int mb_precision_set =
-              fr_mv_precision < MV_PRECISION_HALF_PEL
-                  ? 0
-                  : MV_PRECISION_ONE_EIGHTH_PEL - fr_mv_precision;
+              av2_get_mv_precision_set(cm->features.fr_mv_precision);
           const PRECISION_SET *const precision_def =
               &av2_mv_precision_sets[mb_precision_set];
           for (int p = 0; p < precision_def->num_precisions; ++p) {
