@@ -383,6 +383,15 @@ static void set_good_speed_feature_framesize_dependent(
     sf->inter_sf.prune_warpmv_prob_thresh = 32;
     sf->rd_sf.perform_coeff_opt = 1;
   }
+  // The partition-type ranker is measured at 1080p and above only. Below that
+  // it still saves time, but on two of the three classes it costs 5 to 9 times
+  // the BD it costs on A1 and A2: on CTC A3 / A4 / A5 it saves 1.94 / 2.93 /
+  // 1.70 pp of encode time at PSNR-YUV BD +0.1443 / +0.0179 / +0.1751. The
+  // classes that pay are not separable by picture size, since A4 at 360p costs
+  // less BD than A1 or A2 do and sits between A5 at 270p and A3 at 720p, so
+  // this bounds the feature to what was measured rather than tuning a
+  // threshold.
+  if (!is_1080p_or_larger) sf->tx_sf.tx_part_rank_prob = 0;
 }
 
 static void set_good_speed_features_lowdelay_framesize_independent(
@@ -511,6 +520,9 @@ static void set_good_speed_features_framesize_independent(
     sf->tx_sf.adaptive_tx_partition_type_search_idx = 4;
 
     sf->tx_sf.prune_intra_ist_stx_by_zero_eob = true;
+    // Tuned and measured at speed 2 only, the preset #5889 renumbered from
+    // speed 1.
+    if (speed == 2) sf->tx_sf.tx_part_rank_prob = 600;
 
     // Levels of disable_multiway_tx_part_in_rough_mode:
     // - Speeds 1-5: level 3 on frames at pyramid level >= 3, level 2 on the
@@ -1711,6 +1723,7 @@ static AVM_INLINE void init_tx_sf(TX_SPEED_FEATURES *tx_sf) {
   tx_sf->disable_cctx_dry_pass = false;
   tx_sf->prune_tx_search_by_pre_rd = false;
   tx_sf->prune_inter_ist_by_dct_rd = false;
+  tx_sf->tx_part_rank_prob = 0;
 }
 
 static AVM_INLINE void init_rd_sf(RD_CALC_SPEED_FEATURES *rd_sf,
