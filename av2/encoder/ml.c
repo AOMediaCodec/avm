@@ -21,7 +21,7 @@ void av2_nn_output_prec_reduce(float *const output, int num_output) {
   const int prec = 1 << prec_bits;
   const float inv_prec = (float)(1.0 / prec);
   for (int i = 0; i < num_output; i++) {
-    output[i] = ((int)(output[i] * prec + 0.5)) * inv_prec;
+    output[i] = ((int)(output[i] * prec + 0.5f)) * inv_prec;
   }
 }
 
