@@ -1690,6 +1690,12 @@ typedef struct macroblock {
    * search; gates the block-level dry-pass shortcuts. */
   bool apply_dry_pass_shortcuts;
 
+  /*! \brief With sf->tx_sf.tx_part_rank_prob: for each block size and position
+   * in the superblock, 1 + the TX_PARTITION_TYPE its last full inter transform
+   * partition search chose, 0 if none yet. Reset per superblock in
+   * encode_rd_sb(). */
+  uint8_t tx_part_rank_prev[BLOCK_SIZES_ALL][MAX_MIB_SIZE][MAX_MIB_SIZE];
+
   /*! \brief True while the chroma intra mode search ranks UV modes without the
    * cross-chroma-component transform (CCTX) search: block_rd_txfm_joint_uv()
    * keeps CCTX_NONE for every transform block (but still reconstructs it). Set
