@@ -380,6 +380,60 @@ static void restore_winning_mode_context(
   ctx->hybrid_pred_diff = 0;
 }
 
+// Selects the best CCTX type for the winning non-RD mode via av2_txfm_uvrd(),
+// after restore_winning_mode_context() has populated mbmi, tx_type_map, and
+// reference/IntraBC pointers.
+static void select_cctx_for_winner_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
+                                         BLOCK_SIZE bsize,
+                                         PICK_MODE_CONTEXT *ctx) {
+  const AV2_COMMON *const cm = &cpi->common;
+  MACROBLOCKD *const xd = &x->e_mbd;
+  const MB_MODE_INFO *const mbmi = xd->mi[0];
+  const int num_planes = av2_num_planes(cm);
+
+  if (num_planes <= 1 || !xd->is_chroma_ref || xd->tree_type == LUMA_PART ||
+      !is_cctx_allowed(cm, xd) || x->txfm_search_info.skip_txfm) {
+    return;
+  }
+
+  if (is_intrabc_block(mbmi, xd->tree_type)) {
+    // restore_winning_mode_context() already populated xd->plane[i].pre[0] from
+    // xd->cur_buf, and av2_enc_build_inter_predictor() uses &cm->sf_identity
+    // directly for IntraBC blocks.
+    av2_enc_build_inter_predictor(cm, xd, xd->mi_row, xd->mi_col, NULL, bsize,
+                                  AVM_PLANE_U, AVM_PLANE_V, x->tip_unit_hooks);
+  } else if (is_inter_block(mbmi, xd->tree_type)) {
+    for (int ref = 0; ref < 1 + has_second_ref(mbmi); ++ref) {
+      const YV12_BUFFER_CONFIG *const cfg =
+          get_ref_frame_yv12_buf(cm, mbmi->ref_frame[ref]);
+      av2_setup_pre_planes(xd, ref, cfg, xd->mi_row, xd->mi_col,
+                           xd->block_ref_scale_factors[ref], num_planes,
+                           &mbmi->chroma_ref_info);
+    }
+    const int plane_from =
+        (mbmi->refinemv_flag || opfl_allowed_cur_pred_mode(cm, xd, mbmi))
+            ? AVM_PLANE_Y
+            : AVM_PLANE_U;
+    av2_enc_build_inter_predictor(cm, xd, xd->mi_row, xd->mi_col, NULL, bsize,
+                                  plane_from, AVM_PLANE_V, x->tip_unit_hooks);
+  } else if (mbmi->uv_mode == UV_CFL_PRED) {
+    // Ensure luma reconstruction in xd->plane[AVM_PLANE_Y].dst matches the
+    // winning luma mode (e.g. if a later IntraBC search overwrote dst).
+    xd->cfl.store_y = 0;
+    xd->cfl.use_dc_pred_cache = 0;
+    xd->cfl.dc_pred_is_cached[0] = 0;
+    xd->cfl.dc_pred_is_cached[1] = 0;
+    av2_encode_intra_block_plane(cpi, x, bsize, AVM_PLANE_Y, DRY_RUN_NORMAL,
+                                 NO_TRELLIS_OPT);
+  }
+
+  RD_STATS cctx_rd_stats;
+  if (av2_txfm_uvrd(cpi, x, &cctx_rd_stats, INT64_MAX)) {
+    av2_copy_array(ctx->cctx_type_map, xd->cctx_type_map,
+                   ctx->num_4x4_blk_chroma);
+  }
+}
+
 // =============================================================================
 // Section 2: Reference, Motion, and Interpolation Cost/Search Helpers
 // =============================================================================
@@ -2492,6 +2546,7 @@ void av2_nonrd_pick_intra_mode(AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_cost,
   }
   restore_winning_mode_context(cm, x, bsize, ctx, rd_cost, &best_rdc,
                                &best_mbmi, best_skip);
+  select_cctx_for_winner_nonrd(cpi, x, bsize, ctx);
 }
 
 void av2_nonrd_pick_inter_mode_sb_seg_skip(AV2_COMP *cpi,
@@ -3556,4 +3611,5 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
 
   restore_winning_mode_context(cm, x, bsize, ctx, rd_cost, &best_rdc,
                                &best_mbmi, best_skip);
+  select_cctx_for_winner_nonrd(cpi, x, bsize, ctx);
 }
