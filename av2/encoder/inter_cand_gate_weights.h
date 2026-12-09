@@ -13,6 +13,8 @@
 #ifndef AV2_ENCODER_INTER_CAND_GATE_WEIGHTS_H_
 #define AV2_ENCODER_INTER_CAND_GATE_WEIGHTS_H_
 
+#include "av2/encoder/ml.h"
+
 // Weights of the learned inter candidate gate (see inter_cand_gate.c).
 // Trained on 2.26 M candidates of the full-tool search (all winners and a
 // quarter of the other candidates) from 17-frame random-access encodes of
@@ -262,6 +264,9 @@ static const float inter_cand_gate_weights_layer_0[] = {
   -0.073572f, -0.093213f, 0.115392f,  -0.012702f, 0.198941f,  -0.017589f,
 };
 
+static float inter_cand_gate_weights_layer_0_tr[NN_ARRAY_SIZE(
+    inter_cand_gate_weights_layer_0)];
+
 static const float inter_cand_gate_bias_layer_0[] = {
   0.0630149f,    0.31944126f,   -0.09658131f,  -0.24706441f, 0.27745813f,
   0.14181595f,   -0.156375f,    -0.024904005f, 0.2516373f,   -0.028428733f,
@@ -280,6 +285,9 @@ static const float inter_cand_gate_weights_layer_1[] = {
   0.154806f,  -0.283015f, 0.233207f,  0.201287f,  -0.180162f, 0.133548f,
   0.122230f,  0.194376f,
 };
+
+static float inter_cand_gate_weights_layer_1_tr[NN_ARRAY_SIZE(
+    inter_cand_gate_weights_layer_1)];
 
 static const float inter_cand_gate_bias_layer_1[] = { -0.137771f };
 

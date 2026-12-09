@@ -25,6 +25,17 @@
 #include "av2/encoder/tx_search.h"
 #include "av2/encoder/tx_cache.h"
 
+#if !CONFIG_NN_V2
+void av2_init_tx_search_nn_weights(void) {
+  for (int t = 0; t < TX_SIZES_ALL; t++) {
+    if (av2_tx_type_nnconfig_map_hor[t])
+      av2_nn_predict_register(av2_tx_type_nnconfig_map_hor[t]);
+    if (av2_tx_type_nnconfig_map_ver[t])
+      av2_nn_predict_register(av2_tx_type_nnconfig_map_ver[t]);
+  }
+}
+#endif  // !CONFIG_NN_V2
+
 struct rdcost_block_args {
   const AV2_COMP *cpi;
   MACROBLOCK *x;

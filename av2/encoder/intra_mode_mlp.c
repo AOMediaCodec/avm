@@ -10,12 +10,14 @@
  * aomedia.org/license/patent-license/.
  */
 
+#include <assert.h>
 #include <math.h>
 
 #include "avm_dsp/avm_dsp_common.h"
 
 #include "av2/encoder/intra_mode_mlp.h"
 #include "av2/encoder/intra_mode_mlp_weights.h"
+#include "av2/encoder/ml.h"
 
 #include "config/avm_config.h"
 #include "config/av2_rtcd.h"
@@ -138,6 +140,46 @@ void av2_intra_mlp_layer_c(const float *input, int in_dim, const float *weights,
     for (int j = 0; j < in_dim; j++) sum += input[j] * weights[j * out_dim + i];
     output[i] = apply_relu ? AVMMAX(sum, 0.0f) : sum;
   }
+}
+
+typedef void (*mlp_layer_fn)(const float *input, int in_dim,
+                             const float *weights, const float *bias,
+                             float *output, int out_dim, int apply_relu);
+
+void av2_nn_predict(const float *input_nodes, const NN_CONFIG *const nn_config,
+                    int reduce_prec, float *const output) {
+#if !CONFIG_EXCLUDE_SIMD_MISMATCH
+  av2_nn_predict_legacy(input_nodes, nn_config, reduce_prec, output);
+#else
+  FLOATING_POINT_SET_SINGLE_PRECISION
+  const mlp_layer_fn mlp_layer[2] = { av2_intra_mlp_layer_c,
+                                      av2_intra_mlp_layer };
+  int num_input_nodes = nn_config->num_inputs;
+  int buf_index = 0;
+  float buf[2][NN_MAX_NODES_PER_LAYER];
+
+  const int num_layers = nn_config->num_hidden_layers;
+  assert(num_layers <= NN_MAX_HIDDEN_LAYERS);
+  for (int layer = 0; layer < num_layers; ++layer) {
+    const float *layer_bias = nn_config->bias[layer];
+    float *const output_nodes = buf[buf_index];
+    const int num_output_nodes = nn_config->num_hidden_nodes[layer];
+    assert(num_output_nodes < NN_MAX_NODES_PER_LAYER);
+    mlp_layer[num_output_nodes != 1](input_nodes, num_input_nodes,
+                                     nn_config->w_tr[layer], layer_bias,
+                                     output_nodes, num_output_nodes, 1);
+    num_input_nodes = num_output_nodes;
+    input_nodes = output_nodes;
+    buf_index = 1 - buf_index;
+  }
+  const float *layer_bias = nn_config->bias[num_layers];
+  mlp_layer[nn_config->num_outputs != 1](
+      input_nodes, num_input_nodes, nn_config->w_tr[num_layers], layer_bias,
+      output, nn_config->num_outputs, 0);
+
+  if (reduce_prec) av2_nn_output_prec_reduce(output, nn_config->num_outputs);
+  FLOATING_POINT_RESTORE_PRECISION
+#endif  // !CONFIG_EXCLUDE_SIMD_MISMATCH
 }
 
 void intra_mode_mlp_predict(const float *features, float *logits) {

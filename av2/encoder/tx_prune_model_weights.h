@@ -1435,6 +1435,11 @@ static const float av2_tx_type_nn_bias_4x4_hor_layer1[4] = {
   1.21199f,
 };
 
+static float av2_tx_type_nn_weights_4x4_hor_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_4x4_hor_layer0)];
+static float av2_tx_type_nn_weights_4x4_hor_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_4x4_hor_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_4x4_hor = {
   4,  // num_inputs
   4,  // num_outputs
@@ -1444,7 +1449,11 @@ static const NN_CONFIG av2_tx_type_nnconfig_4x4_hor = {
   },  // num_hidden_nodes
   { av2_tx_type_nn_weights_4x4_hor_layer0,
     av2_tx_type_nn_weights_4x4_hor_layer1 },
-  { av2_tx_type_nn_bias_4x4_hor_layer0, av2_tx_type_nn_bias_4x4_hor_layer1 }
+  { av2_tx_type_nn_bias_4x4_hor_layer0, av2_tx_type_nn_bias_4x4_hor_layer1 },
+  {
+      av2_tx_type_nn_weights_4x4_hor_layer0_tr,
+      av2_tx_type_nn_weights_4x4_hor_layer1_tr,
+  }
 };
 
 static const float av2_tx_type_nn_weights_4x4_ver_layer0[32] = {
@@ -1475,6 +1484,11 @@ static const float av2_tx_type_nn_bias_4x4_ver_layer1[4] = {
   -1.90778f,
 };
 
+static float av2_tx_type_nn_weights_4x4_ver_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_4x4_ver_layer0)];
+static float av2_tx_type_nn_weights_4x4_ver_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_4x4_ver_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_4x4_ver = {
   4,  // num_inputs
   4,  // num_outputs
@@ -1484,7 +1498,11 @@ static const NN_CONFIG av2_tx_type_nnconfig_4x4_ver = {
   },  // num_hidden_nodes
   { av2_tx_type_nn_weights_4x4_ver_layer0,
     av2_tx_type_nn_weights_4x4_ver_layer1 },
-  { av2_tx_type_nn_bias_4x4_ver_layer0, av2_tx_type_nn_bias_4x4_ver_layer1 }
+  { av2_tx_type_nn_bias_4x4_ver_layer0, av2_tx_type_nn_bias_4x4_ver_layer1 },
+  {
+      av2_tx_type_nn_weights_4x4_ver_layer0_tr,
+      av2_tx_type_nn_weights_4x4_ver_layer1_tr,
+  }
 };
 /******************************************************************************/
 
@@ -1517,6 +1535,11 @@ static const float av2_tx_type_nn_bias_4x8_hor_layer1[4] = {
   -2.26333f,
 };
 
+static float av2_tx_type_nn_weights_4x8_hor_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_4x8_hor_layer0)];
+static float av2_tx_type_nn_weights_4x8_hor_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_4x8_hor_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_4x8_hor = {
   4,  // num_inputs
   4,  // num_outputs
@@ -1526,7 +1549,11 @@ static const NN_CONFIG av2_tx_type_nnconfig_4x8_hor = {
   },  // num_hidden_nodes
   { av2_tx_type_nn_weights_4x8_hor_layer0,
     av2_tx_type_nn_weights_4x8_hor_layer1 },
-  { av2_tx_type_nn_bias_4x8_hor_layer0, av2_tx_type_nn_bias_4x8_hor_layer1 }
+  { av2_tx_type_nn_bias_4x8_hor_layer0, av2_tx_type_nn_bias_4x8_hor_layer1 },
+  {
+      av2_tx_type_nn_weights_4x8_hor_layer0_tr,
+      av2_tx_type_nn_weights_4x8_hor_layer1_tr,
+  }
 };
 
 static const float av2_tx_type_nn_weights_4x8_ver_layer0[128] = {
@@ -1577,6 +1604,11 @@ static const float av2_tx_type_nn_bias_4x8_ver_layer1[4] = {
   -1.55368f,
 };
 
+static float av2_tx_type_nn_weights_4x8_ver_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_4x8_ver_layer0)];
+static float av2_tx_type_nn_weights_4x8_ver_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_4x8_ver_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_4x8_ver = {
   8,  // num_inputs
   4,  // num_outputs
@@ -1586,7 +1618,11 @@ static const NN_CONFIG av2_tx_type_nnconfig_4x8_ver = {
   },  // num_hidden_nodes
   { av2_tx_type_nn_weights_4x8_ver_layer0,
     av2_tx_type_nn_weights_4x8_ver_layer1 },
-  { av2_tx_type_nn_bias_4x8_ver_layer0, av2_tx_type_nn_bias_4x8_ver_layer1 }
+  { av2_tx_type_nn_bias_4x8_ver_layer0, av2_tx_type_nn_bias_4x8_ver_layer1 },
+  {
+      av2_tx_type_nn_weights_4x8_ver_layer0_tr,
+      av2_tx_type_nn_weights_4x8_ver_layer1_tr,
+  }
 };
 /******************************************************************************/
 
@@ -1639,6 +1675,11 @@ static const float av2_tx_type_nn_bias_8x4_hor_layer1[4] = {
   -4.33853f,
 };
 
+static float av2_tx_type_nn_weights_8x4_hor_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_8x4_hor_layer0)];
+static float av2_tx_type_nn_weights_8x4_hor_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_8x4_hor_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_8x4_hor = {
   8,  // num_inputs
   4,  // num_outputs
@@ -1648,7 +1689,11 @@ static const NN_CONFIG av2_tx_type_nnconfig_8x4_hor = {
   },  // num_hidden_nodes
   { av2_tx_type_nn_weights_8x4_hor_layer0,
     av2_tx_type_nn_weights_8x4_hor_layer1 },
-  { av2_tx_type_nn_bias_8x4_hor_layer0, av2_tx_type_nn_bias_8x4_hor_layer1 }
+  { av2_tx_type_nn_bias_8x4_hor_layer0, av2_tx_type_nn_bias_8x4_hor_layer1 },
+  {
+      av2_tx_type_nn_weights_8x4_hor_layer0_tr,
+      av2_tx_type_nn_weights_8x4_hor_layer1_tr,
+  }
 };
 
 static const float av2_tx_type_nn_weights_8x4_ver_layer0[32] = {
@@ -1679,6 +1724,11 @@ static const float av2_tx_type_nn_bias_8x4_ver_layer1[4] = {
   0.95391f,
 };
 
+static float av2_tx_type_nn_weights_8x4_ver_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_8x4_ver_layer0)];
+static float av2_tx_type_nn_weights_8x4_ver_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_8x4_ver_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_8x4_ver = {
   4,  // num_inputs
   4,  // num_outputs
@@ -1688,7 +1738,11 @@ static const NN_CONFIG av2_tx_type_nnconfig_8x4_ver = {
   },  // num_hidden_nodes
   { av2_tx_type_nn_weights_8x4_ver_layer0,
     av2_tx_type_nn_weights_8x4_ver_layer1 },
-  { av2_tx_type_nn_bias_8x4_ver_layer0, av2_tx_type_nn_bias_8x4_ver_layer1 }
+  { av2_tx_type_nn_bias_8x4_ver_layer0, av2_tx_type_nn_bias_8x4_ver_layer1 },
+  {
+      av2_tx_type_nn_weights_8x4_ver_layer0_tr,
+      av2_tx_type_nn_weights_8x4_ver_layer1_tr,
+  }
 };
 /******************************************************************************/
 
@@ -1741,6 +1795,11 @@ static const float av2_tx_type_nn_bias_8x8_hor_layer1[4] = {
   1.80826f,
 };
 
+static float av2_tx_type_nn_weights_8x8_hor_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_8x8_hor_layer0)];
+static float av2_tx_type_nn_weights_8x8_hor_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_8x8_hor_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_8x8_hor = {
   8,  // num_inputs
   4,  // num_outputs
@@ -1750,7 +1809,11 @@ static const NN_CONFIG av2_tx_type_nnconfig_8x8_hor = {
   },  // num_hidden_nodes
   { av2_tx_type_nn_weights_8x8_hor_layer0,
     av2_tx_type_nn_weights_8x8_hor_layer1 },
-  { av2_tx_type_nn_bias_8x8_hor_layer0, av2_tx_type_nn_bias_8x8_hor_layer1 }
+  { av2_tx_type_nn_bias_8x8_hor_layer0, av2_tx_type_nn_bias_8x8_hor_layer1 },
+  {
+      av2_tx_type_nn_weights_8x8_hor_layer0_tr,
+      av2_tx_type_nn_weights_8x8_hor_layer1_tr,
+  }
 };
 
 static const float av2_tx_type_nn_weights_8x8_ver_layer0[128] = {
@@ -1801,6 +1864,11 @@ static const float av2_tx_type_nn_bias_8x8_ver_layer1[4] = {
   1.34803f,
 };
 
+static float av2_tx_type_nn_weights_8x8_ver_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_8x8_ver_layer0)];
+static float av2_tx_type_nn_weights_8x8_ver_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_8x8_ver_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_8x8_ver = {
   8,  // num_inputs
   4,  // num_outputs
@@ -1810,7 +1878,11 @@ static const NN_CONFIG av2_tx_type_nnconfig_8x8_ver = {
   },  // num_hidden_nodes
   { av2_tx_type_nn_weights_8x8_ver_layer0,
     av2_tx_type_nn_weights_8x8_ver_layer1 },
-  { av2_tx_type_nn_bias_8x8_ver_layer0, av2_tx_type_nn_bias_8x8_ver_layer1 }
+  { av2_tx_type_nn_bias_8x8_ver_layer0, av2_tx_type_nn_bias_8x8_ver_layer1 },
+  {
+      av2_tx_type_nn_weights_8x8_ver_layer0_tr,
+      av2_tx_type_nn_weights_8x8_ver_layer1_tr,
+  }
 };
 /******************************************************************************/
 
@@ -1863,6 +1935,11 @@ static const float av2_tx_type_nn_bias_8x16_hor_layer1[4] = {
   1.49570f,
 };
 
+static float av2_tx_type_nn_weights_8x16_hor_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_8x16_hor_layer0)];
+static float av2_tx_type_nn_weights_8x16_hor_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_8x16_hor_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_8x16_hor = {
   8,  // num_inputs
   4,  // num_outputs
@@ -1872,7 +1949,11 @@ static const NN_CONFIG av2_tx_type_nnconfig_8x16_hor = {
   },  // num_hidden_nodes
   { av2_tx_type_nn_weights_8x16_hor_layer0,
     av2_tx_type_nn_weights_8x16_hor_layer1 },
-  { av2_tx_type_nn_bias_8x16_hor_layer0, av2_tx_type_nn_bias_8x16_hor_layer1 }
+  { av2_tx_type_nn_bias_8x16_hor_layer0, av2_tx_type_nn_bias_8x16_hor_layer1 },
+  {
+      av2_tx_type_nn_weights_8x16_hor_layer0_tr,
+      av2_tx_type_nn_weights_8x16_hor_layer1_tr,
+  }
 };
 
 static const float av2_tx_type_nn_weights_8x16_ver_layer0[128] = {
@@ -1923,6 +2004,11 @@ static const float av2_tx_type_nn_bias_8x16_ver_layer1[4] = {
   -6.13206f,
 };
 
+static float av2_tx_type_nn_weights_8x16_ver_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_8x16_ver_layer0)];
+static float av2_tx_type_nn_weights_8x16_ver_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_8x16_ver_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_8x16_ver = {
   8,  // num_inputs
   4,  // num_outputs
@@ -1932,7 +2018,11 @@ static const NN_CONFIG av2_tx_type_nnconfig_8x16_ver = {
   },  // num_hidden_nodes
   { av2_tx_type_nn_weights_8x16_ver_layer0,
     av2_tx_type_nn_weights_8x16_ver_layer1 },
-  { av2_tx_type_nn_bias_8x16_ver_layer0, av2_tx_type_nn_bias_8x16_ver_layer1 }
+  { av2_tx_type_nn_bias_8x16_ver_layer0, av2_tx_type_nn_bias_8x16_ver_layer1 },
+  {
+      av2_tx_type_nn_weights_8x16_ver_layer0_tr,
+      av2_tx_type_nn_weights_8x16_ver_layer1_tr,
+  }
 };
 /******************************************************************************/
 
@@ -1985,6 +2075,11 @@ static const float av2_tx_type_nn_bias_16x8_hor_layer1[4] = {
   2.08287f,
 };
 
+static float av2_tx_type_nn_weights_16x8_hor_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_16x8_hor_layer0)];
+static float av2_tx_type_nn_weights_16x8_hor_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_16x8_hor_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_16x8_hor = {
   8,  // num_inputs
   4,  // num_outputs
@@ -1994,7 +2089,11 @@ static const NN_CONFIG av2_tx_type_nnconfig_16x8_hor = {
   },  // num_hidden_nodes
   { av2_tx_type_nn_weights_16x8_hor_layer0,
     av2_tx_type_nn_weights_16x8_hor_layer1 },
-  { av2_tx_type_nn_bias_16x8_hor_layer0, av2_tx_type_nn_bias_16x8_hor_layer1 }
+  { av2_tx_type_nn_bias_16x8_hor_layer0, av2_tx_type_nn_bias_16x8_hor_layer1 },
+  {
+      av2_tx_type_nn_weights_16x8_hor_layer0_tr,
+      av2_tx_type_nn_weights_16x8_hor_layer1_tr,
+  }
 };
 
 static const float av2_tx_type_nn_weights_16x8_ver_layer0[128] = {
@@ -2045,6 +2144,11 @@ static const float av2_tx_type_nn_bias_16x8_ver_layer1[4] = {
   0.45176f,
 };
 
+static float av2_tx_type_nn_weights_16x8_ver_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_16x8_ver_layer0)];
+static float av2_tx_type_nn_weights_16x8_ver_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_16x8_ver_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_16x8_ver = {
   8,  // num_inputs
   4,  // num_outputs
@@ -2054,7 +2158,11 @@ static const NN_CONFIG av2_tx_type_nnconfig_16x8_ver = {
   },  // num_hidden_nodes
   { av2_tx_type_nn_weights_16x8_ver_layer0,
     av2_tx_type_nn_weights_16x8_ver_layer1 },
-  { av2_tx_type_nn_bias_16x8_ver_layer0, av2_tx_type_nn_bias_16x8_ver_layer1 }
+  { av2_tx_type_nn_bias_16x8_ver_layer0, av2_tx_type_nn_bias_16x8_ver_layer1 },
+  {
+      av2_tx_type_nn_weights_16x8_ver_layer0_tr,
+      av2_tx_type_nn_weights_16x8_ver_layer1_tr,
+  }
 };
 /******************************************************************************/
 
@@ -2107,6 +2215,11 @@ static const float av2_tx_type_nn_bias_16x16_layer1[4] = {
   2.48404f,
 };
 
+static float av2_tx_type_nn_weights_16x16_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_16x16_layer0)];
+static float av2_tx_type_nn_weights_16x16_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_16x16_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_16x16 = {
   8,  // num_inputs
   4,  // num_outputs
@@ -2122,6 +2235,10 @@ static const NN_CONFIG av2_tx_type_nnconfig_16x16 = {
       av2_tx_type_nn_bias_16x16_layer0,
       av2_tx_type_nn_bias_16x16_layer1,
   },
+  {
+      av2_tx_type_nn_weights_16x16_layer0_tr,
+      av2_tx_type_nn_weights_16x16_layer1_tr,
+  }
 };
 /******************************************************************************/
 
@@ -2154,6 +2271,11 @@ static const float av2_tx_type_nn_bias_4x16_hor_layer1[4] = {
   2.91056f,
 };
 
+static float av2_tx_type_nn_weights_4x16_hor_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_4x16_hor_layer0)];
+static float av2_tx_type_nn_weights_4x16_hor_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_4x16_hor_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_4x16_hor = {
   4,  // num_inputs
   4,  // num_outputs
@@ -2163,7 +2285,11 @@ static const NN_CONFIG av2_tx_type_nnconfig_4x16_hor = {
   },  // num_hidden_nodes
   { av2_tx_type_nn_weights_4x16_hor_layer0,
     av2_tx_type_nn_weights_4x16_hor_layer1 },
-  { av2_tx_type_nn_bias_4x16_hor_layer0, av2_tx_type_nn_bias_4x16_hor_layer1 }
+  { av2_tx_type_nn_bias_4x16_hor_layer0, av2_tx_type_nn_bias_4x16_hor_layer1 },
+  {
+      av2_tx_type_nn_weights_4x16_hor_layer0_tr,
+      av2_tx_type_nn_weights_4x16_hor_layer1_tr,
+  }
 };
 
 static const float av2_tx_type_nn_weights_4x16_ver_layer0[128] = {
@@ -2214,6 +2340,11 @@ static const float av2_tx_type_nn_bias_4x16_ver_layer1[4] = {
   4.27435f,
 };
 
+static float av2_tx_type_nn_weights_4x16_ver_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_4x16_ver_layer0)];
+static float av2_tx_type_nn_weights_4x16_ver_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_4x16_ver_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_4x16_ver = {
   8,  // num_inputs
   4,  // num_outputs
@@ -2223,7 +2354,11 @@ static const NN_CONFIG av2_tx_type_nnconfig_4x16_ver = {
   },  // num_hidden_nodes
   { av2_tx_type_nn_weights_4x16_ver_layer0,
     av2_tx_type_nn_weights_4x16_ver_layer1 },
-  { av2_tx_type_nn_bias_4x16_ver_layer0, av2_tx_type_nn_bias_4x16_ver_layer1 }
+  { av2_tx_type_nn_bias_4x16_ver_layer0, av2_tx_type_nn_bias_4x16_ver_layer1 },
+  {
+      av2_tx_type_nn_weights_4x16_ver_layer0_tr,
+      av2_tx_type_nn_weights_4x16_ver_layer1_tr,
+  }
 };
 /******************************************************************************/
 
@@ -2276,6 +2411,11 @@ static const float av2_tx_type_nn_bias_16x4_hor_layer1[4] = {
   2.15567f,
 };
 
+static float av2_tx_type_nn_weights_16x4_hor_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_16x4_hor_layer0)];
+static float av2_tx_type_nn_weights_16x4_hor_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_16x4_hor_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_16x4_hor = {
   8,  // num_inputs
   4,  // num_outputs
@@ -2285,7 +2425,11 @@ static const NN_CONFIG av2_tx_type_nnconfig_16x4_hor = {
   },  // num_hidden_nodes
   { av2_tx_type_nn_weights_16x4_hor_layer0,
     av2_tx_type_nn_weights_16x4_hor_layer1 },
-  { av2_tx_type_nn_bias_16x4_hor_layer0, av2_tx_type_nn_bias_16x4_hor_layer1 }
+  { av2_tx_type_nn_bias_16x4_hor_layer0, av2_tx_type_nn_bias_16x4_hor_layer1 },
+  {
+      av2_tx_type_nn_weights_16x4_hor_layer0_tr,
+      av2_tx_type_nn_weights_16x4_hor_layer1_tr,
+  }
 };
 
 static const float av2_tx_type_nn_weights_16x4_ver_layer0[32] = {
@@ -2316,6 +2460,11 @@ static const float av2_tx_type_nn_bias_16x4_ver_layer1[4] = {
   1.69812f,
 };
 
+static float av2_tx_type_nn_weights_16x4_ver_layer0_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_16x4_ver_layer0)];
+static float av2_tx_type_nn_weights_16x4_ver_layer1_tr[NN_ARRAY_SIZE(
+    av2_tx_type_nn_weights_16x4_ver_layer1)];
+
 static const NN_CONFIG av2_tx_type_nnconfig_16x4_ver = {
   4,  // num_inputs
   4,  // num_outputs
@@ -2325,7 +2474,11 @@ static const NN_CONFIG av2_tx_type_nnconfig_16x4_ver = {
   },  // num_hidden_nodes
   { av2_tx_type_nn_weights_16x4_ver_layer0,
     av2_tx_type_nn_weights_16x4_ver_layer1 },
-  { av2_tx_type_nn_bias_16x4_ver_layer0, av2_tx_type_nn_bias_16x4_ver_layer1 }
+  { av2_tx_type_nn_bias_16x4_ver_layer0, av2_tx_type_nn_bias_16x4_ver_layer1 },
+  {
+      av2_tx_type_nn_weights_16x4_ver_layer0_tr,
+      av2_tx_type_nn_weights_16x4_ver_layer1_tr,
+  }
 };
 /******************************************************************************/
 

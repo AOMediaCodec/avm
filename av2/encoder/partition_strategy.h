@@ -45,6 +45,8 @@ extern "C" {
 
 struct PartitionSearchState;
 
+void av2_init_partition_strategy_nn_weights(void);
+
 // Performs a simple_motion_search with a single reference frame and extract
 // the variance of residues. Then use the features to determine whether we want
 // to go straight to splitting without trying PARTITION_NONE

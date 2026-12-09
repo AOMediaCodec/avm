@@ -16,10 +16,15 @@
 
 #include "av2/encoder/encodemv.h"
 #include "av2/encoder/misc_model_weights.h"
+#include "av2/encoder/ml.h"
 #include "av2/encoder/mv_prec.h"
 #include "av2/common/reconinter.h"
 
 #include "av2/common/reconinter.h"
+
+void av2_init_mv_prec_nn_weights(void) {
+  av2_nn_predict_register(&av2_mv_prec_dnn_config);
+}
 
 static AVM_INLINE int_mv get_ref_mv_for_mv_stats(
     const MB_MODE_INFO *mbmi, const MB_MODE_INFO_EXT_FRAME *mbmi_ext_frame,

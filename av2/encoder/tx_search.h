@@ -236,6 +236,10 @@ static AVM_INLINE void av2_init_top_tx_part_rd(int64_t *top_rds, int cnt) {
   }
 }
 
+#if !CONFIG_NN_V2
+void av2_init_tx_search_nn_weights(void);
+#endif  // !CONFIG_NN_V2
+
 /*!\brief Transform type search for luma macroblock with fixed transform size.
  *
  * \ingroup transform_search

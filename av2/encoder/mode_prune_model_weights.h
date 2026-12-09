@@ -13,6 +13,8 @@
 #ifndef AVM_AV2_ENCODER_MODE_PRUNE_MODEL_WEIGHTS_H_
 #define AVM_AV2_ENCODER_MODE_PRUNE_MODEL_WEIGHTS_H_
 
+#include "av2/encoder/ml.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -76,6 +78,11 @@ static const float av2_intrap_logits_kernel_12[] = {
 
 static const float av2_intrap_logits_bias_12[] = { 0.95783f, -0.95823103f };
 
+static float av2_intrap_hiddenlayer_0_kernel_12_tr[NN_ARRAY_SIZE(
+    av2_intrap_hiddenlayer_0_kernel_12)];
+static float
+    av2_intrap_logits_kernel_12_tr[NN_ARRAY_SIZE(av2_intrap_logits_kernel_12)];
+
 static const NN_CONFIG av2_intrap_nn_config = {
   NUM_FEATURES_12,
   NUM_LOGITS_12,
@@ -90,6 +97,10 @@ static const NN_CONFIG av2_intrap_nn_config = {
   {
       av2_intrap_hiddenlayer_0_bias_12,
       av2_intrap_logits_bias_12,
+  },
+  {
+      av2_intrap_hiddenlayer_0_kernel_12_tr,
+      av2_intrap_logits_kernel_12_tr,
   },
 };
 
@@ -157,6 +168,11 @@ static const float av2_intraph_logits_kernel_15[] = {
 
 static const float av2_intraph_logits_bias_15[] = { 0.83619016f, -0.8340626f };
 
+static float av2_intraph_hiddenlayer_0_kernel_15_tr[NN_ARRAY_SIZE(
+    av2_intraph_hiddenlayer_0_kernel_15)];
+static float av2_intraph_logits_kernel_15_tr[NN_ARRAY_SIZE(
+    av2_intraph_logits_kernel_15)];
+
 static const NN_CONFIG av2_intrap_hd_nn_config = {
   NUM_FEATURES_15,
   NUM_LOGITS_15,
@@ -171,6 +187,10 @@ static const NN_CONFIG av2_intrap_hd_nn_config = {
   {
       av2_intraph_hiddenlayer_0_bias_15,
       av2_intraph_logits_bias_15,
+  },
+  {
+      av2_intraph_hiddenlayer_0_kernel_15_tr,
+      av2_intraph_logits_kernel_15_tr,
   },
 };
 

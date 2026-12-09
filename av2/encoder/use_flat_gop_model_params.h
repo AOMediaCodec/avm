@@ -205,6 +205,11 @@ static const float av2_use_flat_gop_nn_biases_layer1[NUM_LABELS] = {
   -0.672434f,
 };
 
+static float av2_use_flat_gop_nn_weights_layer0_tr[NN_ARRAY_SIZE(
+    av2_use_flat_gop_nn_weights_layer0)];
+static float av2_use_flat_gop_nn_weights_layer1_tr[NN_ARRAY_SIZE(
+    av2_use_flat_gop_nn_weights_layer1)];
+
 static const NN_CONFIG av2_use_flat_gop_nn_config = {
   NUM_FEATURES,
   NUM_LABELS,
@@ -219,6 +224,10 @@ static const NN_CONFIG av2_use_flat_gop_nn_config = {
   {
       av2_use_flat_gop_nn_biases_layer0,
       av2_use_flat_gop_nn_biases_layer1,
+  },
+  {
+      av2_use_flat_gop_nn_weights_layer0_tr,
+      av2_use_flat_gop_nn_weights_layer1_tr,
   },
 };
 
