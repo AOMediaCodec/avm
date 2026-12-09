@@ -13,6 +13,7 @@
 #include "config/avm_dsp_rtcd.h"
 #include "config/av2_rtcd.h"
 
+#include "avm_ports/avm_once.h"
 #include "av2/common/av2_txfm.h"
 
 /*!
@@ -28,7 +29,7 @@ DECLARE_ALIGNED(32, int32_t,
                 ist_8x8_kernel_int32[IST_8x8_SET_SIZE][STX_TYPES - 1]
                                     [IST_8x8_HEIGHT_MAX][IST_8x8_WIDTH]);
 
-void av2_init_stxfm_kernels(void) {
+static void init_stxfm_kernels_once(void) {
   const int type_max = STX_TYPES - 1;
 
   const int row_max_4x4 = 16;
@@ -58,6 +59,8 @@ void av2_init_stxfm_kernels(void) {
     }
   }
 }
+
+void av2_init_stxfm_kernels(void) { avm_once(init_stxfm_kernels_once); }
 
 // Given a rotation angle t, the CCTX transform matrix is defined as
 // [cos(t), sin(t); -sin(t), cos(t)] * 1<<CCTX_PREC_BITS). The array below only
