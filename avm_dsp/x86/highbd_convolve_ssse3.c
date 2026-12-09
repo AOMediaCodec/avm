@@ -13,6 +13,7 @@
 #include <tmmintrin.h>
 #include <assert.h>
 
+#include "config/av2_rtcd.h"
 #include "config/avm_dsp_rtcd.h"
 
 #include "avm_dsp/x86/convolve_sse2.h"
@@ -21,6 +22,11 @@ void av2_highbd_convolve_y_sr_ssse3(const uint16_t *src, int src_stride,
                                     uint16_t *dst, int dst_stride, int w, int h,
                                     const InterpFilterParams *filter_params_y,
                                     const int subpel_y_qn, int bd) {
+  if (filter_params_y->taps > SUBPEL_TAPS) {
+    av2_highbd_convolve_y_sr_c(src, src_stride, dst, dst_stride, w, h,
+                               filter_params_y, subpel_y_qn, bd);
+    return;
+  }
   int i, j;
   const int fo_vert = filter_params_y->taps / 2 - 1;
   const uint16_t *const src_ptr = src - fo_vert * src_stride;
@@ -160,6 +166,11 @@ void av2_highbd_convolve_x_sr_ssse3(const uint16_t *src, int src_stride,
                                     const InterpFilterParams *filter_params_x,
                                     const int subpel_x_qn,
                                     ConvolveParams *conv_params, int bd) {
+  if (filter_params_x->taps > SUBPEL_TAPS) {
+    av2_highbd_convolve_x_sr_c(src, src_stride, dst, dst_stride, w, h,
+                               filter_params_x, subpel_x_qn, conv_params, bd);
+    return;
+  }
   int i, j;
   const int fo_horiz = filter_params_x->taps / 2 - 1;
   const uint16_t *const src_ptr = src - fo_horiz;

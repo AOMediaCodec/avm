@@ -13,6 +13,7 @@
 #include <tmmintrin.h>
 #include <assert.h>
 
+#include "config/av2_rtcd.h"
 #include "config/avm_dsp_rtcd.h"
 
 #include "avm_dsp/avm_dsp_common.h"
@@ -25,6 +26,13 @@ void av2_highbd_convolve_2d_sr_ssse3(
     int h, const InterpFilterParams *filter_params_x,
     const InterpFilterParams *filter_params_y, const int subpel_x_qn,
     const int subpel_y_qn, ConvolveParams *conv_params, int bd) {
+  if (filter_params_x->taps > SUBPEL_TAPS ||
+      filter_params_y->taps > SUBPEL_TAPS) {
+    av2_highbd_convolve_2d_sr_c(src, src_stride, dst, dst_stride, w, h,
+                                filter_params_x, filter_params_y, subpel_x_qn,
+                                subpel_y_qn, conv_params, bd);
+    return;
+  }
   DECLARE_ALIGNED(32, int16_t, im_block[(MAX_SB_SIZE + MAX_FILTER_TAP) * 8]);
   int im_h = h + filter_params_y->taps - 1;
   int im_stride = 8;

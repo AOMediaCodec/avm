@@ -684,6 +684,13 @@ void av2_highbd_convolve_2d_sr_avx2(const uint16_t *src, int src_stride,
                                     const int subpel_x_qn,
                                     const int subpel_y_qn,
                                     ConvolveParams *conv_params, int bd) {
+  if (filter_params_x->taps == 12 && filter_params_y->taps == 12) {
+    av2_highbd_convolve_2d_sr_12tap_avx2(
+        src, src_stride, dst, dst_stride, w, h, filter_params_x,
+        filter_params_y, subpel_x_qn, subpel_y_qn, conv_params, bd);
+    return;
+  }
+
   // Both axes bilinear is the only production 2-tap x 2-tap case, and it
   // stays here. A fused xy 2-tap kernel was slower at subpel 8,8.
   if ((filter_params_x->interp_filter == BILINEAR) &&
