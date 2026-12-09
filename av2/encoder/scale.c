@@ -220,6 +220,9 @@
 #define RESIZE_DYN_HALF_SPATIAL_MINQP 205
 #define RESIZE_DYN_HALF_SPATIAL_REL_THRESH 0.32
 #define RESIZE_DYN_HALF_SPATIAL_HOLD_MULT 1.35
+#define RESIZE_DYN_HIGHRES_MID_SPATIAL_REL_THRESH 0.14
+#define RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_ENTRY 2.40
+#define RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_HOLD 2.55
 #define RESIZE_DYN_LOWRES_SOFT_MINQP 230
 #define RESIZE_DYN_LOWRES_SOFT_DIST10_MIN 0.5
 #define RESIZE_DYN_LOWRES_SOFT_ROLLOFF_ENTRY 2.35
@@ -3634,6 +3637,59 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
         iso_R = (uint8_t)d_half;
         allow_highres_coscale = 1;
         first_seg_ratio_at_chosen = ratio16;
+        kf_q_thresh = AVMMAX(kf_q_thresh, eff_thr);
+      }
+    }
+  }
+
+  // Coarse-QP >1080p (4K+) mild 4/5x (d=10) spatial-floor fallback: when
+  // static-background MC gates and the 1/2x (d=16) floor both stay native,
+  // allow GOP-coherent d=10 scaling if d=10 round-trip distortion is a small
+  // fraction of base_thresh_pre * Qstep^2(d=10) and d12/d10 spectral rolloff
+  // is non-cliff, excluding screen content.
+  const int mid_coscaled_reval =
+      !from_keyframe && prev_denom_raw == 0 && cpi->resize_dyn_gop_coscaled;
+  if (chosen_L == SCALE_NUMERATOR && chosen_R == SCALE_NUMERATOR &&
+      chosen_L_v == SCALE_NUMERATOR && chosen_R_v == SCALE_NUMERATOR &&
+      pel_ratio >= RESIZE_DYNAMIC_HIGHRES_PEL_RATIO &&
+      max_grp_qindex >= RESIZE_DYN_HALF_SPATIAL_MINQP + qp_offset_pre &&
+      !cm->features.allow_screen_content_tools &&
+      (from_keyframe || prev_denom == SCALE_NUMERATOR + 2 ||
+       mid_coscaled_reval)) {
+    const int d_mid = SCALE_NUMERATOR + 2;
+    double dist10 = 0.0, ratio10 = 0.0;
+    const int have_10 =
+        (d_eval[d_mid] && !d_pruned[d_mid])
+            ? ((dist10 = avg_dist_arr[d_mid]), (ratio10 = avg_ratio_arr[d_mid]),
+               1)
+            : eval_subgop_aniso_pair(&eval_ctx, d_mid, d_mid, 0, num_probes,
+                                     /*luma_only=*/0, &dist10, &ratio10);
+    const int is_entry = from_keyframe || mid_coscaled_reval;
+    const double entry_thr =
+        RESIZE_DYN_HIGHRES_MID_SPATIAL_REL_THRESH * base_thresh_pre;
+    const double eff_thr =
+        is_entry ? entry_thr : (entry_thr * RESIZE_DYN_HALF_SPATIAL_HOLD_MULT);
+    if (have_10 && dist10 > 1e-6 && ratio10 < eff_thr) {
+      const int d_ref = SCALE_NUMERATOR + 4;
+      double dist12 = 0.0, ratio12 = 0.0;
+      const int have_12 =
+          (d_eval[d_ref] && !d_pruned[d_ref])
+              ? ((dist12 = avg_dist_arr[d_ref]),
+                 (ratio12 = avg_ratio_arr[d_ref]), 1)
+              : eval_subgop_aniso_pair(&eval_ctx, d_ref, d_ref, 0, num_probes,
+                                       /*luma_only=*/0, &dist12, &ratio12);
+      (void)ratio12;
+      const double roll_mid =
+          (have_12 && dist12 > dist10) ? (dist12 / dist10) : 3.0;
+      const double roll_lim = is_entry
+                                  ? RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_ENTRY
+                                  : RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_HOLD;
+      if (roll_mid < roll_lim) {
+        chosen_L = chosen_R = (uint8_t)d_mid;
+        chosen_L_v = chosen_R_v = (uint8_t)d_mid;
+        iso_R = (uint8_t)d_mid;
+        allow_highres_coscale = 1;
+        first_seg_ratio_at_chosen = ratio10;
         kf_q_thresh = AVMMAX(kf_q_thresh, eff_thr);
       }
     }
