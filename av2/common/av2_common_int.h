@@ -862,42 +862,43 @@ typedef struct AtlasLabelSegmentInfo {
 typedef struct AtlasRegionToSegmentMapping {
   int ats_single_region_per_atlas_segment_flag;
   int ats_num_atlas_segments_minus_1;
-  int ats_top_left_region_column[MAX_NUM_ATLAS_SEGMENTS];
-  int ats_top_left_region_row[MAX_NUM_ATLAS_SEGMENTS];
-  int ats_bottom_right_region_column_offset[MAX_NUM_ATLAS_SEGMENTS];
-  int ats_bottom_right_region_row_offset[MAX_NUM_ATLAS_SEGMENTS];
-  // derived from ats_top_left_region_column and
-  // ats_bottom_right_region_column_offset
-  int ats_bottom_right_region_column[MAX_NUM_ATLAS_SEGMENTS];
-  // derived from ats_top_left_region_row and ats_bottom_right_region_row_offset
-  int ats_bottom_right_region_row[MAX_NUM_ATLAS_SEGMENTS];
+  uint32_t ats_top_left_region_column[MAX_NUM_ATLAS_SEGMENTS];
+  uint32_t ats_top_left_region_row[MAX_NUM_ATLAS_SEGMENTS];
+  uint32_t ats_bottom_right_region_column_offset[MAX_NUM_ATLAS_SEGMENTS];
+  uint32_t ats_bottom_right_region_row_offset[MAX_NUM_ATLAS_SEGMENTS];
+  // Derived: top_left + offset; spec range [0, 2*(2^32 - 2)] (sum of 2 uvlc()).
+  uint64_t ats_bottom_right_region_column[MAX_NUM_ATLAS_SEGMENTS];
+  // Derived: top_left + offset; spec range [0, 2*(2^32 - 2)] (sum of 2 uvlc()).
+  uint64_t ats_bottom_right_region_row[MAX_NUM_ATLAS_SEGMENTS];
 } AtlasRegionToSegmentMapping;
 
 typedef struct AtlasRegionInfo {
   int ats_num_region_columns_minus_1;
   int ats_num_region_rows_minus_1;
-  int ats_column_width_minus_1[MAX_ATLAS_REGIONS];
+  uint32_t ats_column_width_minus_1[MAX_ATLAS_REGIONS];
   int ats_uniform_spacing_flag;
-  int ats_row_height_minus_1[MAX_ATLAS_REGIONS];
-  int ats_region_width_minus_1;
-  int ats_region_height_minus_1;
+  uint32_t ats_row_height_minus_1[MAX_ATLAS_REGIONS];
+  uint32_t ats_region_width_minus_1;
+  uint32_t ats_region_height_minus_1;
   int NumRegionsInAtlas;
-  int AtlasWidth;
-  int AtlasHeight;
+  // Spec range [1, MAX_ATLAS_REGIONS * (2^32 - 1)]: sum of (uvlc()+1) widths.
+  uint64_t AtlasWidth;
+  // Spec range [1, MAX_ATLAS_REGIONS * (2^32 - 1)]: sum of (uvlc()+1) heights.
+  uint64_t AtlasHeight;
 } AtlasRegionInfo;
 
 typedef struct AtlasBasicInfo {
   int ats_stream_id_present;
-  int ats_atlas_width;
-  int ats_atlas_height;
+  uint32_t ats_atlas_width;
+  uint32_t ats_atlas_height;
   int ats_num_atlas_segments_minus_1;
-  int AtlasWidth;
-  int AtlasHeight;
+  uint32_t AtlasWidth;
+  uint32_t AtlasHeight;
   int ats_input_stream_id[MAX_NUM_ATLAS_SEGMENTS];
-  int ats_segment_top_left_pos_x[MAX_NUM_ATLAS_SEGMENTS];
-  int ats_segment_top_left_pos_y[MAX_NUM_ATLAS_SEGMENTS];
-  int ats_segment_width[MAX_NUM_ATLAS_SEGMENTS];
-  int ats_segment_height[MAX_NUM_ATLAS_SEGMENTS];
+  uint32_t ats_segment_top_left_pos_x[MAX_NUM_ATLAS_SEGMENTS];
+  uint32_t ats_segment_top_left_pos_y[MAX_NUM_ATLAS_SEGMENTS];
+  uint32_t ats_segment_width[MAX_NUM_ATLAS_SEGMENTS];
+  uint32_t ats_segment_height[MAX_NUM_ATLAS_SEGMENTS];
   int ats_alpha_segments_present_flag;
   int ats_alpha_segment_flag[MAX_NUM_ATLAS_SEGMENTS];
   int ats_background_info_present_flag;
@@ -911,8 +912,8 @@ typedef struct AtlasSegmentInfo {
   int obu_xlayer_id;  // From obu header
   int atlas_segment_id;
   int atlas_segment_mode_idc;
-  int ats_nominal_width_minus1;
-  int ats_nominal_height_minus1;
+  uint32_t ats_nominal_width_minus1;
+  uint32_t ats_nominal_height_minus1;
 
   struct AtlasRegionInfo ats_reg_params;
   struct AtlasBasicInfo *ats_basic_info;

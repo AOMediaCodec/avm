@@ -10,6 +10,9 @@
  * aomedia.org/license/patent-license/.
  */
 
+#include <climits>
+#include <csetjmp>
+#include <cstdint>
 #include <cstring>
 
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
@@ -39,6 +42,21 @@ static uint32_t write_atlas_obu(struct AtlasSegmentInfo *atlas, uint8_t *dst) {
   int pad = (8 - wb.bit_offset % 8) % 8;
   if (pad > 0) avm_wb_write_literal(&wb, 0, pad);
   return avm_wb_bytes_written(&wb);
+}
+
+static avm_codec_err_t read_atlas_with_setjmp(AV2Decoder *pbi, int xlayer_id,
+                                              struct avm_read_bit_buffer *rb,
+                                              uint32_t *bytes_read) {
+  struct avm_internal_error_info *const error = &pbi->common.error;
+  error->error_code = AVM_CODEC_OK;
+  if (setjmp(error->jmp)) {
+    error->setjmp = 0;
+    return error->error_code;
+  }
+  error->setjmp = 1;
+  *bytes_read = av2_read_atlas_segment_info_obu(pbi, xlayer_id, rb);
+  error->setjmp = 0;
+  return error->error_code;
 }
 
 class AtlasTest : public ::testing::Test {
@@ -77,8 +95,8 @@ TEST_F(AtlasTest, SingleAtlasRoundtrip) {
   ASSERT_TRUE(dst->valid);
   EXPECT_EQ(dst->atlas_segment_id, 1);
   EXPECT_EQ(dst->atlas_segment_mode_idc, SINGLE_ATLAS);
-  EXPECT_EQ(dst->ats_nominal_width_minus1, 1919);
-  EXPECT_EQ(dst->ats_nominal_height_minus1, 1079);
+  EXPECT_EQ(dst->ats_nominal_width_minus1, 1919u);
+  EXPECT_EQ(dst->ats_nominal_height_minus1, 1079u);
 }
 
 TEST_F(AtlasTest, MultistreamAtlasRoundtrip) {
@@ -127,18 +145,18 @@ TEST_F(AtlasTest, MultistreamAtlasRoundtrip) {
 
   const AtlasBasicInfo *db = dst->ats_basic_info;
   ASSERT_NE(db, nullptr);
-  EXPECT_EQ(db->ats_atlas_width, 3840);
-  EXPECT_EQ(db->ats_atlas_height, 2160);
+  EXPECT_EQ(db->ats_atlas_width, 3840u);
+  EXPECT_EQ(db->ats_atlas_height, 2160u);
   EXPECT_EQ(db->ats_num_atlas_segments_minus_1, 1);
   EXPECT_EQ(db->ats_background_info_present_flag, 1);
   EXPECT_EQ(db->ats_background_red_value, 128);
   EXPECT_EQ(db->ats_background_green_value, 64);
   EXPECT_EQ(db->ats_background_blue_value, 32);
   EXPECT_EQ(db->ats_input_stream_id[0], 0);
-  EXPECT_EQ(db->ats_segment_width[0], 1920);
+  EXPECT_EQ(db->ats_segment_width[0], 1920u);
   EXPECT_EQ(db->ats_input_stream_id[1], 1);
-  EXPECT_EQ(db->ats_segment_top_left_pos_x[1], 1920);
-  EXPECT_EQ(db->ats_segment_width[1], 1920);
+  EXPECT_EQ(db->ats_segment_top_left_pos_x[1], 1920u);
+  EXPECT_EQ(db->ats_segment_width[1], 1920u);
 }
 
 TEST_F(AtlasTest, MultistreamAlphaAtlasRoundtrip) {
@@ -216,10 +234,10 @@ TEST_F(AtlasTest, BasicAtlasRoundtrip) {
   ASSERT_TRUE(dst->valid);
   EXPECT_EQ(dst->atlas_segment_mode_idc, BASIC_ATLAS);
   EXPECT_EQ(dst->ats_basic_info->ats_stream_id_present, 1);
-  EXPECT_EQ(dst->ats_basic_info->ats_atlas_width, 1920);
-  EXPECT_EQ(dst->ats_basic_info->ats_atlas_height, 1080);
-  EXPECT_EQ(dst->ats_basic_info->ats_segment_width[0], 1920);
-  EXPECT_EQ(dst->ats_basic_info->ats_segment_height[0], 1080);
+  EXPECT_EQ(dst->ats_basic_info->ats_atlas_width, 1920u);
+  EXPECT_EQ(dst->ats_basic_info->ats_atlas_height, 1080u);
+  EXPECT_EQ(dst->ats_basic_info->ats_segment_width[0], 1920u);
+  EXPECT_EQ(dst->ats_basic_info->ats_segment_height[0], 1080u);
 }
 
 TEST_F(AtlasTest, LabelSegmentInfoRoundtrip) {
@@ -277,8 +295,8 @@ TEST_F(AtlasTest, EnhancedAtlasUniformRoundtrip) {
   ASSERT_TRUE(dst->valid);
   EXPECT_EQ(dst->atlas_segment_mode_idc, ENHANCED_ATLAS);
   EXPECT_EQ(dst->ats_reg_params.ats_uniform_spacing_flag, 1);
-  EXPECT_EQ(dst->ats_reg_params.ats_region_width_minus_1, 959);
-  EXPECT_EQ(dst->ats_reg_params.ats_region_height_minus_1, 539);
+  EXPECT_EQ(dst->ats_reg_params.ats_region_width_minus_1, 959u);
+  EXPECT_EQ(dst->ats_reg_params.ats_region_height_minus_1, 539u);
   EXPECT_EQ(dst->ats_reg_params.NumRegionsInAtlas, 4);
   EXPECT_EQ(dst->ats_reg_seg_map.ats_single_region_per_atlas_segment_flag, 1);
   EXPECT_EQ(dst->ats_reg_seg_map.ats_num_atlas_segments_minus_1, 3);
@@ -322,12 +340,12 @@ TEST_F(AtlasTest, EnhancedAtlasNonUniformRoundtrip) {
   const AtlasSegmentInfo *dst = &pbi_->atlas_list[0][0];
   ASSERT_TRUE(dst->valid);
   EXPECT_EQ(dst->ats_reg_params.ats_uniform_spacing_flag, 0);
-  EXPECT_EQ(dst->ats_reg_params.ats_column_width_minus_1[0], 639);
-  EXPECT_EQ(dst->ats_reg_params.ats_column_width_minus_1[1], 1279);
-  EXPECT_EQ(dst->ats_reg_params.ats_row_height_minus_1[0], 1079);
+  EXPECT_EQ(dst->ats_reg_params.ats_column_width_minus_1[0], 639u);
+  EXPECT_EQ(dst->ats_reg_params.ats_column_width_minus_1[1], 1279u);
+  EXPECT_EQ(dst->ats_reg_params.ats_row_height_minus_1[0], 1079u);
   EXPECT_EQ(dst->ats_reg_seg_map.ats_single_region_per_atlas_segment_flag, 0);
-  EXPECT_EQ(dst->ats_reg_seg_map.ats_bottom_right_region_column[0], 1);
-  EXPECT_EQ(dst->ats_reg_seg_map.ats_bottom_right_region_row[0], 0);
+  EXPECT_EQ(dst->ats_reg_seg_map.ats_bottom_right_region_column[0], 1ULL);
+  EXPECT_EQ(dst->ats_reg_seg_map.ats_bottom_right_region_row[0], 0ULL);
 }
 
 TEST_F(AtlasTest, MultipleAtlasObus) {
@@ -369,9 +387,9 @@ TEST_F(AtlasTest, MultipleAtlasObus) {
 
   EXPECT_EQ(pbi_->atlas_counter[0], 2);
   EXPECT_EQ(pbi_->atlas_list[0][0].atlas_segment_id, 1);
-  EXPECT_EQ(pbi_->atlas_list[0][0].ats_nominal_width_minus1, 1919);
+  EXPECT_EQ(pbi_->atlas_list[0][0].ats_nominal_width_minus1, 1919u);
   EXPECT_EQ(pbi_->atlas_list[0][1].atlas_segment_id, 2);
-  EXPECT_EQ(pbi_->atlas_list[0][1].ats_nominal_width_minus1, 639);
+  EXPECT_EQ(pbi_->atlas_list[0][1].ats_nominal_width_minus1, 639u);
 }
 
 TEST_F(AtlasTest, MultistreamSegmentCountSweep) {
@@ -618,8 +636,9 @@ TEST_F(AtlasTest, BasicAtlasSegmentCountSweep) {
 }
 
 TEST_F(AtlasTest, DimensionExtremes) {
-  const int dims[] = { 0, 1, 65535 };
-  for (int di = 0; di < 3; di++) {
+  const uint32_t dims[] = { 0u, 1u, 65535u, static_cast<uint32_t>(INT_MAX),
+                            UINT32_MAX - 1u };
+  for (size_t di = 0; di < sizeof(dims) / sizeof(dims[0]); di++) {
     AtlasSegmentInfo src;
     memset(&src, 0, sizeof(src));
     src.valid = 1;
@@ -635,7 +654,9 @@ TEST_F(AtlasTest, DimensionExtremes) {
     memset(pbi_, 0, sizeof(*pbi_));
     struct avm_read_bit_buffer rb = { buf_, buf_ + written, 0, nullptr,
                                       rb_error_handler };
-    uint32_t read = av2_read_atlas_segment_info_obu(pbi_, 0, &rb);
+    uint32_t read = 0;
+    ASSERT_EQ(read_atlas_with_setjmp(pbi_, 0, &rb, &read), AVM_CODEC_OK)
+        << "dim=" << dims[di];
     ASSERT_EQ(read, written) << "dim=" << dims[di];
     EXPECT_EQ(pbi_->atlas_list[0][0].ats_nominal_width_minus1, dims[di]);
     EXPECT_EQ(pbi_->atlas_list[0][0].ats_nominal_height_minus1, dims[di]);
@@ -692,6 +713,295 @@ TEST_F(AtlasTest, EnhancedAtlas4x4) {
   uint32_t read = av2_read_atlas_segment_info_obu(pbi_, 0, &rb);
   ASSERT_EQ(read, written);
   EXPECT_EQ(pbi_->atlas_list[0][0].ats_reg_params.NumRegionsInAtlas, 16);
+}
+
+// Verifies uniform ENHANCED_ATLAS roundtrips max uvlc() region dimensions
+// ((1 << 32) - 2) on a 64x64 grid and derives 64-bit AtlasWidth/AtlasHeight.
+TEST_F(AtlasTest, EnhancedAtlasUniformSpecMaxUvlc) {
+  const uint32_t kMaxUvlc = UINT32_MAX - 1u;
+  AtlasSegmentInfo src;
+  memset(&src, 0, sizeof(src));
+  src.valid = 1;
+  src.atlas_segment_id = 1;
+  src.atlas_segment_mode_idc = ENHANCED_ATLAS;
+
+  // 64x64 uniform grid with max uvlc() region dimensions -> 64 * 2^32
+  // AtlasWidth/AtlasHeight.
+  src.ats_reg_params.ats_num_region_columns_minus_1 = MAX_ATLAS_REGIONS - 1;
+  src.ats_reg_params.ats_num_region_rows_minus_1 = MAX_ATLAS_REGIONS - 1;
+  src.ats_reg_params.ats_uniform_spacing_flag = 1;
+  src.ats_reg_params.ats_region_width_minus_1 = kMaxUvlc;
+  src.ats_reg_params.ats_region_height_minus_1 = kMaxUvlc;
+  src.ats_reg_params.NumRegionsInAtlas = MAX_ATLAS_REGIONS * MAX_ATLAS_REGIONS;
+
+  src.ats_reg_seg_map.ats_single_region_per_atlas_segment_flag = 0;
+  src.ats_reg_seg_map.ats_num_atlas_segments_minus_1 = 0;
+  src.ats_reg_seg_map.ats_top_left_region_column[0] = 0;
+  src.ats_reg_seg_map.ats_top_left_region_row[0] = 0;
+  src.ats_reg_seg_map.ats_bottom_right_region_column_offset[0] =
+      MAX_ATLAS_REGIONS - 1;
+  src.ats_reg_seg_map.ats_bottom_right_region_row_offset[0] =
+      MAX_ATLAS_REGIONS - 1;
+  src.ats_reg_seg_map.ats_bottom_right_region_column[0] = MAX_ATLAS_REGIONS - 1;
+  src.ats_reg_seg_map.ats_bottom_right_region_row[0] = MAX_ATLAS_REGIONS - 1;
+
+  uint32_t written = write_atlas_obu(&src, buf_);
+  ASSERT_GT(written, 0u);
+
+  struct avm_read_bit_buffer rb = { buf_, buf_ + written, 0, nullptr,
+                                    rb_error_handler };
+  uint32_t read = 0;
+  ASSERT_EQ(read_atlas_with_setjmp(pbi_, 0, &rb, &read), AVM_CODEC_OK);
+  ASSERT_EQ(read, written);
+
+  const AtlasRegionInfo &reg = pbi_->atlas_list[0][0].ats_reg_params;
+  EXPECT_EQ(reg.ats_region_width_minus_1, kMaxUvlc);
+  EXPECT_EQ(reg.ats_region_height_minus_1, kMaxUvlc);
+  const uint64_t expected_dim =
+      static_cast<uint64_t>(MAX_ATLAS_REGIONS) * (uint64_t{ kMaxUvlc } + 1ULL);
+  EXPECT_EQ(reg.AtlasWidth, expected_dim);
+  EXPECT_EQ(reg.AtlasHeight, expected_dim);
+}
+
+// Verifies non-uniform ENHANCED_ATLAS and region-to-segment mapping roundtrip
+// max uvlc() values and derive 64-bit atlas dimensions and region coordinates.
+TEST_F(AtlasTest, EnhancedAtlasNonUniformAndMappingSpecMaxUvlc) {
+  const uint32_t kMaxUvlc = UINT32_MAX - 1u;
+  AtlasSegmentInfo src;
+  memset(&src, 0, sizeof(src));
+  src.valid = 1;
+  src.atlas_segment_id = 1;
+  src.atlas_segment_mode_idc = ENHANCED_ATLAS;
+
+  // 2x2 non-uniform grid with max uvlc() column widths and row heights.
+  src.ats_reg_params.ats_num_region_columns_minus_1 = 1;
+  src.ats_reg_params.ats_num_region_rows_minus_1 = 1;
+  src.ats_reg_params.ats_uniform_spacing_flag = 0;
+  src.ats_reg_params.ats_column_width_minus_1[0] = kMaxUvlc;
+  src.ats_reg_params.ats_column_width_minus_1[1] = kMaxUvlc;
+  src.ats_reg_params.ats_row_height_minus_1[0] = kMaxUvlc;
+  src.ats_reg_params.ats_row_height_minus_1[1] = kMaxUvlc;
+  src.ats_reg_params.NumRegionsInAtlas = 4;
+
+  // Multi-region mapping with max uvlc() top-left and offset coordinates.
+  src.ats_reg_seg_map.ats_single_region_per_atlas_segment_flag = 0;
+  src.ats_reg_seg_map.ats_num_atlas_segments_minus_1 = 0;
+  src.ats_reg_seg_map.ats_top_left_region_column[0] = kMaxUvlc;
+  src.ats_reg_seg_map.ats_top_left_region_row[0] = kMaxUvlc;
+  src.ats_reg_seg_map.ats_bottom_right_region_column_offset[0] = kMaxUvlc;
+  src.ats_reg_seg_map.ats_bottom_right_region_row_offset[0] = kMaxUvlc;
+  src.ats_reg_seg_map.ats_bottom_right_region_column[0] =
+      2ULL * uint64_t{ kMaxUvlc };
+  src.ats_reg_seg_map.ats_bottom_right_region_row[0] =
+      2ULL * uint64_t{ kMaxUvlc };
+
+  uint32_t written = write_atlas_obu(&src, buf_);
+  ASSERT_GT(written, 0u);
+
+  struct avm_read_bit_buffer rb = { buf_, buf_ + written, 0, nullptr,
+                                    rb_error_handler };
+  uint32_t read = 0;
+  ASSERT_EQ(read_atlas_with_setjmp(pbi_, 0, &rb, &read), AVM_CODEC_OK);
+  ASSERT_EQ(read, written);
+
+  const AtlasRegionInfo &reg = pbi_->atlas_list[0][0].ats_reg_params;
+  EXPECT_EQ(reg.ats_column_width_minus_1[0], kMaxUvlc);
+  EXPECT_EQ(reg.ats_column_width_minus_1[1], kMaxUvlc);
+  EXPECT_EQ(reg.ats_row_height_minus_1[0], kMaxUvlc);
+  EXPECT_EQ(reg.ats_row_height_minus_1[1], kMaxUvlc);
+  const uint64_t expected_dim = 2ULL * (uint64_t{ kMaxUvlc } + 1ULL);
+  EXPECT_EQ(reg.AtlasWidth, expected_dim);
+  EXPECT_EQ(reg.AtlasHeight, expected_dim);
+
+  const AtlasRegionToSegmentMapping &map =
+      pbi_->atlas_list[0][0].ats_reg_seg_map;
+  EXPECT_EQ(map.ats_top_left_region_column[0], kMaxUvlc);
+  EXPECT_EQ(map.ats_top_left_region_row[0], kMaxUvlc);
+  EXPECT_EQ(map.ats_bottom_right_region_column_offset[0], kMaxUvlc);
+  EXPECT_EQ(map.ats_bottom_right_region_row_offset[0], kMaxUvlc);
+  EXPECT_EQ(map.ats_bottom_right_region_column[0], 2ULL * uint64_t{ kMaxUvlc });
+  EXPECT_EQ(map.ats_bottom_right_region_row[0], 2ULL * uint64_t{ kMaxUvlc });
+}
+
+// Verifies BASIC_ATLAS, MULTISTREAM_ATLAS, and MULTISTREAM_ALPHA_ATLAS
+// roundtrip max uvlc() atlas and segment dimensions/positions.
+TEST_F(AtlasTest, BasicAndMultistreamSpecMaxUvlc) {
+  const uint32_t kMaxUvlc = UINT32_MAX - 1u;
+  const struct {
+    int mode;
+    int xlayer_id;
+  } cases[] = {
+    { BASIC_ATLAS, 0 },
+    { MULTISTREAM_ATLAS, GLOBAL_XLAYER_ID },
+    { MULTISTREAM_ALPHA_ATLAS, GLOBAL_XLAYER_ID },
+  };
+
+  for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ci++) {
+    AtlasSegmentInfo src;
+    memset(&src, 0, sizeof(src));
+    src.valid = 1;
+    src.atlas_segment_id = 1;
+    src.atlas_segment_mode_idc = cases[ci].mode;
+
+    AtlasBasicInfo basic;
+    memset(&basic, 0, sizeof(basic));
+    basic.ats_stream_id_present = 1;
+    basic.ats_atlas_width = kMaxUvlc;
+    basic.ats_atlas_height = kMaxUvlc;
+    basic.ats_num_atlas_segments_minus_1 = 0;
+    basic.ats_input_stream_id[0] = 0;
+    basic.ats_segment_top_left_pos_x[0] = kMaxUvlc;
+    basic.ats_segment_top_left_pos_y[0] = kMaxUvlc;
+    basic.ats_segment_width[0] = kMaxUvlc;
+    basic.ats_segment_height[0] = kMaxUvlc;
+    src.ats_basic_info = &basic;
+    src.ats_basic_info_s = basic;
+
+    memset(buf_, 0, sizeof(buf_));
+    uint32_t written = write_atlas_obu(&src, buf_);
+    ASSERT_GT(written, 0u) << "mode=" << cases[ci].mode;
+
+    memset(pbi_, 0, sizeof(*pbi_));
+    struct avm_read_bit_buffer rb = { buf_, buf_ + written, 0, nullptr,
+                                      rb_error_handler };
+    uint32_t read = 0;
+    ASSERT_EQ(read_atlas_with_setjmp(pbi_, cases[ci].xlayer_id, &rb, &read),
+              AVM_CODEC_OK)
+        << "mode=" << cases[ci].mode;
+    ASSERT_EQ(read, written) << "mode=" << cases[ci].mode;
+
+    const AtlasBasicInfo *db =
+        pbi_->atlas_list[cases[ci].xlayer_id][0].ats_basic_info;
+    ASSERT_NE(db, nullptr);
+    EXPECT_EQ(db->ats_atlas_width, kMaxUvlc);
+    EXPECT_EQ(db->ats_atlas_height, kMaxUvlc);
+    EXPECT_EQ(db->AtlasWidth, kMaxUvlc);
+    EXPECT_EQ(db->AtlasHeight, kMaxUvlc);
+    EXPECT_EQ(db->ats_segment_top_left_pos_x[0], kMaxUvlc);
+    EXPECT_EQ(db->ats_segment_top_left_pos_y[0], kMaxUvlc);
+    EXPECT_EQ(db->ats_segment_width[0], kMaxUvlc);
+    EXPECT_EQ(db->ats_segment_height[0], kMaxUvlc);
+  }
+}
+
+// Verifies spec-bounded UVLC elements (mode_idc, region counts, segment
+// counts) still reject out-of-range unsigned values including >= 0x80000000.
+TEST_F(AtlasTest, OutOfRangeBoundedUvlcRejected) {
+  const uint32_t kHighBitValue = 0x80000000u;
+
+  auto pad_trailing = [](struct avm_write_bit_buffer *wb) {
+    avm_wb_write_bit(wb, 0);  // ats_extension_present_flag
+    avm_wb_write_bit(wb, 1);  // trailing stop bit
+    int pad = (8 - wb->bit_offset % 8) % 8;
+    if (pad > 0) avm_wb_write_literal(wb, 0, pad);
+  };
+
+  // Invalid atlas_segment_mode_idc (5 and >= 0x80000000u).
+  const uint32_t bad_modes[] = { ATLAS_TYPES, kHighBitValue };
+  for (size_t mi = 0; mi < sizeof(bad_modes) / sizeof(bad_modes[0]); mi++) {
+    memset(buf_, 0, sizeof(buf_));
+    struct avm_write_bit_buffer wb = { buf_, 0 };
+    avm_wb_write_literal(&wb, 1, ATLAS_SEG_ID_BITS);
+    avm_wb_write_uvlc(&wb, bad_modes[mi]);
+    pad_trailing(&wb);
+
+    memset(pbi_, 0, sizeof(*pbi_));
+    struct avm_read_bit_buffer rb = { buf_, buf_ + avm_wb_bytes_written(&wb), 0,
+                                      nullptr, rb_error_handler };
+    uint32_t read = 0;
+    EXPECT_EQ(read_atlas_with_setjmp(pbi_, 0, &rb, &read), AVM_CODEC_ERROR)
+        << "mode_idc=" << bad_modes[mi];
+  }
+
+  // Invalid ats_num_region_columns_minus_1 (>= 0x80000000u).
+  {
+    memset(buf_, 0, sizeof(buf_));
+    struct avm_write_bit_buffer wb = { buf_, 0 };
+    avm_wb_write_literal(&wb, 1, ATLAS_SEG_ID_BITS);
+    avm_wb_write_uvlc(&wb, ENHANCED_ATLAS);
+    avm_wb_write_uvlc(&wb, kHighBitValue);  // ats_num_region_columns_minus_1
+    pad_trailing(&wb);
+
+    memset(pbi_, 0, sizeof(*pbi_));
+    struct avm_read_bit_buffer rb = { buf_, buf_ + avm_wb_bytes_written(&wb), 0,
+                                      nullptr, rb_error_handler };
+    uint32_t read = 0;
+    EXPECT_EQ(read_atlas_with_setjmp(pbi_, 0, &rb, &read),
+              AVM_CODEC_UNSUP_BITSTREAM);
+  }
+
+  // Invalid ats_num_region_rows_minus_1 (>= 0x80000000u).
+  {
+    memset(buf_, 0, sizeof(buf_));
+    struct avm_write_bit_buffer wb = { buf_, 0 };
+    avm_wb_write_literal(&wb, 1, ATLAS_SEG_ID_BITS);
+    avm_wb_write_uvlc(&wb, ENHANCED_ATLAS);
+    avm_wb_write_uvlc(&wb, 0);              // ats_num_region_columns_minus_1
+    avm_wb_write_uvlc(&wb, kHighBitValue);  // ats_num_region_rows_minus_1
+    pad_trailing(&wb);
+
+    memset(pbi_, 0, sizeof(*pbi_));
+    struct avm_read_bit_buffer rb = { buf_, buf_ + avm_wb_bytes_written(&wb), 0,
+                                      nullptr, rb_error_handler };
+    uint32_t read = 0;
+    EXPECT_EQ(read_atlas_with_setjmp(pbi_, 0, &rb, &read),
+              AVM_CODEC_UNSUP_BITSTREAM);
+  }
+
+  // Invalid ats_num_atlas_segments_minus_1 (>= 0x80000000u) in ENHANCED_ATLAS.
+  {
+    memset(buf_, 0, sizeof(buf_));
+    struct avm_write_bit_buffer wb = { buf_, 0 };
+    avm_wb_write_literal(&wb, 1, ATLAS_SEG_ID_BITS);
+    avm_wb_write_uvlc(&wb, ENHANCED_ATLAS);
+    avm_wb_write_uvlc(&wb, 0);              // columns_minus_1
+    avm_wb_write_uvlc(&wb, 0);              // rows_minus_1
+    avm_wb_write_bit(&wb, 1);               // uniform_spacing_flag
+    avm_wb_write_uvlc(&wb, 15);             // region_width_minus_1
+    avm_wb_write_uvlc(&wb, 15);             // region_height_minus_1
+    avm_wb_write_bit(&wb, 0);               // single_region_per_atlas_segment
+    avm_wb_write_uvlc(&wb, kHighBitValue);  // ats_num_atlas_segments_minus_1
+    pad_trailing(&wb);
+
+    memset(pbi_, 0, sizeof(*pbi_));
+    struct avm_read_bit_buffer rb = { buf_, buf_ + avm_wb_bytes_written(&wb), 0,
+                                      nullptr, rb_error_handler };
+    uint32_t read = 0;
+    EXPECT_EQ(read_atlas_with_setjmp(pbi_, 0, &rb, &read),
+              AVM_CODEC_UNSUP_BITSTREAM);
+  }
+
+  // Invalid ats_num_atlas_segments_minus_1 (>= 0x80000000u) in BASIC_ATLAS,
+  // MULTISTREAM_ATLAS, and MULTISTREAM_ALPHA_ATLAS.
+  const struct {
+    int mode;
+    int xlayer_id;
+  } seg_modes[] = {
+    { BASIC_ATLAS, 0 },
+    { MULTISTREAM_ATLAS, GLOBAL_XLAYER_ID },
+    { MULTISTREAM_ALPHA_ATLAS, GLOBAL_XLAYER_ID },
+  };
+  for (size_t si = 0; si < sizeof(seg_modes) / sizeof(seg_modes[0]); si++) {
+    memset(buf_, 0, sizeof(buf_));
+    struct avm_write_bit_buffer wb = { buf_, 0 };
+    avm_wb_write_literal(&wb, 1, ATLAS_SEG_ID_BITS);
+    avm_wb_write_uvlc(&wb, seg_modes[si].mode);
+    if (seg_modes[si].mode == BASIC_ATLAS) {
+      avm_wb_write_bit(&wb, 0);  // ats_stream_id_present
+    }
+    avm_wb_write_uvlc(&wb, 1920);           // ats_atlas_width
+    avm_wb_write_uvlc(&wb, 1080);           // ats_atlas_height
+    avm_wb_write_uvlc(&wb, kHighBitValue);  // ats_num_atlas_segments_minus_1
+    pad_trailing(&wb);
+
+    memset(pbi_, 0, sizeof(*pbi_));
+    struct avm_read_bit_buffer rb = { buf_, buf_ + avm_wb_bytes_written(&wb), 0,
+                                      nullptr, rb_error_handler };
+    uint32_t read = 0;
+    EXPECT_EQ(read_atlas_with_setjmp(pbi_, seg_modes[si].xlayer_id, &rb, &read),
+              AVM_CODEC_UNSUP_BITSTREAM)
+        << "mode=" << seg_modes[si].mode;
+  }
 }
 
 }  // namespace
