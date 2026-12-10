@@ -3579,9 +3579,14 @@ static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
                                    MACROBLOCKD *xd, int use_restoration,
                                    int use_cdef, int use_gdf) {
   uint16_t *ext_rec_y = NULL;
-  const int use_ccso =
-      !cm->features.coded_lossless && !cm->bru.frame_inactive_flag &&
-      !cm->bridge_frame_info.is_bridge_frame && cm->seq_params.enable_ccso;
+  const int skip_frame_ccso =
+      !cm->seq_params.single_picture_header_flag &&
+      (cpi->sf.lpf_sf.ccso_terminate_search_luma_pass_count == 0 ||
+       cpi->sf.lc_sf.skip_plane_ccso >= 3);
+  const int use_ccso = !cm->features.coded_lossless &&
+                       !cm->bru.frame_inactive_flag &&
+                       !cm->bridge_frame_info.is_bridge_frame &&
+                       cm->seq_params.enable_ccso && !skip_frame_ccso;
   const int num_planes = av2_num_planes(cm);
 
   av2_setup_dst_planes(xd->plane, &cm->cur_frame->buf, 0, 0, 0, num_planes,
@@ -3729,6 +3734,14 @@ static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
 #if CONFIG_MISMATCH_DEBUG
     mismatch_record_frame(&cm->cur_frame->buf, num_planes, 2);
 #endif
+  } else {
+    cm->ccso_info.ccso_frame_flag = false;
+    for (int plane = AVM_PLANE_Y; plane < num_planes; ++plane) {
+      cm->cur_frame->ccso_info.ccso_enable[plane] = false;
+      cm->ccso_info.ccso_enable[plane] = false;
+      cm->ccso_info.sb_reuse_ccso[plane] = false;
+      cm->ccso_info.reuse_ccso[plane] = false;
+    }
   }
 
   if (use_gdf) {
@@ -3761,9 +3774,11 @@ static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
     mismatch_record_frame(&cm->cur_frame->buf, num_planes, 3);
 #endif
   } else {
-    cm->rst_info[0].frame_restoration_type = RESTORE_NONE;
-    cm->rst_info[1].frame_restoration_type = RESTORE_NONE;
-    cm->rst_info[2].frame_restoration_type = RESTORE_NONE;
+    for (int plane = 0; plane < MAX_MB_PLANE; ++plane) {
+      cm->rst_info[plane].frame_restoration_type = RESTORE_NONE;
+      cm->rst_info[plane].frame_filters_on = 0;
+      cm->rst_info[plane].temporal_pred_flag = 0;
+    }
   }
 
   if (use_gdf) {
@@ -3879,9 +3894,13 @@ static void loopfilter_frame(AV2_COMP *cpi, AV2_COMMON *cm) {
   const int use_gdf =
       cm->seq_params.enable_gdf && !cm->bru.frame_inactive_flag &&
       !cm->bridge_frame_info.is_bridge_frame && !cm->features.all_lossless;
-  const int use_restoration =
-      cm->seq_params.enable_restoration && !cm->bru.frame_inactive_flag &&
-      !cm->bridge_frame_info.is_bridge_frame && !cm->features.all_lossless;
+  const int skip_frame_lr =
+      !cm->seq_params.single_picture_header_flag &&
+      (cpi->sf.lpf_sf.disable_lr_filter >= 2 || cpi->sf.lc_sf.use_less_lr >= 3);
+  const int use_restoration = cm->seq_params.enable_restoration &&
+                              !cm->bru.frame_inactive_flag &&
+                              !cm->bridge_frame_info.is_bridge_frame &&
+                              !cm->features.all_lossless && !skip_frame_lr;
 
   struct loopfilter *lf = &cm->lf;
 

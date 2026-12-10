@@ -83,6 +83,8 @@ static const float inter_cand_gate_logit_thresh[][INTER_CAND_GROUPS] = {
   { -5.00f, INTER_CAND_GATE_NEVER, -5.00f, -5.00f, -5.00f, -5.00f, -5.00f },
   { -6.00f, -5.10f, -4.00f, -6.00f, -5.50f, -5.00f, -4.50f },
   { -5.00f, -4.30f, -3.00f, -5.00f, -4.60f, -4.00f, -3.40f },
+  { -3.80f, -3.20f, -2.00f, -3.80f, -3.50f, -2.80f, -2.20f },
+  { -2.80f, -2.30f, -1.50f, -2.80f, -2.50f, -1.80f, -1.40f },
 };
 
 void av2_inter_cand_gate_init(InterCandGate *gate, const AV2_COMP *cpi,

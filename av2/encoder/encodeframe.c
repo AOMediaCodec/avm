@@ -2672,6 +2672,13 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
     features->enable_bawp = 0;
   if (features->enable_bawp && cpi->sf.inter_sf.enable_fast_bawp)
     features->enable_bawp = av2_set_on_bawp_picture_level(cpi);
+  if (features->enable_bawp && cpi->oxcf.mode == GOOD &&
+      !cpi->oxcf.enable_low_complexity_decode && cpi->oxcf.speed >= 7 &&
+      !frame_is_kf_gf_arf(cpi) &&
+      (cpi->gf_group.update_type[cpi->gf_group.index] == LF_UPDATE ||
+       cm->current_frame.pyramid_level >= 2)) {
+    features->enable_bawp = 0;
+  }
 
 #if CONFIG_COLLECT_COMPONENT_TIMING
   end_timing(cpi, av2_compute_global_motion_time);
@@ -2700,7 +2707,9 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
       SUB_PU_QTHR + (cm->seq_params.bit_depth - AVM_BITS_8) * SUB_PU_BD_FACTOR;
   if (cm->seq_params.enable_lf_sub_pu &&
       (cm->quant_params.base_qindex >= sub_pu_qp_thr) &&
-      (cm->current_frame.frame_type == INTER_FRAME || frame_is_sframe(cm)))
+      (cm->current_frame.frame_type == INTER_FRAME || frame_is_sframe(cm)) &&
+      !(cpi->oxcf.mode == GOOD && !cpi->oxcf.enable_low_complexity_decode &&
+        cpi->oxcf.speed >= 7))
     cm->features.allow_lf_sub_pu = 1;
   else
     cm->features.allow_lf_sub_pu = 0;

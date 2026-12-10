@@ -1357,7 +1357,7 @@ avm_fixed_buf_t *avm_codec_get_global_headers(avm_codec_ctx_t *ctx);
 #define AVM_USAGE_REALTIME (1)
 
 /*!\brief Maximum speed setting in GOOD QUALITY mode. */
-#define AVM_MAX_SPEED_GOOD_QUALITY 6
+#define AVM_MAX_SPEED_GOOD_QUALITY 7
 /*!\brief Minimum speed setting in REALTIME mode. */
 #define AVM_MIN_SPEED_REALTIME 6
 
