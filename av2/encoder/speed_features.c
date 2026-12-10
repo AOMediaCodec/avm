@@ -1297,6 +1297,7 @@ static void set_rt_speed_features_framesize_independent(
     }
     sf->intra_sf.skip_intra_dip_search = true;
     sf->intra_sf.intra_mode_prune_top = TOP_INTRA_MODEL_COUNT;
+    sf->part_sf.default_min_partition_size = BLOCK_8X8;
     sf->tx_sf.tx_type_search.use_reduced_intra_txset = 1;
     sf->rt_sf.use_nonrd_pickmode = 1;
     sf->rt_sf.hybrid_intra_pickmode_nonrd = true;
