@@ -445,6 +445,17 @@ void setup_block_rdmult(const AV2_COMP *const cpi, MACROBLOCK *const x,
   if (cm->delta_q_info.delta_q_present_flag) {
     x->rdmult =
         av2_get_hier_tpl_rdmult(cpi, x, bsize, mi_row, mi_col, x->rdmult);
+  } else if (cpi->oxcf.rc_cfg.mode != AVM_Q &&
+             cpi->oxcf.algo_cfg.enable_tpl_model &&
+             cpi->oxcf.q_cfg.deltaq_mode == DELTA_Q_OBJECTIVE &&
+             cpi->oxcf.q_cfg.aq_mode == NO_AQ &&
+             cpi->gf_group.index < MAX_TPL_FRAME_IDX &&
+             cpi->gf_group.update_type[cpi->gf_group.index] ==
+                 INTNL_ARF_UPDATE &&
+             cpi->tpl_data.tpl_frame[cpi->gf_group.index].is_valid &&
+             cpi->tpl_sb_rdmult_scaling_factors != NULL) {
+    x->rdmult =
+        av2_get_hier_tpl_rdmult(cpi, x, bsize, mi_row, mi_col, x->rdmult);
   }
 
   if (cpi->oxcf.tune_cfg.tuning == AVM_TUNE_SSIM) {

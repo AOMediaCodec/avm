@@ -296,13 +296,18 @@ void av2_apply_active_map(AV2_COMP *cpi) {
   }
 }
 
+void av2_gop_bit_allocation(const AV2_COMP *cpi, RATE_CONTROL *const rc,
+                            GF_GROUP *gf_group, int is_key_frame, int use_arf,
+                            int64_t gf_group_bits);
+
 static void process_tpl_stats_frame(AV2_COMP *cpi) {
-  const GF_GROUP *const gf_group = &cpi->gf_group;
+  GF_GROUP *const gf_group = &cpi->gf_group;
   AV2_COMMON *const cm = &cpi->common;
 
   assert(IMPLIES(gf_group->size > 0, gf_group->index < gf_group->size));
 
   const int tpl_idx = gf_group->index;
+  if (tpl_idx >= MAX_TPL_FRAME_IDX) return;
   TplParams *const tpl_data = &cpi->tpl_data;
   TplDepFrame *tpl_frame = &tpl_data->tpl_frame[tpl_idx];
   TplDepStats *tpl_stats = tpl_frame->tpl_stats_ptr;
@@ -329,27 +334,44 @@ static void process_tpl_stats_frame(AV2_COMP *cpi) {
       }
     }
 
-    if (mc_dep_cost_base == 0) {
+    if (mc_dep_cost_base <= 0 || intra_cost_base <= 0) {
       tpl_frame->is_valid = 0;
     } else {
       avm_clear_system_state();
       cpi->rd.r0 = (double)intra_cost_base / mc_dep_cost_base;
       if (is_frame_tpl_eligible(gf_group, gf_group->index)) {
+        const int prior_gfu_boost = cpi->rc.gfu_boost;
         if (cpi->lap_enabled) {
           double min_boost_factor = sqrt(cpi->rc.baseline_gf_interval);
           const int gfu_boost = get_gfu_boost_from_r0_lap(
               min_boost_factor, MAX_GFUBOOST_FACTOR, cpi->rd.r0,
               cpi->rc.num_stats_required_for_gfu_boost);
-          // printf("old boost %d new boost %d\n", cpi->rc.gfu_boost,
-          //        gfu_boost);
           cpi->rc.gfu_boost = combine_prior_with_tpl_boost(
               min_boost_factor, MAX_BOOST_COMBINE_FACTOR, cpi->rc.gfu_boost,
               gfu_boost, cpi->rc.num_stats_used_for_gfu_boost);
         } else {
-          const int gfu_boost = (int)(200.0 / cpi->rd.r0);
+          const int gfu_boost = (int)(200.0 / AVMMAX(cpi->rd.r0, 1e-6));
           cpi->rc.gfu_boost = combine_prior_with_tpl_boost(
               MIN_BOOST_COMBINE_FACTOR, MAX_BOOST_COMBINE_FACTOR,
               cpi->rc.gfu_boost, gfu_boost, cpi->rc.frames_to_key);
+        }
+        // Upward-only TPL GOP bit reallocation: when TPL determines an ARF has
+        // higher long-horizon propagation than the first-pass prior (e.g., last
+        // GOP before a scene cut where forward_frames==0 floored prior boost to
+        // 50 * b_frames), update the GOP bit allocation upward so the ARF
+        // receives its true R-D share. Avoid lowering allocations downward
+        // because AV2's 200.0 / r0 constant under-estimates high-motion priors.
+        const FRAME_UPDATE_TYPE ut = gf_group->update_type[gf_group->index];
+        if (is_stat_consumption_stage(cpi) && cpi->oxcf.rc_cfg.mode != AVM_Q &&
+            (ut == ARF_UPDATE || ut == GF_UPDATE) &&
+            cpi->rc.gf_group_bits > 0 && cpi->rc.gfu_boost > prior_gfu_boost) {
+          const int is_kf_gop = (gf_group->update_type[0] == KF_UPDATE ||
+                                 gf_group->update_type[0] == KFFLT_UPDATE);
+          av2_gop_bit_allocation(cpi, &cpi->rc, gf_group, is_kf_gop,
+                                 gf_group->arf_index != -1,
+                                 cpi->rc.gf_group_bits);
+          cpi->rc.base_frame_target = gf_group->bit_allocation[gf_group->index];
+          av2_set_target_rate(cpi, cm->width, cm->height);
         }
       }
       avm_clear_system_state();
@@ -369,6 +391,39 @@ void av2_set_size_dependent_vars(AV2_COMP *cpi, int *q, int *bottom_index,
       is_frame_tpl_eligible(gf_group, gf_group->index)) {
     process_tpl_stats_frame(cpi);
     av2_tpl_rdmult_setup(cpi);
+  } else if (cpi->oxcf.rc_cfg.mode != AVM_Q &&
+             cpi->oxcf.algo_cfg.enable_tpl_model &&
+             cpi->oxcf.q_cfg.deltaq_mode == DELTA_Q_OBJECTIVE &&
+             cpi->oxcf.q_cfg.aq_mode == NO_AQ &&
+             gf_group->index < MAX_TPL_FRAME_IDX &&
+             gf_group->update_type[gf_group->index] == INTNL_ARF_UPDATE &&
+             cpi->tpl_data.tpl_frame[gf_group->index].is_valid) {
+    // Frame-normalized cross-SB TPL rdmult scaling on internal ARFs (L2..L5)
+    // without writing delta-q syntax bits (pure encoder-only RDO modulation,
+    // read-only inside row-MT encoding).
+    process_tpl_stats_frame(cpi);
+    av2_tpl_rdmult_setup(cpi);
+    const int mi_cols_sr = av2_pixels_to_mi(cm->width);
+    const int num_mi_w = mi_size_wide[BLOCK_16X16];
+    const int num_mi_h = mi_size_high[BLOCK_16X16];
+    const int num_cols = (mi_cols_sr + num_mi_w - 1) / num_mi_w;
+    const int num_rows = (cm->mi_params.mi_rows + num_mi_h - 1) / num_mi_h;
+    const int nblks = num_rows * num_cols;
+    if (cpi->tpl_data.tpl_frame[gf_group->index].is_valid && nblks > 0 &&
+        cpi->tpl_rdmult_scaling_factors != NULL &&
+        cpi->tpl_sb_rdmult_scaling_factors != NULL) {
+      avm_clear_system_state();
+      double log_sum = 0.0;
+      for (int idx = 0; idx < nblks; ++idx) {
+        log_sum += log(AVMMAX(cpi->tpl_rdmult_scaling_factors[idx], 1e-4));
+      }
+      const double inv_gmean = exp(-log_sum / (double)nblks);
+      for (int idx = 0; idx < nblks; ++idx) {
+        const double sc = cpi->tpl_rdmult_scaling_factors[idx] * inv_gmean;
+        cpi->tpl_sb_rdmult_scaling_factors[idx] = fclamp(sc, 0.5, 2.0);
+      }
+      avm_clear_system_state();
+    }
   }
 
   if (cm->bridge_frame_info.is_bridge_frame) {
@@ -377,6 +432,13 @@ void av2_set_size_dependent_vars(AV2_COMP *cpi, int *q, int *bottom_index,
     // Decide q and q bounds.
     *q = av2_rc_pick_q_and_bounds(cpi, &cpi->rc, cm->width, cm->height,
                                   cpi->gf_group.index, bottom_index, top_index);
+
+  if (cpi->oxcf.rc_cfg.over_shoot_pct == 0) {
+    *top_index = cpi->rc.worst_quality;
+  }
+  if (cpi->oxcf.rc_cfg.under_shoot_pct == 0) {
+    *bottom_index = cpi->rc.best_quality;
+  }
 }
 
 void reset_film_grain_chroma_params(avm_film_grain_t *pars) {
