@@ -923,22 +923,26 @@ static void store_persistent_metadata(AV2Decoder *const pbi,
   if (src->persistence_idc == AVM_NO_PERSISTENCE) return;
   if (src->type >= NUM_OBU_METADATA_TYPES) return;
 
-  avm_metadata_t *const copy = avm_img_metadata_alloc(
+  avm_metadata_t *const dst = avm_img_metadata_alloc(
       src->type, src->payload, src->sz, src->insert_flag);
-  if (!copy) return;
-  copy->is_suffix = src->is_suffix;
-  copy->necessity_idc = src->necessity_idc;
-  copy->application_id = src->application_id;
-  copy->priority = src->priority;
-  copy->persistence_idc = src->persistence_idc;
-  copy->layer_idc = src->layer_idc;
-  copy->xlayer_map = src->xlayer_map;
-  memcpy(copy->mlayer_map, src->mlayer_map, sizeof(copy->mlayer_map));
-  copy->mlayer_id = src->mlayer_id;
-  copy->tlayer_id = src->tlayer_id;
+  if (!dst) return;
+  // avm_img_metadata_alloc() already deep-copies payload/sz/type above; only
+  // copy the remaining fields here. A whole-struct copy would alias dst's
+  // freshly allocated payload pointer to src's, leaking the former and
+  // risking a double free.
+  dst->is_suffix = src->is_suffix;
+  dst->necessity_idc = src->necessity_idc;
+  dst->application_id = src->application_id;
+  dst->priority = src->priority;
+  dst->persistence_idc = src->persistence_idc;
+  dst->layer_idc = src->layer_idc;
+  dst->xlayer_map = src->xlayer_map;
+  memcpy(dst->mlayer_map, src->mlayer_map, sizeof(dst->mlayer_map));
+  dst->mlayer_id = src->mlayer_id;
+  dst->tlayer_id = src->tlayer_id;
 
   avm_img_metadata_free(pbi->persistent_metadata[src->type]);
-  pbi->persistent_metadata[src->type] = copy;
+  pbi->persistent_metadata[src->type] = dst;
 }
 
 // On failure, calls avm_internal_error() and does not return.

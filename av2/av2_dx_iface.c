@@ -1278,6 +1278,15 @@ static int img_has_metadata_type(const avm_image_t *img, uint32_t type) {
 
 // Appends persistent metadata that applies to this frame's
 // embedded/temporal layer onto 'img'.
+//
+// For a unit persisted from embedded layer k, temporal layer t:
+//  - Temporal persistence: if the current layer m equals k, it applies to
+//    temporal layer c if c transitively depends on t within k.
+//  - Multi-layer + Combined persistence: if m > k, it applies only if the
+//    unit was explicitly targeted at m (muh_layer_idc == AVM_LAYER_VALUES,
+//    mlayer_map bit set) and m transitively depends on k; if so, it then
+//    applies to c the same way Temporal persistence does.
+//  - Otherwise it does not apply.
 static void apply_persistent_metadata_to_img(AV2Decoder *pbi,
                                              avm_image_t *img) {
   const SequenceHeader *const seq = &pbi->common.seq_params;
