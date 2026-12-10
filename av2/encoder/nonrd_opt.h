@@ -21,6 +21,7 @@
 #include "av2/encoder/block.h"
 #include "av2/encoder/encoder.h"
 #include "av2/encoder/rdopt_utils.h"
+#include "av2/encoder/reconinter_enc.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -123,6 +124,97 @@ static AVM_INLINE bool av2_get_direct_int_mv_pred_nonrd(
   return true;
 }
 
+// Sentinels stored in MACROBLOCK::best_pred_sse_uv when an un-skipped inter
+// block already matched the non-RD chroma sub-block SSE check.
+#define NONRD_CHROMA_SSE_SPLIT_ALWAYS INT64_MAX
+#define NONRD_CHROMA_SSE_SPLIT_IF_FEW_COLORS (INT64_MAX - 1)
+
+// Returns the visible chroma dimensions of a coding block inside the frame.
+static AVM_INLINE void av2_get_visible_chroma_size_nonrd(const AV2_COMMON *cm,
+                                                         int mi_row, int mi_col,
+                                                         BLOCK_SIZE bsize,
+                                                         int *width,
+                                                         int *height) {
+  const int ssx = cm->seq_params.subsampling_x;
+  const int ssy = cm->seq_params.subsampling_y;
+  const BLOCK_SIZE uv_bsize = get_plane_block_size(bsize, ssx, ssy);
+  if (uv_bsize >= BLOCK_SIZES_ALL) {
+    *width = 0;
+    *height = 0;
+    return;
+  }
+  const int frame_w = (cm->width + ssx) >> ssx;
+  const int frame_h = (cm->height + ssy) >> ssy;
+  *width =
+      AVMMIN(block_size_wide[uv_bsize], frame_w - ((mi_col * MI_SIZE) >> ssx));
+  *height =
+      AVMMIN(block_size_high[uv_bsize], frame_h - ((mi_row * MI_SIZE) >> ssy));
+}
+
+// Computes the per-plane chroma sub-block SSE thresholds (8-bit scale) used for
+// non-RD chroma skip and split checks: 4x4 sub-blocks for 16x16 blocks
+// (0.5 * qstep^2 per pixel) and 8x8 sub-blocks for >= 32x32 blocks
+// (0.25 * qstep^2 per pixel).
+static AVM_INLINE void av2_get_chroma_sse_thresh_nonrd(const MACROBLOCK *x,
+                                                       BLOCK_SIZE bsize,
+                                                       uint64_t uv_thresh[2]) {
+  const bool check_4x4 = (bsize == BLOCK_16X16);
+  const uint64_t min_sse = check_4x4 ? 64 : 32;
+  const int shift = check_4x4 ? 3 : 2;
+  const int bd_shift = x->e_mbd.bd - 8;
+  for (int i = 0; i < 2; ++i) {
+    const int64_t dq =
+        ROUND_POWER_OF_TWO(x->plane[AVM_PLANE_U + i].dequant_QTX[1],
+                           QUANT_TABLE_BITS) >>
+        bd_shift;
+    uv_thresh[i] = AVMMAX(min_sse, (uint64_t)(dq * dq) >> shift);
+  }
+}
+
+// Scans 4x4 (for 16x16 blocks) or 8x8 (for >= 32x32 blocks) chroma sub-blocks
+// of a single-reference inter prediction against uv_thresh[]. Uses the direct
+// integer-pel reference buffer when valid and falls back to per-plane inter
+// prediction otherwise. Returns the largest sub-block SSE exceeding its
+// threshold (0 if none), stopping early on the first sub-block that also
+// exceeds stop_sse.
+static AVM_INLINE uint64_t av2_check_chroma_subblk_sse_nonrd(
+    const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize, int vis_w, int vis_h,
+    const uint64_t uv_thresh[2], uint64_t stop_sse) {
+  const AV2_COMMON *const cm = &cpi->common;
+  MACROBLOCKD *const xd = &x->e_mbd;
+  const MB_MODE_INFO *const mbmi = xd->mi[0];
+  const int sub = (bsize == BLOCK_16X16) ? 4 : 8;
+  const BLOCK_SIZE sub_bs = (bsize == BLOCK_16X16) ? BLOCK_4X4 : BLOCK_8X8;
+  uint64_t max_exceed = 0;
+  for (int plane = AVM_PLANE_U; plane <= AVM_PLANE_V; ++plane) {
+    const struct macroblock_plane *const p = &x->plane[plane];
+    const struct macroblockd_plane *const pd = &xd->plane[plane];
+    uint16_t *pred_buf = pd->dst.buf;
+    int pred_stride = pd->dst.stride;
+    if (!av2_get_direct_int_mv_pred_nonrd(cm, xd, mbmi, plane, vis_w, vis_h,
+                                          &pred_buf, &pred_stride)) {
+      av2_enc_build_inter_predictor(cm, xd, xd->mi_row, xd->mi_col, NULL, bsize,
+                                    plane, plane, x->tip_unit_hooks);
+    }
+    const uint64_t thresh = uv_thresh[plane - AVM_PLANE_U];
+    for (int r = 0; r < vis_h; r += sub) {
+      for (int c = 0; c < vis_w; c += sub) {
+        const int rr = AVMMIN(r, vis_h - sub);
+        const int cc = AVMMIN(c, vis_w - sub);
+        unsigned int sse = 0;
+        cpi->fn_ptr[sub_bs].vf(p->src.buf + rr * p->src.stride + cc,
+                               p->src.stride, pred_buf + rr * pred_stride + cc,
+                               pred_stride, &sse);
+        if (sse > thresh) {
+          if (sse > stop_sse) return sse;
+          if (sse > max_exceed) max_exceed = sse;
+        }
+      }
+    }
+  }
+  return max_exceed;
+}
+
 typedef struct {
   PREDICTION_MODE best_mode;
   MV_REFERENCE_FRAME best_ref_frame;
@@ -164,6 +256,13 @@ void av2_find_best_ref_mvs_from_stack(
 void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *this_rdc,
                    int *skippable, BLOCK_SIZE bsize, TX_SIZE tx_size,
                    PRIMARY_TX_TYPE primary_tx_type);
+
+/*!\brief Selects the best CCTX type for the winning non-RD mode.
+ *
+ * \ingroup nonrd_mode_search
+ */
+void av2_select_cctx_for_winner_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
+                                      BLOCK_SIZE bsize, PICK_MODE_CONTEXT *ctx);
 
 /*!\brief Non-RD mode decision for a coding block when SEG_LVL_SKIP is active.
  *

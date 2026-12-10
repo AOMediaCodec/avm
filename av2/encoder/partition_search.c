@@ -2536,6 +2536,231 @@ static void init_partition_costs(const AV2_COMMON *const cm,
   }
 }
 
+static bool plane_has_few_colors(const MACROBLOCKD *xd,
+                                 const struct buf_2d *src, int rows, int cols,
+                                 int max_colors) {
+  const uint16_t *const src16 = src->buf;
+  const int shift = xd->bd - 8;
+  uint8_t has_color[1 << 8] = { 0 };
+  int count = 0;
+  for (int r = 0; r < rows; ++r) {
+    const uint16_t *const row = src16 + (ptrdiff_t)r * src->stride;
+    for (int c = 0; c < cols; ++c) {
+      const int val = AVMMIN((int)(row[c] >> shift), 255);
+      if (has_color[val]) continue;
+      has_color[val] = 1;
+      if (++count > max_colors) return false;
+    }
+  }
+  return true;
+}
+
+// Screen content has at most 8 levels in a chroma plane or 64 in luma.
+static bool has_few_colors(const AV2_COMMON *cm, const MACROBLOCK *x,
+                           int mi_row, int mi_col, BLOCK_SIZE bsize, int uv_w,
+                           int uv_h) {
+  const MACROBLOCKD *const xd = &x->e_mbd;
+  if (plane_has_few_colors(xd, &x->plane[AVM_PLANE_U].src, uv_h, uv_w, 8) ||
+      plane_has_few_colors(xd, &x->plane[AVM_PLANE_V].src, uv_h, uv_w, 8)) {
+    return true;
+  }
+  const int rows =
+      AVMMIN(block_size_high[bsize], cm->height - mi_row * MI_SIZE);
+  const int cols = AVMMIN(block_size_wide[bsize], cm->width - mi_col * MI_SIZE);
+  return plane_has_few_colors(xd, &x->plane[AVM_PLANE_Y].src, rows, cols, 64);
+}
+
+// Square blocks from 16x16 to 256x256 in 4:2:0 code their chroma with
+// 8x8..64x64 transforms, which can quantize localized chroma details away.
+static bool may_split_on_chroma(const AV2_COMP *cpi, const MACROBLOCKD *xd,
+                                BLOCK_SIZE bsize, const PARTITION_TREE *ptree) {
+  const AV2_COMMON *const cm = &cpi->common;
+  return cpi->sf.rt_sf.split_for_chroma_detail &&
+         cpi->sf.rt_sf.use_nonrd_pickmode && ptree != NULL &&
+         (bsize == BLOCK_256X256 || bsize == BLOCK_128X128 ||
+          bsize == BLOCK_64X64 || bsize == BLOCK_32X32 ||
+          bsize == BLOCK_16X16) &&
+         xd->tree_type == SHARED_PART && av2_num_planes(cm) > 1 &&
+         cm->seq_params.subsampling_x && cm->seq_params.subsampling_y;
+}
+
+static bool intra_chroma_detail_needs_split(const AV2_COMP *cpi,
+                                            const MACROBLOCK *x, int mi_row,
+                                            int mi_col, BLOCK_SIZE bsize) {
+  const AV2_COMMON *const cm = &cpi->common;
+  const MACROBLOCKD *const xd = &x->e_mbd;
+  const MB_MODE_INFO *const mbmi = xd->mi[0];
+  if (is_inter_block(mbmi, xd->tree_type) ||
+      is_intrabc_block(mbmi, xd->tree_type)) {
+    return false;
+  }
+
+  const bool check_4x4 = (bsize == BLOCK_16X16);
+  const int sub = check_4x4 ? 4 : 8;
+  const BLOCK_SIZE sub_bs = check_4x4 ? BLOCK_4X4 : BLOCK_8X8;
+  int vis_w;
+  int vis_h;
+  av2_get_visible_chroma_size_nonrd(cm, mi_row, mi_col, bsize, &vis_w, &vis_h);
+  if (vis_w < sub || vis_h < sub) return false;
+
+  const bool need_few_colors = (x->source_variance >= 50);
+  if (need_few_colors && (check_4x4 || mbmi->uv_mode != UV_DC_PRED)) {
+    return false;
+  }
+
+  for (int plane = AVM_PLANE_U; plane <= AVM_PLANE_V; ++plane) {
+    const struct macroblock_plane *const p = &x->plane[plane];
+    const int64_t dq =
+        ROUND_POWER_OF_TWO(p->dequant_QTX[1], QUANT_TABLE_BITS) >> (xd->bd - 8);
+    const unsigned int thresh = (unsigned int)AVMMAX(32, (dq * dq) >> 8);
+    for (int r = 0; r < vis_h; r += sub) {
+      for (int c = 0; c < vis_w; c += sub) {
+        struct buf_2d buf = p->src;
+        buf.buf += AVMMIN(r, vis_h - sub) * buf.stride + AVMMIN(c, vis_w - sub);
+        if (av2_high_get_sby_perpixel_variance(cpi, &buf, sub_bs, xd->bd) >
+            thresh) {
+          return !need_few_colors ||
+                 has_few_colors(cm, x, mi_row, mi_col, bsize, vis_w, vis_h);
+        }
+      }
+    }
+  }
+  return false;
+}
+
+// A coded inter block can still lose a local chroma residual in the whole
+// block transform. Split when an 8x8 chroma area (for >= 32x32 blocks) or a
+// 4x4 chroma area (for 16x16 blocks with few colors or error above four times
+// the block's mean luma error) exceeds its quantizer-scaled SSE threshold.
+// Skipped blocks get their chroma checked in the mode search.
+static bool inter_chroma_residual_needs_split(const AV2_COMP *cpi,
+                                              MACROBLOCK *x, int mi_row,
+                                              int mi_col, BLOCK_SIZE bsize) {
+  const AV2_COMMON *const cm = &cpi->common;
+  MACROBLOCKD *const xd = &x->e_mbd;
+  const MB_MODE_INFO *const mi = xd->mi[0];
+  if (!is_inter_block(mi, xd->tree_type) ||
+      is_intrabc_block(mi, xd->tree_type) || has_second_ref(mi) ||
+      is_tip_ref_frame(mi->ref_frame[0]) || x->txfm_search_info.skip_txfm) {
+    return false;
+  }
+  if (x->best_pred_sse_uv == NONRD_CHROMA_SSE_SPLIT_ALWAYS) return true;
+
+  const bool check_4x4 = (bsize == BLOCK_16X16);
+  const int sub = check_4x4 ? 4 : 8;
+  int vis_w;
+  int vis_h;
+  if (x->best_pred_sse_uv == NONRD_CHROMA_SSE_SPLIT_IF_FEW_COLORS) {
+    av2_get_visible_chroma_size_nonrd(cm, mi_row, mi_col, bsize, &vis_w,
+                                      &vis_h);
+    return vis_w >= sub && vis_h >= sub &&
+           has_few_colors(cm, x, mi_row, mi_col, bsize, vis_w, vis_h);
+  }
+
+  uint64_t uv_thresh[2];
+  av2_get_chroma_sse_thresh_nonrd(x, bsize, uv_thresh);
+  if (x->best_pred_sse_uv >= 0 &&
+      x->best_pred_sse_uv <= (int64_t)AVMMIN(uv_thresh[0], uv_thresh[1])) {
+    return false;
+  }
+
+  av2_get_visible_chroma_size_nonrd(cm, mi_row, mi_col, bsize, &vis_w, &vis_h);
+  if (vis_w < sub || vis_h < sub) return false;
+
+  set_ref_ptrs(cm, xd, mi->ref_frame[0], NONE_FRAME);
+  const YV12_BUFFER_CONFIG *cfg = get_ref_frame_yv12_buf(cm, mi->ref_frame[0]);
+  if (cfg == NULL) return false;
+  av2_setup_pre_planes(xd, 0, cfg, mi_row, mi_col,
+                       xd->block_ref_scale_factors[0], av2_num_planes(cm),
+                       &mi->chroma_ref_info);
+
+  const uint64_t stop_sse =
+      check_4x4 ? (uint64_t)AVMMAX((int64_t)0, x->best_pred_sse_y >> 2) : 0;
+  const uint64_t max_sse = av2_check_chroma_subblk_sse_nonrd(
+      cpi, x, bsize, vis_w, vis_h, uv_thresh, stop_sse);
+  if (max_sse == 0) return false;
+  if (!check_4x4 || max_sse > stop_sse) return true;
+  return has_few_colors(cm, x, mi_row, mi_col, bsize, vis_w, vis_h);
+}
+
+// Writes a split of the block into the mode info grid. A quarter that cannot
+// use PARTITION_NONE inside the frame is split further so
+// build_one_split_tree() constructs a valid normative partition tree at frame
+// boundaries.
+static void set_split_mi_grid(AV2_COMMON *cm, int mi_row, int mi_col,
+                              BLOCK_SIZE bsize) {
+  const BLOCK_SIZE subsize = get_partition_subsize(bsize, PARTITION_SPLIT);
+  if (subsize == BLOCK_INVALID) return;
+
+  CommonModeInfoParams *const mi_params = &cm->mi_params;
+  const int hbs = mi_size_wide[bsize] / 2;
+  for (int i = 0; i < SUB_PARTITIONS_SPLIT; ++i) {
+    const int row = mi_row + (i >> 1) * hbs;
+    const int col = mi_col + (i & 1) * hbs;
+    if (row >= mi_params->mi_rows || col >= mi_params->mi_cols) continue;
+    if (subsize > BLOCK_4X4 && (row + hbs / 2 >= mi_params->mi_rows ||
+                                col + hbs / 2 >= mi_params->mi_cols)) {
+      set_split_mi_grid(cm, row, col, subsize);
+      continue;
+    }
+    const int grid_idx = get_mi_grid_idx(mi_params, row, col);
+    const int alloc_idx = get_alloc_mi_idx(mi_params, row, col);
+    MB_MODE_INFO *const mi = mi_params->mi_grid_base[grid_idx] =
+        &mi_params->mi_alloc[alloc_idx];
+    mi->sb_type[PLANE_TYPE_Y] = subsize;
+    mi->sb_type[PLANE_TYPE_UV] = subsize;
+  }
+}
+
+// Picks modes for a PARTITION_NONE block in non-RD partitioning. Returns true
+// when the block should be split for chroma detail instead, with the reference
+// MV bank restored.
+static bool pick_none_block_nonrd_chroma(
+    AV2_COMP *cpi, ThreadData *td, TileDataEnc *tile_data, MACROBLOCK *x,
+    int mi_row, int mi_col, RD_STATS *this_rdc, REGION_TYPE region_type,
+    int sb_root_partition_info, BLOCK_SIZE bsize, PICK_MODE_CONTEXT *ctx_none,
+    RD_STATS best_rdc, const PARTITION_TREE *ptree) {
+  AV2_COMMON *const cm = &cpi->common;
+  MACROBLOCKD *const xd = &x->e_mbd;
+  const bool may_split = may_split_on_chroma(cpi, xd, bsize, ptree);
+  const bool save_ref_mv_bank =
+      may_split && cm->seq_params.enable_refmvbank != 0;
+  REF_MV_BANK saved_ref_mv_bank;
+  if (save_ref_mv_bank) {
+    saved_ref_mv_bank = xd->ref_mv_bank;
+  }
+
+  x->best_pred_sse_y = 0;
+  x->best_pred_sse_uv = -1;
+  x->defer_cctx_select_nonrd = may_split && cm->seq_params.enable_cctx;
+  x->deferred_cctx_rdmult_nonrd = -1;
+
+  pick_sb_modes(cpi, td, tile_data, x, mi_row, mi_col, this_rdc, region_type,
+                sb_root_partition_info, bsize, ctx_none, best_rdc,
+                SB_SINGLE_PASS, NULL,
+                /*skip_inter_modes_by_none_part=*/false);
+  x->defer_cctx_select_nonrd = false;
+
+  // A lossless block uses 4x4 transforms at any size (and disables CCTX).
+  if (!may_split || xd->lossless[xd->mi[0]->segment_id]) return false;
+  if (!intra_chroma_detail_needs_split(cpi, x, mi_row, mi_col, bsize) &&
+      !inter_chroma_residual_needs_split(cpi, x, mi_row, mi_col, bsize)) {
+    if (x->deferred_cctx_rdmult_nonrd >= 0) {
+      const int orig_rdmult = x->rdmult;
+      x->rdmult = x->deferred_cctx_rdmult_nonrd;
+      av2_select_cctx_for_winner_nonrd(cpi, x, bsize, ctx_none);
+      x->rdmult = orig_rdmult;
+    }
+    return false;
+  }
+
+  if (save_ref_mv_bank) {
+    xd->ref_mv_bank = saved_ref_mv_bank;
+  }
+  x->force_zeromv_skip_for_sb_nonrd = 0;
+  return true;
+}
+
 /*!\brief Fast non-RD block partition encoding.
  *
  * \ingroup partition_search
@@ -2668,10 +2893,22 @@ void av2_nonrd_use_partition(AV2_COMP *cpi, ThreadData *td,
 
   switch (partition) {
     case PARTITION_NONE:
-      pick_sb_modes(cpi, td, tile_data, x, mi_row, mi_col, &this_rdc,
-                    pc_tree->region_type, pc_tree->sb_root_partition_info,
-                    bsize, ctx_none, best_rdc, SB_SINGLE_PASS, NULL,
-                    /*skip_inter_modes_by_none_part=*/false);
+      if (pick_none_block_nonrd_chroma(cpi, td, tile_data, x, mi_row, mi_col,
+                                       &this_rdc, pc_tree->region_type,
+                                       pc_tree->sb_root_partition_info, bsize,
+                                       ctx_none, best_rdc, ptree)) {
+        assert(ptree->sub_tree[0] == NULL);
+        set_split_mi_grid(cm, mi_row, mi_col, bsize);
+        build_one_split_tree(cm, xd->tree_type, mi_row, mi_col, bsize, ptree,
+                             ptree_luma);
+        assert(ptree->partition != PARTITION_NONE);
+        const bool saved_chroma_split = x->in_chroma_split_nonrd;
+        x->in_chroma_split_nonrd = true;
+        av2_nonrd_use_partition(cpi, td, tile_data, mib, tp, mi_row, mi_col,
+                                bsize, ptree, pc_tree, ptree_luma);
+        x->in_chroma_split_nonrd = saved_chroma_split;
+        break;
+      }
       encode_b(cpi, tile_data, td, tp, mi_row, mi_col, OUTPUT_ENABLED, subsize,
                partition, ctx_none, &rate);
       // Record picked ref frame in the superblock mask to allow subsequent
