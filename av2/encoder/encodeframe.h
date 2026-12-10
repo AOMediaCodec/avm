@@ -13,6 +13,8 @@
 #ifndef AVM_AV2_ENCODER_ENCODEFRAME_H_
 #define AVM_AV2_ENCODER_ENCODEFRAME_H_
 
+#include <stdbool.h>
+
 #include "avm/avm_integer.h"
 #include "av2/common/blockd.h"
 #include "av2/common/enums.h"
@@ -55,6 +57,7 @@ void av2_enc_calc_subpel_params(const MV *const src_mv,
 void av2_set_lossless(struct AV2_COMP *cpi);
 void av2_enc_setup_ph_frame(struct AV2_COMP *cpi);
 void av2_set_frame_tcq_mode(struct AV2_COMP *cpi);
+bool av2_build_intrabc_hash_table(struct AV2_COMP *cpi, int table_idx);
 
 #ifdef __cplusplus
 }  // extern "C"

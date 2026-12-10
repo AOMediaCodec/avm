@@ -273,3 +273,52 @@ uint64_t av2_tx_cache_hash_neon(const int16_t *residual, int stride, int tx_w,
   crc_hi = crc32c_u64_arm(crc_hi, meta1);
   return ((uint64_t)crc_hi << 32) | crc_lo;
 }
+
+void av2_combine_block_hashes_neon(void *crc_calculator, const uint32_t *top,
+                                   const uint32_t *bottom, uint32_t *dst,
+                                   int width, int sub_size) {
+  (void)crc_calculator;
+  assert(width >= 0);
+  if (width <= 0) return;
+  assert(sub_size > 0);
+  assert(top != NULL && bottom != NULL && dst != NULL);
+  assert(dst != top && dst != bottom);
+  assert(dst != top + sub_size && dst != bottom + sub_size);
+
+  const uint32_t *const top_right = top + sub_size;
+  const uint32_t *const bottom_right = bottom + sub_size;
+  int x = 0;
+#ifdef __ARM_FEATURE_CRC32
+  // Hardware CRC-32C requires __ARM_FEATURE_CRC32 at compile time until runtime
+  // arm_crc32 dispatch is wired up. Only 4x-unroll hardware CRC instructions;
+  // unrolling the 4 KB software table fallback bloats code and spills GPRs.
+  for (; x + 4 <= width; x += 4) {
+    // Process 4 positions per iteration so independent CRC chains overlap.
+    uint32_t c0 =
+        crc32c_u64_arm(0xFFFFFFFFu, top[x] | ((uint64_t)top_right[x] << 32));
+    uint32_t c1 = crc32c_u64_arm(
+        0xFFFFFFFFu, top[x + 1] | ((uint64_t)top_right[x + 1] << 32));
+    uint32_t c2 = crc32c_u64_arm(
+        0xFFFFFFFFu, top[x + 2] | ((uint64_t)top_right[x + 2] << 32));
+    uint32_t c3 = crc32c_u64_arm(
+        0xFFFFFFFFu, top[x + 3] | ((uint64_t)top_right[x + 3] << 32));
+    c0 = crc32c_u64_arm(c0, bottom[x] | ((uint64_t)bottom_right[x] << 32));
+    c1 = crc32c_u64_arm(c1,
+                        bottom[x + 1] | ((uint64_t)bottom_right[x + 1] << 32));
+    c2 = crc32c_u64_arm(c2,
+                        bottom[x + 2] | ((uint64_t)bottom_right[x + 2] << 32));
+    c3 = crc32c_u64_arm(c3,
+                        bottom[x + 3] | ((uint64_t)bottom_right[x + 3] << 32));
+    dst[x] = ~c0;
+    dst[x + 1] = ~c1;
+    dst[x + 2] = ~c2;
+    dst[x + 3] = ~c3;
+  }
+#endif  // __ARM_FEATURE_CRC32
+  for (; x < width; ++x) {
+    uint32_t crc =
+        crc32c_u64_arm(0xFFFFFFFFu, top[x] | ((uint64_t)top_right[x] << 32));
+    crc = crc32c_u64_arm(crc, bottom[x] | ((uint64_t)bottom_right[x] << 32));
+    dst[x] = ~crc;
+  }
+}

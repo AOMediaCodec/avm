@@ -607,12 +607,10 @@ static AVM_INLINE void create_enc_workers(AV2_COMP *cpi, int num_workers) {
       av2_setup_sms_bufs(cm, thread_data->td);
 
       for (int x = 0; x < 2; x++)
-        for (int y = 0; y < 2; y++)
-          CHECK_MEM_ERROR(
-              cm, thread_data->td->hash_value_buffer[x][y],
-              (uint32_t *)avm_malloc(
-                  AVM_BUFFER_SIZE_FOR_BLOCK_HASH *
-                  sizeof(*thread_data->td->hash_value_buffer[0][0])));
+        CHECK_MEM_ERROR(cm, thread_data->td->hash_value_buffer[x],
+                        (uint32_t *)avm_malloc(
+                            AVM_BUFFER_SIZE_FOR_BLOCK_HASH *
+                            sizeof(*thread_data->td->hash_value_buffer[0])));
 
       // Allocate frame counters in thread data.
       CHECK_MEM_ERROR(cm, thread_data->td->counts,
@@ -943,10 +941,8 @@ static AVM_INLINE void prepare_enc_workers(AV2_COMP *cpi, AVxWorkerHook hook,
       thread_data->td->rd_counts = cpi->td.rd_counts;
 
       for (int x = 0; x < 2; x++) {
-        for (int y = 0; y < 2; y++) {
-          thread_data->td->mb.intrabc_hash_info.hash_value_buffer[x][y] =
-              thread_data->td->hash_value_buffer[x][y];
-        }
+        thread_data->td->mb.intrabc_hash_info.hash_value_buffer[x] =
+            thread_data->td->hash_value_buffer[x];
       }
       thread_data->td->mb.mbmi_ext = thread_data->td->mbmi_ext;
 
@@ -2095,4 +2091,43 @@ int64_t av2_enc_tip_sse(AV2_COMP *cpi, const YV12_BUFFER_CONFIG *src,
   int64_t sse = 0;
   for (int i = 0; i < num_workers; ++i) sse += job.sse_part[i];
   return sse;
+}
+
+typedef struct {
+  int start;
+  int num_workers;
+} IntraBCHashWorkerData;
+
+// Builds the IntraBC hash tables with index start, start + num_workers, ...
+static int intrabc_hash_worker_hook(void *arg1, void *arg2) {
+  AV2_COMP *const cpi = (AV2_COMP *)arg1;
+  const IntraBCHashWorkerData *const data = (const IntraBCHashWorkerData *)arg2;
+  const int num_tables = cpi->td.mb.intrabc_hash_info.num_tile_tables;
+  for (int i = data->start; i < num_tables; i += data->num_workers) {
+    if (!av2_build_intrabc_hash_table(cpi, i)) return 0;
+  }
+  return 1;
+}
+
+bool av2_build_intrabc_hash_tables_mt(AV2_COMP *cpi, int num_workers) {
+  MultiThreadInfo *const mt_info = &cpi->mt_info;
+#if CONFIG_MULTITHREAD
+  if (mt_info->workers == NULL || mt_info->num_workers <= 1) {
+    num_workers = 1;
+  } else {
+    num_workers = AVMMIN(num_workers, mt_info->num_workers);
+    num_workers = AVMMIN(num_workers, MAX_INTRABC_HASH_TABLES);
+    num_workers = AVMMAX(num_workers, 1);
+  }
+#else
+  num_workers = 1;
+#endif  // CONFIG_MULTITHREAD
+  IntraBCHashWorkerData worker_data[MAX_INTRABC_HASH_TABLES];
+  for (int i = 0; i < num_workers; ++i) {
+    worker_data[i].start = i;
+    worker_data[i].num_workers = num_workers;
+  }
+  return av2_run_workers(mt_info->workers, num_workers,
+                         intrabc_hash_worker_hook, cpi, worker_data,
+                         sizeof(worker_data[0])) != 0;
 }
