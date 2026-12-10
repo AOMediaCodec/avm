@@ -842,6 +842,7 @@ static void set_good_speed_features_framesize_independent(
     sf->inter_sf.prune_inter_modes_if_skippable = 1;
     sf->inter_sf.prune_ref_setup_and_warpmv = true;
     sf->inter_sf.prune_subblock_ref_frames = 2;
+    sf->inter_sf.wedge_error_bound_thresh = 80;
 
     sf->inter_sf.prune_inter_modes_based_on_tpl = boosted ? 0 : 3;
     // TODO(any): prune_comp_using_best_single_mode_ref introduces a large
@@ -1535,6 +1536,7 @@ static AVM_INLINE void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
   inter_sf->disable_wedge_search_var_thresh = 0;
   inter_sf->fast_wedge_sign_estimate = 0;
   inter_sf->prune_wedge_pred_diff_based = 0;
+  inter_sf->wedge_error_bound_thresh = 0;
   inter_sf->reuse_inter_intra_mode = 0;
   inter_sf->disable_sb_level_coeff_cost_upd = 0;
   inter_sf->disable_sb_level_mv_cost_upd = 0;
