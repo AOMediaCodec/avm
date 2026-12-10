@@ -613,6 +613,7 @@ void reallocate_sb_size_dependent_buffers(AV2_COMP *cpi) {
   av2_free_pmc(cpi->td.firstpass_ctx, num_planes);
   cpi->td.firstpass_ctx = NULL;
   alloc_compressor_data(cpi);
+  alloc_mb_mode_info_buffers(cpi);
   if (av2_alloc_above_context_buffers(&cm->above_contexts, cm->tiles.rows,
                                       cm->mi_params.mi_cols, num_planes)) {
     avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
@@ -694,6 +695,7 @@ void av2_setup_frame(AV2_COMP *cpi) {
     av2_free_pmc(cpi->td.firstpass_ctx, av2_num_planes(cm));
     cpi->td.firstpass_ctx = NULL;
     alloc_compressor_data(cpi);
+    alloc_mb_mode_info_buffers(cpi);
     if (av2_alloc_above_context_buffers(&cm->above_contexts, cm->tiles.rows,
                                         cm->mi_params.mi_cols,
                                         av2_num_planes(cm))) {
