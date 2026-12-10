@@ -518,14 +518,9 @@ static INLINE void init_encode_rd_sb(AV2_COMP *cpi, ThreadData *td,
   SB_INFO *sbi = xd->sbi;
 
   const SPEED_FEATURES *sf = &cpi->sf;
-  const int use_simple_motion_search =
-      (sf->part_sf.simple_motion_search_split ||
-       sf->part_sf.simple_motion_search_early_term_none ||
-       sf->part_sf.ml_early_term_after_part_split_level) &&
-      !frame_is_intra_only(cm);
   // Tree-level valid flags gate the motion search, so they must reset with the
-  // buffers.
-  if (use_simple_motion_search && !preserve_sms_cache) {
+  // buffers whenever any SMS pruning feature is active on this frame.
+  if (av2_use_simple_motion_search(cpi) && !preserve_sms_cache) {
     init_simple_motion_search_mvs(sms_root);
   }
   (void)sbi;

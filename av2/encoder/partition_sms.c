@@ -366,7 +366,7 @@ void av2_sms_unified_prune_horz(const AV2_COMP *cpi,
                                 SIMPLE_MOTION_DATA_TREE *sms_tree,
                                 PartitionSearchState *part_search_state) {
   if (!sms_tree || !sms_tree->sms_unified_valid) return;
-  if (cpi->is_screen_content_type) return;
+  if (frame_is_intra_only(&cpi->common) || cpi->is_screen_content_type) return;
 
   const float *probs = sms_tree->sms_unified_probs;
   const int slot = sms_bsize_slot(sms_tree->block_size);
@@ -414,7 +414,7 @@ void av2_sms_unified_prune_vert(const AV2_COMP *cpi, const MACROBLOCK *x,
                                 SIMPLE_MOTION_DATA_TREE *sms_tree,
                                 PartitionSearchState *part_search_state) {
   if (!sms_tree || !sms_tree->sms_unified_valid) return;
-  if (cpi->is_screen_content_type) return;
+  if (frame_is_intra_only(&cpi->common) || cpi->is_screen_content_type) return;
 
   const float *probs = sms_tree->sms_unified_probs;
   const int slot = sms_bsize_slot(sms_tree->block_size);

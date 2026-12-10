@@ -546,12 +546,14 @@ void av2_prune_partitions_before_search(
     av2_sms_unified_compute(cpi, x, sms_tree, mi_row, mi_col, bsize);
   }
 
-  if (cpi->sf.part_sf.sms_unified_prune_horz && sms_tree) {
-    av2_sms_unified_prune_horz(cpi, sms_tree, partition_search_state);
-  }
+  if (!frame_is_intra_only(cm) && sms_tree) {
+    if (cpi->sf.part_sf.sms_unified_prune_horz) {
+      av2_sms_unified_prune_horz(cpi, sms_tree, partition_search_state);
+    }
 
-  if (cpi->sf.part_sf.sms_unified_prune_vert && sms_tree) {
-    av2_sms_unified_prune_vert(cpi, x, sms_tree, partition_search_state);
+    if (cpi->sf.part_sf.sms_unified_prune_vert) {
+      av2_sms_unified_prune_vert(cpi, x, sms_tree, partition_search_state);
+    }
   }
 
   // Use simple motion search to prune out split or non-split partitions. This

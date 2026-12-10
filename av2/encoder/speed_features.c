@@ -1208,7 +1208,9 @@ static void sync_rt_bru_seq_params(AV2_COMP *cpi) {
       seq_params->tile_params.allow_tile_info_change =
           !(oxcf->resize_cfg.resize_mode == RESIZE_NONE ||
             oxcf->tile_cfg.tile_width_count == 0 ||
-            oxcf->tile_cfg.tile_height_count == 0);
+            oxcf->tile_cfg.tile_height_count == 0) ||
+          (is_dynamic_resize_mode(oxcf->resize_cfg.resize_mode) &&
+           oxcf->tile_cfg.tile_columns > 0);
     }
   }
 }
