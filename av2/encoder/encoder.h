@@ -1735,7 +1735,7 @@ typedef struct ThreadData {
   SIMPLE_MOTION_DATA_TREE *sms_root;
   struct SimpleMotionDataBufs *sms_bufs;
   BLOCK_SIZE sb_size;
-  uint32_t *hash_value_buffer[2][2];
+  uint32_t *hash_value_buffer[2];
   PALETTE_BUFFER *palette_buffer;
   CompoundTypeRdBuffers comp_rd_buffer;
   CONV_BUF_TYPE *tmp_conv_dst;

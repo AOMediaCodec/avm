@@ -1809,14 +1809,13 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
   int sb_mi_size = av2_get_sb_mi_size(cm);
 
   for (int x = 0; x < 2; x++)
-    for (int y = 0; y < 2; y++)
-      CHECK_MEM_ERROR(
-          cm, cpi->td.mb.intrabc_hash_info.hash_value_buffer[x][y],
-          (uint32_t *)avm_malloc(
-              AVM_BUFFER_SIZE_FOR_BLOCK_HASH *
-              sizeof(*cpi->td.mb.intrabc_hash_info.hash_value_buffer[0][0])));
+    CHECK_MEM_ERROR(
+        cm, cpi->td.mb.intrabc_hash_info.hash_value_buffer[x],
+        (uint32_t *)avm_malloc(
+            AVM_BUFFER_SIZE_FOR_BLOCK_HASH *
+            sizeof(*cpi->td.mb.intrabc_hash_info.hash_value_buffer[0])));
 
-  cpi->td.mb.intrabc_hash_info.g_crc_initialized = 0;
+  cpi->td.mb.intrabc_hash_info.crc_initialized = 0;
 
   CHECK_MEM_ERROR(cm, cpi->td.mb.mbmi_ext,
                   avm_calloc(sb_mi_size, sizeof(*cpi->td.mb.mbmi_ext)));
@@ -1962,10 +1961,8 @@ static AVM_INLINE void free_thread_data(AV2_COMP *cpi) {
     thread_data->td->temp_coeff_buf = NULL;
     avm_free(thread_data->td->mb.inter_modes_info);
     for (int x = 0; x < 2; x++) {
-      for (int y = 0; y < 2; y++) {
-        avm_free(thread_data->td->hash_value_buffer[x][y]);
-        thread_data->td->hash_value_buffer[x][y] = NULL;
-      }
+      avm_free(thread_data->td->hash_value_buffer[x]);
+      thread_data->td->hash_value_buffer[x] = NULL;
     }
     avm_free(thread_data->td->counts);
     avm_free(thread_data->td->mbmi_ext);

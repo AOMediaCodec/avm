@@ -13,6 +13,8 @@
 #ifndef AVM_AV2_ENCODER_ETHREAD_H_
 #define AVM_AV2_ENCODER_ETHREAD_H_
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -96,6 +98,8 @@ void av2_enc_loop_filter_tip_frame(AV2_COMP *cpi, int plane_start,
 // is the same for any number of threads.
 int64_t av2_enc_tip_sse(AV2_COMP *cpi, const YV12_BUFFER_CONFIG *src,
                         const YV12_BUFFER_CONFIG *rec, int include_chroma);
+
+bool av2_build_intrabc_hash_tables_mt(struct AV2_COMP *cpi, int num_workers);
 
 #ifdef __cplusplus
 }  // extern "C"
