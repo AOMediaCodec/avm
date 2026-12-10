@@ -2001,6 +2001,243 @@ static int full_pixel_diamond(const FULLPEL_MV start_mv,
   return bestsme;
 }
 
+// Computes the raw (unshifted) SAD threshold corresponding to best_sad.
+static INLINE uint32_t compute_raw_sad_thresh(unsigned int best_sad,
+                                              int is_skip_sad, int bd_shift) {
+  if (!is_skip_sad) {
+    if (best_sad >= (UINT32_MAX >> bd_shift)) return UINT32_MAX;
+    return best_sad << bd_shift;
+  }
+  if (bd_shift == 0) {
+    return (uint32_t)(((uint64_t)best_sad + 1) >> 1);
+  }
+  const int eff_shift = bd_shift - 1;
+  if (best_sad >= (UINT32_MAX >> eff_shift)) return UINT32_MAX;
+  return best_sad << eff_shift;
+}
+
+// Conservatively returns 1 only if every full-pel MV (mv_r, mv_c) in
+// [mv_r_min, mv_r_max] x [mv_c_min, mv_c_max] fails av2_enc_is_dv_valid().
+static int is_intrabc_chunk_wholly_invalid(const AV2_COMMON *cm,
+                                           const MACROBLOCKD *xd, int mi_row,
+                                           int mi_col, BLOCK_SIZE bsize,
+                                           int mib_size_log2, int mv_r_min,
+                                           int mv_r_max, int mv_c_min,
+                                           int mv_c_max) {
+  const int bw = block_size_wide[bsize];
+  const int bh = block_size_high[bsize];
+  const TileInfo *const tile = &xd->tile;
+  const int tile_top = tile->mi_row_start * MI_SIZE;
+  const int tile_left = tile->mi_col_start * MI_SIZE;
+  const int tile_bottom = tile->mi_row_end * MI_SIZE;
+  const int tile_right = tile->mi_col_end * MI_SIZE;
+
+  // Step A: Luma tile bounds.
+  mv_r_min = AVMMAX(mv_r_min, tile_top - mi_row * MI_SIZE);
+  mv_r_max = AVMMIN(mv_r_max, tile_bottom - mi_row * MI_SIZE - bh);
+  mv_c_min = AVMMAX(mv_c_min, tile_left - mi_col * MI_SIZE);
+  mv_c_max = AVMMIN(mv_c_max, tile_right - mi_col * MI_SIZE - bw);
+  if (mv_r_min > mv_r_max || mv_c_min > mv_c_max) return 1;
+
+  // Step B: Chroma tile bounds (mirrors av2_is_dv_valid()).
+  if (!cm->seq_params.enable_sdp || !frame_is_intra_only(cm)) {
+    if (xd->is_chroma_ref && av2_num_planes(cm) > 1) {
+      const struct macroblockd_plane *const pd = &xd->plane[1];
+      if (xd->mi && xd->mi[0]) {
+        const CHROMA_REF_INFO *chroma_ref_info = &xd->mi[0]->chroma_ref_info;
+        mv_c_min =
+            AVMMAX(mv_c_min,
+                   tile_left - chroma_ref_info->mi_col_chroma_base * MI_SIZE);
+        mv_r_min = AVMMAX(
+            mv_r_min, tile_top - chroma_ref_info->mi_row_chroma_base * MI_SIZE);
+      } else {
+        if (bw < 8 && pd->subsampling_x)
+          mv_c_min = AVMMAX(mv_c_min, tile_left + 4 - mi_col * MI_SIZE);
+        if (bh < 8 && pd->subsampling_y)
+          mv_r_min = AVMMAX(mv_r_min, tile_top + 4 - mi_row * MI_SIZE);
+      }
+      if (mv_r_min > mv_r_max || mv_c_min > mv_c_max) return 1;
+    }
+  }
+
+  // Step C: rowmt_ibc_restrict wavefront bound (mirrors rowmt_dv_ready()).
+  const MACROBLOCK *const x =
+      (const MACROBLOCK *)((const char *)xd - offsetof(MACROBLOCK, e_mbd));
+  if (x->rowmt_ibc_restrict) {
+    const int sb_log2 = MI_SIZE_LOG2 + mib_size_log2;
+    const int cur_sb_row = (mi_row - tile->mi_row_start) >> mib_size_log2;
+    const int cur_sb_col = (mi_col - tile->mi_col_start) >> mib_size_log2;
+    const int y_top_max = (mi_row - tile->mi_row_start) * MI_SIZE + mv_r_max;
+    if ((y_top_max >> sb_log2) < cur_sb_row) {
+      const int y_bot_min =
+          (mi_row - tile->mi_row_start) * MI_SIZE + bh + mv_r_min + 2;
+      const int src_sb_row_min =
+          AVMMIN((y_bot_min - 1) >> sb_log2, cur_sb_row - 1);
+      const int d_max = cur_sb_row - src_sb_row_min;
+      const int x_right_min =
+          (mi_col - tile->mi_col_start) * MI_SIZE + bw + mv_c_min + 2;
+      if (x_right_min > ((cur_sb_col + d_max + 1) << sb_log2)) return 1;
+    }
+  }
+
+  // Step D: Local IntraBC range (mirrors av2_is_dv_in_local_range()).
+  int local_possible = 0;
+  if (cm->features.allow_local_intrabc && (bw <= 64 || bh <= 64)) {
+    int tmp_row = mi_row;
+    int tmp_col = mi_col;
+    int tmp_bh = bh;
+    int tmp_bw = bw;
+    if (!cm->seq_params.enable_sdp || !frame_is_intra_only(cm)) {
+      if (xd->is_chroma_ref && av2_num_planes(cm) > 1 && xd->mi && xd->mi[0]) {
+        const CHROMA_REF_INFO *chroma_ref_info = &xd->mi[0]->chroma_ref_info;
+        const BLOCK_SIZE bsize_base = chroma_ref_info->bsize_base;
+        tmp_row = chroma_ref_info->mi_row_chroma_base;
+        tmp_col = chroma_ref_info->mi_col_chroma_base;
+        tmp_bh = block_size_high[bsize_base];
+        tmp_bw = block_size_wide[bsize_base];
+      }
+    }
+    const int sb_size_log2 = mib_size_log2 + MI_SIZE_LOG2;
+    const int act_top_y = tmp_row * MI_SIZE;
+    const int act_left_x = tmp_col * MI_SIZE;
+    const int act_sb_row = act_top_y >> sb_size_log2;
+    const int act_sb_col = act_left_x >> sb_size_log2;
+    const int numLeftSB =
+        (INTRABC_BUFFER_NUM * (1 << (2 * INTRABC_BUFFER_SIZE_LOG2)) +
+         (1 << (2 * sb_size_log2)) - 1) >>
+        (2 * sb_size_log2);
+    const int br_uncoded =
+        ((mv_c_min + tmp_bw) > 0) && ((mv_r_min + tmp_bh) > 0);
+    const int above_sb_row =
+        ((act_top_y + mv_r_max) >> sb_size_log2) < act_sb_row;
+    const int below_sb_row =
+        ((act_top_y + tmp_bh + mv_r_min - 1) >> sb_size_log2) > act_sb_row;
+    const int right_of_sb =
+        ((act_left_x + tmp_bw + mv_c_min - 1) >> sb_size_log2) > act_sb_col;
+    const int left_of_buf =
+        ((act_left_x + mv_c_max) >> sb_size_log2) < (act_sb_col - numLeftSB);
+    if (!br_uncoded && !above_sb_row && !below_sb_row && !right_of_sb &&
+        !left_of_buf) {
+      local_possible = 1;
+    }
+  }
+
+  // Step E: Global IntraBC range (only active on intra-only frames).
+  int global_possible = 0;
+  if (!local_possible && frame_is_intra_only(cm) &&
+      cm->features.allow_global_intrabc) {
+    const int max_mib_size = 1 << mib_size_log2;
+    const int active_sb_row = mi_row >> mib_size_log2;
+    const int active_sb64_col = mi_col >> mi_size_wide_log2[BLOCK_64X64];
+    const int sb_size = max_mib_size * MI_SIZE;
+    const int active_sb64_row =
+        (mi_row * MI_SIZE) >> (mi_size_high_log2[BLOCK_64X64] + MI_SIZE_LOG2);
+    const int is_bottom_left =
+        ((active_sb64_col & 0x01) == 0 && (active_sb64_row & 0x01) == 1);
+    const int sb_64_residual =
+        (sb_size == block_size_wide[BLOCK_128X128] && xd->mi && xd->mi[0] &&
+         xd->mi[0]->sb_root_partition_info == SB_HORZ_OR_QUAD_PARTITION)
+            ? (-1) * is_bottom_left
+            : 0;
+    const int total_sb64_per_row =
+        (((tile->mi_col_end - tile->mi_col_start - 1) >>
+          mi_size_high_log2[BLOCK_64X64]) +
+         1);
+    const int active_sb64 =
+        active_sb_row * total_sb64_per_row + active_sb64_col;
+    const int gradient = 1 + INTRABC_DELAY_SB64 +
+                         (sb_size > block_size_wide[BLOCK_64X64]) +
+                         2 * (sb_size > block_size_wide[BLOCK_128X128]);
+    const int min_src_sb_row = (mi_row * MI_SIZE + bh + mv_r_min - 1) >>
+                               (mib_size_log2 + MI_SIZE_LOG2);
+    const int min_src_sb64_col =
+        (mi_col * MI_SIZE + bw + mv_c_min - 1) >>
+        (mi_size_wide_log2[BLOCK_64X64] + MI_SIZE_LOG2);
+    const int max_wf_offset = gradient * (active_sb_row - min_src_sb_row);
+    const int min_src_sb64 =
+        min_src_sb_row * total_sb64_per_row + min_src_sb64_col;
+    if (min_src_sb_row <= active_sb_row &&
+        min_src_sb64 < active_sb64 - INTRABC_DELAY_SB64 - sb_64_residual &&
+        min_src_sb64_col < active_sb64_col - INTRABC_DELAY_SB64 -
+                               sb_64_residual + max_wf_offset) {
+      global_possible = 1;
+    }
+  }
+
+  return !local_possible && !global_possible;
+}
+
+// Searches one row of step-1 candidates using batched horizontal SADs.
+static INLINE void exhaustive_mesh_search_row_horiz(
+    const FULLPEL_MOTION_SEARCH_PARAMS *ms_params, const struct buf_2d *src,
+    const struct buf_2d *ref, int eff_src_stride, int eff_ref_stride, int bw,
+    int eff_height, int is_skip_sad, int bd_shift, FULLPEL_MV start_mv, int r,
+    int col_lo, int col_hi, const MV_COST_PARAMS *mv_cost_params,
+    unsigned int *best_sad, uint32_t *raw_thresh, FULLPEL_MV *best_mv,
+    FULLPEL_MV *second_best_mv) {
+  const FULLPEL_MV row_mv = { start_mv.row + r, start_mv.col };
+  const uint16_t *const ref_row = get_buf_from_fullmv(ref, &row_mv);
+  int c = col_lo;
+  int i;
+
+  for (; c + 7 <= col_hi; c += 8) {
+    uint32_t sads[8];
+    const uint32_t min_raw =
+        avm_highbd_sad_horiz_x8(src->buf, eff_src_stride, ref_row + c,
+                                eff_ref_stride, bw, eff_height, sads);
+    if (min_raw < *raw_thresh) {
+      for (i = 0; i < 8; ++i) {
+        const unsigned int sad =
+            is_skip_sad ? ((sads[i] << 1) >> bd_shift) : (sads[i] >> bd_shift);
+        if (sad < *best_sad) {
+          const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
+          if (update_mvs_and_sad(sad, &mv, mv_cost_params, best_sad,
+                                 /*raw_best_sad=*/NULL, best_mv,
+                                 second_best_mv)) {
+            *raw_thresh =
+                compute_raw_sad_thresh(*best_sad, is_skip_sad, bd_shift);
+          }
+        }
+      }
+    }
+  }
+
+  if (c + 3 <= col_hi) {
+    uint32_t sads[4];
+    const uint32_t min_raw =
+        avm_highbd_sad_horiz_x4(src->buf, eff_src_stride, ref_row + c,
+                                eff_ref_stride, bw, eff_height, sads);
+    if (min_raw < *raw_thresh) {
+      for (i = 0; i < 4; ++i) {
+        const unsigned int sad =
+            is_skip_sad ? ((sads[i] << 1) >> bd_shift) : (sads[i] >> bd_shift);
+        if (sad < *best_sad) {
+          const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
+          if (update_mvs_and_sad(sad, &mv, mv_cost_params, best_sad,
+                                 /*raw_best_sad=*/NULL, best_mv,
+                                 second_best_mv)) {
+            *raw_thresh =
+                compute_raw_sad_thresh(*best_sad, is_skip_sad, bd_shift);
+          }
+        }
+      }
+    }
+    c += 4;
+  }
+
+  if (c <= col_hi) {
+    for (i = 0; i < col_hi - c; ++i) {
+      const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
+      unsigned int sad = get_mvpred_sad(
+          ms_params, src, get_buf_from_fullmv(ref, &mv), ref->stride);
+      if (update_mvs_and_sad(sad, &mv, mv_cost_params, best_sad,
+                             /*raw_best_sad=*/NULL, best_mv, second_best_mv)) {
+        *raw_thresh = compute_raw_sad_thresh(*best_sad, is_skip_sad, bd_shift);
+      }
+    }
+  }
+}
+
 // Exhaustive motion search around a given centre position with a given
 // step size.
 static int exhaustive_mesh_search(FULLPEL_MV start_mv,
@@ -2045,6 +2282,18 @@ static int exhaustive_mesh_search(FULLPEL_MV start_mv,
   end_row = AVMMIN(range, ms_params->mv_limits.row_max - start_mv.row);
   end_col = AVMMIN(range, ms_params->mv_limits.col_max - start_mv.col);
 
+  const int is_skip_sad = (ms_params->vfp->sdsx4df != NULL &&
+                           ms_params->sdx4df == ms_params->vfp->sdsx4df);
+  const int use_horiz_sad =
+      (step == 1 && ms_params->xd != NULL &&
+       (ms_params->sdx4df == ms_params->vfp->sdx4df || is_skip_sad));
+  const int bw = block_size_wide[ms_params->bsize];
+  const int bh = block_size_high[ms_params->bsize];
+  const int eff_height = is_skip_sad ? (bh >> 1) : bh;
+  const int eff_src_stride = is_skip_sad ? (src->stride << 1) : src->stride;
+  const int eff_ref_stride = is_skip_sad ? (ref_stride << 1) : ref_stride;
+  const int bd_shift = use_horiz_sad ? (ms_params->xd->bd - 8) : 0;
+
   if (ms_params->is_intra_mode && ms_params->cm->features.allow_local_intrabc) {
     int part_size = 65;
     int part_start_row;
@@ -2059,7 +2308,25 @@ static int exhaustive_mesh_search(FULLPEL_MV start_mv,
       for (part_start_col = start_col; part_start_col <= end_col;
            part_start_col += part_size) {
         part_end_col = AVMMIN(part_start_col + part_size - 1, end_col);
+        if (second_best_mv == NULL &&
+            is_intrabc_chunk_wholly_invalid(
+                ms_params->cm, ms_params->xd, ms_params->mi_row,
+                ms_params->mi_col, ms_params->bsize, ms_params->mib_size_log2,
+                start_mv.row + part_start_row, start_mv.row + part_end_row,
+                start_mv.col + part_start_col, start_mv.col + part_end_col)) {
+          continue;
+        }
+        uint32_t raw_thresh =
+            compute_raw_sad_thresh(best_sad, is_skip_sad, bd_shift);
         for (r = part_start_row; r <= part_end_row; r += step) {
+          if (use_horiz_sad) {
+            exhaustive_mesh_search_row_horiz(
+                ms_params, src, ref, eff_src_stride, eff_ref_stride, bw,
+                eff_height, is_skip_sad, bd_shift, start_mv, r, part_start_col,
+                part_end_col, mv_cost_params, &best_sad, &raw_thresh, best_mv,
+                second_best_mv);
+            continue;
+          }
           for (c = part_start_col; c <= part_end_col; c += col_step) {
             // Step > 1 means we are not checking every location in this pass.
             if (step > 1) {
@@ -2127,7 +2394,15 @@ static int exhaustive_mesh_search(FULLPEL_MV start_mv,
     return best_sad;
   }
 
+  uint32_t raw_thresh = compute_raw_sad_thresh(best_sad, is_skip_sad, bd_shift);
   for (r = start_row; r <= end_row; r += step) {
+    if (use_horiz_sad) {
+      exhaustive_mesh_search_row_horiz(
+          ms_params, src, ref, eff_src_stride, eff_ref_stride, bw, eff_height,
+          is_skip_sad, bd_shift, start_mv, r, start_col, end_col,
+          mv_cost_params, &best_sad, &raw_thresh, best_mv, second_best_mv);
+      continue;
+    }
     for (c = start_col; c <= end_col; c += col_step) {
       // Step > 1 means we are not checking every location in this pass.
       if (step > 1) {

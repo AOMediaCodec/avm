@@ -148,3 +148,33 @@ highbd_sadMxN(8, 64);
 highbd_sadMxN(64, 8);
 highbd_sadMxN(4, 64);
 highbd_sadMxN(64, 4);
+
+#if CONFIG_AV2_ENCODER
+// Computes SADs for 8 consecutive 1-pel horizontal offsets; returns the min.
+uint32_t avm_highbd_sad_horiz_x8_c(const uint16_t *src_ptr, int src_stride,
+                                   const uint16_t *ref_ptr, int ref_stride,
+                                   int width, int height, uint32_t *sad_array) {
+  uint32_t min_sad = UINT32_MAX;
+  for (int d = 0; d < 8; ++d) {
+    const uint32_t s =
+        highbd_sad(src_ptr, src_stride, ref_ptr + d, ref_stride, width, height);
+    sad_array[d] = s;
+    if (s < min_sad) min_sad = s;
+  }
+  return min_sad;
+}
+
+// Computes SADs for 4 consecutive 1-pel horizontal offsets; returns the min.
+uint32_t avm_highbd_sad_horiz_x4_c(const uint16_t *src_ptr, int src_stride,
+                                   const uint16_t *ref_ptr, int ref_stride,
+                                   int width, int height, uint32_t *sad_array) {
+  uint32_t min_sad = UINT32_MAX;
+  for (int d = 0; d < 4; ++d) {
+    const uint32_t s =
+        highbd_sad(src_ptr, src_stride, ref_ptr + d, ref_stride, width, height);
+    sad_array[d] = s;
+    if (s < min_sad) min_sad = s;
+  }
+  return min_sad;
+}
+#endif  // CONFIG_AV2_ENCODER
