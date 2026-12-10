@@ -917,19 +917,13 @@ static void clear_persistent_metadata(AV2Decoder *const pbi,
   }
 }
 
-// Records 'src' as the persistent metadata unit of its type.
-static void store_persistent_metadata(AV2Decoder *const pbi,
-                                      const avm_metadata_t *src) {
-  if (src->persistence_idc == AVM_NO_PERSISTENCE) return;
-  if (src->type >= NUM_OBU_METADATA_TYPES) return;
-
-  avm_metadata_t *const dst = avm_img_metadata_alloc(src->type, src->payload,
-                                                     src->sz, src->insert_flag);
-  if (!dst) return;
-  // avm_img_metadata_alloc() already deep-copies payload/sz/type above; only
-  // copy the remaining fields here. A whole-struct copy would alias dst's
-  // freshly allocated payload pointer to src's, leaking the former and
-  // risking a double free.
+// Copies persistence-related fields from 'src' to 'dst'. Does not touch
+// payload/sz/type/insert_flag; a whole-struct copy would instead alias
+// dst's payload pointer to src's, leaking dst's own allocation and risking
+// a double free, so callers must have already set those fields separately
+// (e.g. via avm_img_metadata_alloc()/avm_img_add_metadata()).
+void avm_copy_metadata_persistence_fields(avm_metadata_t *dst,
+                                          const avm_metadata_t *src) {
   dst->is_suffix = src->is_suffix;
   dst->necessity_idc = src->necessity_idc;
   dst->application_id = src->application_id;
@@ -940,6 +934,18 @@ static void store_persistent_metadata(AV2Decoder *const pbi,
   memcpy(dst->mlayer_map, src->mlayer_map, sizeof(dst->mlayer_map));
   dst->mlayer_id = src->mlayer_id;
   dst->tlayer_id = src->tlayer_id;
+}
+
+// Records 'src' as the persistent metadata unit of its type.
+static void store_persistent_metadata(AV2Decoder *const pbi,
+                                      const avm_metadata_t *src) {
+  if (src->persistence_idc == AVM_NO_PERSISTENCE) return;
+  if (src->type >= NUM_OBU_METADATA_TYPES) return;
+
+  avm_metadata_t *const dst = avm_img_metadata_alloc(src->type, src->payload,
+                                                     src->sz, src->insert_flag);
+  if (!dst) return;
+  avm_copy_metadata_persistence_fields(dst, src);
 
   avm_img_metadata_free(pbi->persistent_metadata[src->type]);
   pbi->persistent_metadata[src->type] = dst;

@@ -1322,16 +1322,7 @@ static void apply_persistent_metadata_to_img(AV2Decoder *pbi,
                              persisted->sz, persisted->insert_flag) == 0) {
       avm_metadata_t *const copy =
           img->metadata->metadata_array[img->metadata->sz - 1];
-      copy->is_suffix = persisted->is_suffix;
-      copy->necessity_idc = persisted->necessity_idc;
-      copy->application_id = persisted->application_id;
-      copy->priority = persisted->priority;
-      copy->persistence_idc = persisted->persistence_idc;
-      copy->layer_idc = persisted->layer_idc;
-      copy->xlayer_map = persisted->xlayer_map;
-      memcpy(copy->mlayer_map, persisted->mlayer_map, sizeof(copy->mlayer_map));
-      copy->mlayer_id = persisted->mlayer_id;
-      copy->tlayer_id = persisted->tlayer_id;
+      avm_copy_metadata_persistence_fields(copy, persisted);
     }
   }
 }
