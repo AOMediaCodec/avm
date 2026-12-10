@@ -893,6 +893,8 @@ static void alloc_read_metadata(AV2Decoder *const pbi,
     avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
                        "Error allocating metadata");
   }
+  metadata->mlayer_id = (uint8_t)cm->mlayer_id;
+  metadata->tlayer_id = (uint8_t)cm->tlayer_id;
   avm_metadata_t **metadata_array =
       (avm_metadata_t **)realloc(pbi->metadata->metadata_array,
                                  (pbi->metadata->sz + 1) * sizeof(metadata));
@@ -904,6 +906,49 @@ static void alloc_read_metadata(AV2Decoder *const pbi,
   pbi->metadata->metadata_array = metadata_array;
   pbi->metadata->metadata_array[pbi->metadata->sz] = metadata;
   pbi->metadata->sz++;
+}
+
+// Clears the persistent metadata unit of type 'type', if any.
+static void clear_persistent_metadata(AV2Decoder *const pbi,
+                                      OBU_METADATA_TYPE type) {
+  if (type < NUM_OBU_METADATA_TYPES) {
+    avm_img_metadata_free(pbi->persistent_metadata[type]);
+    pbi->persistent_metadata[type] = NULL;
+  }
+}
+
+// Copies persistence-related fields from 'src' to 'dst'. Does not touch
+// payload/sz/type/insert_flag; a whole-struct copy would instead alias
+// dst's payload pointer to src's, leaking dst's own allocation and risking
+// a double free, so callers must have already set those fields separately
+// (e.g. via avm_img_metadata_alloc()/avm_img_add_metadata()).
+void avm_copy_metadata_persistence_fields(avm_metadata_t *dst,
+                                          const avm_metadata_t *src) {
+  dst->is_suffix = src->is_suffix;
+  dst->necessity_idc = src->necessity_idc;
+  dst->application_id = src->application_id;
+  dst->priority = src->priority;
+  dst->persistence_idc = src->persistence_idc;
+  dst->layer_idc = src->layer_idc;
+  dst->xlayer_map = src->xlayer_map;
+  memcpy(dst->mlayer_map, src->mlayer_map, sizeof(dst->mlayer_map));
+  dst->mlayer_id = src->mlayer_id;
+  dst->tlayer_id = src->tlayer_id;
+}
+
+// Records 'src' as the persistent metadata unit of its type.
+static void store_persistent_metadata(AV2Decoder *const pbi,
+                                      const avm_metadata_t *src) {
+  if (src->persistence_idc == AVM_NO_PERSISTENCE) return;
+  if (src->type >= NUM_OBU_METADATA_TYPES) return;
+
+  avm_metadata_t *const dst = avm_img_metadata_alloc(src->type, src->payload,
+                                                     src->sz, src->insert_flag);
+  if (!dst) return;
+  avm_copy_metadata_persistence_fields(dst, src);
+
+  avm_img_metadata_free(pbi->persistent_metadata[src->type]);
+  pbi->persistent_metadata[src->type] = dst;
 }
 
 // On failure, calls avm_internal_error() and does not return.
@@ -1478,7 +1523,9 @@ static size_t read_metadata_obu(AV2Decoder *pbi, const uint8_t *data, size_t sz,
       return 0;
     }
     bytes_read += muh_size;
-    if (!metadata.cancel_flag) {
+    if (metadata.cancel_flag) {
+      clear_persistent_metadata(pbi, (OBU_METADATA_TYPE)metadata.type);
+    } else {
       if (sz - bytes_read < metadata.sz) {
         cm->error.error_code = AVM_CODEC_CORRUPT_FRAME;
         return 0;
@@ -1486,6 +1533,20 @@ static size_t read_metadata_obu(AV2Decoder *pbi, const uint8_t *data, size_t sz,
       const size_t mup_size =
           read_metadata_unit_payload(pbi, data + bytes_read, &metadata);
       bytes_read += mup_size;
+
+      if (pbi->metadata && pbi->metadata->sz > 0) {
+        avm_metadata_t *const last_metadata =
+            pbi->metadata->metadata_array[pbi->metadata->sz - 1];
+        if (last_metadata && last_metadata->type == metadata.type) {
+          last_metadata->layer_idc = metadata.layer_idc;
+          last_metadata->persistence_idc = metadata.persistence_idc;
+          last_metadata->priority = metadata.priority;
+          last_metadata->xlayer_map = metadata.xlayer_map;
+          memcpy(last_metadata->mlayer_map, metadata.mlayer_map,
+                 sizeof(last_metadata->mlayer_map));
+          store_persistent_metadata(pbi, last_metadata);
+        }
+      }
     }
   }
 
@@ -1535,7 +1596,10 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
   // Increase the type_length by 1 byte since there is one prefix byte added
   // before the type
   ++type_length;
-  if (muh_cancel_flag) return sz;
+  if (muh_cancel_flag) {
+    clear_persistent_metadata(pbi, metadata_type);
+    return sz;
+  }
 
   // Update the metadata with the header fields we read
   if (pbi->metadata && pbi->metadata->sz > 0) {
@@ -1546,6 +1610,7 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
       last_metadata->layer_idc = muh_layer_idc;
       last_metadata->cancel_flag = muh_cancel_flag;
       last_metadata->persistence_idc = muh_persistence_idc;
+      store_persistent_metadata(pbi, last_metadata);
     }
   }
 
@@ -1573,6 +1638,7 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
         last_metadata->layer_idc = muh_layer_idc;
         last_metadata->cancel_flag = muh_cancel_flag;
         last_metadata->persistence_idc = muh_persistence_idc;
+        store_persistent_metadata(pbi, last_metadata);
       }
     }
     return sz;
@@ -1593,6 +1659,7 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
         last_metadata->layer_idc = muh_layer_idc;
         last_metadata->cancel_flag = muh_cancel_flag;
         last_metadata->persistence_idc = muh_persistence_idc;
+        store_persistent_metadata(pbi, last_metadata);
       }
     }
     return sz;
@@ -1613,6 +1680,7 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
         last_metadata->layer_idc = muh_layer_idc;
         last_metadata->cancel_flag = muh_cancel_flag;
         last_metadata->persistence_idc = muh_persistence_idc;
+        store_persistent_metadata(pbi, last_metadata);
       }
     }
     return sz;
@@ -1660,6 +1728,7 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
         last_metadata->layer_idc = muh_layer_idc;
         last_metadata->cancel_flag = muh_cancel_flag;
         last_metadata->persistence_idc = muh_persistence_idc;
+        store_persistent_metadata(pbi, last_metadata);
       }
     }
   } else if (metadata_type == OBU_METADATA_TYPE_ICC_PROFILE) {

@@ -446,7 +446,19 @@ typedef struct AV2Decoder {
 #endif
 
   AV2DecRowMTInfo frame_row_mt_info;
+  // Metadata units parsed from OBU_METADATA_SHORT/OBU_METADATA_GROUP OBUs
+  // in the current temporal unit only. Rebuilt every temporal unit; does
+  // not persist across frames.
   avm_metadata_array_t *metadata;
+  // The currently in-force persistent metadata unit for each metadata type,
+  // indexed by type. Updated by store_persistent_metadata() when a newly
+  // parsed unit in 'metadata' has persistence_idc != AVM_NO_PERSISTENCE, and
+  // cleared by clear_persistent_metadata() on muh_cancel_flag. Unlike
+  // 'metadata', entries here persist across temporal units until replaced or
+  // cancelled, and are what apply_persistent_metadata_to_img() tests against
+  // the temporal/multi-layer/combined persistence rules when assembling the
+  // output image's metadata.
+  avm_metadata_t *persistent_metadata[NUM_OBU_METADATA_TYPES];
 
   int context_update_tile_id;
   int skip_loop_filter;
