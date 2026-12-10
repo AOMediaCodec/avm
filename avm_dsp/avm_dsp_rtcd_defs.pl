@@ -550,6 +550,12 @@ if (avm_config("CONFIG_AV2_ENCODER") eq "yes") {
   specialize qw/avm_highbd_sad_skip_4x64x4d  sse2/;
   specialize qw/avm_highbd_sad_skip_64x4x4d  avx2/;
 
+  # Horizontal SAD for 8 or 4 consecutive 1-pel offsets; returns the min SAD.
+  add_proto qw/uint32_t/, "avm_highbd_sad_horiz_x8", "const uint16_t *src_ptr, int src_stride, const uint16_t *ref_ptr, int ref_stride, int width, int height, uint32_t *sad_array";
+  specialize qw/avm_highbd_sad_horiz_x8 avx2/;
+  add_proto qw/uint32_t/, "avm_highbd_sad_horiz_x4", "const uint16_t *src_ptr, int src_stride, const uint16_t *ref_ptr, int ref_stride, int width, int height, uint32_t *sad_array";
+  specialize qw/avm_highbd_sad_horiz_x4 avx2/;
+
   #
   # Avg
   #
