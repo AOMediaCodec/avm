@@ -123,7 +123,7 @@ static INLINE uint32_t get_block_residue_hash(MACROBLOCK *x, BLOCK_SIZE bsize) {
   const int cols = block_size_wide[bsize];
   const int16_t *diff = x->plane[0].src_diff;
   const uint32_t hash =
-      av2_get_crc32c_value(&x->txfm_search_info.mb_rd_record.crc_calculator,
+      av2_get_crc32c_value(&x->txfm_search_info.mb_rd_record->crc_calculator,
                            (uint8_t *)diff, 2 * rows * cols);
   return (hash << 5) + bsize;
 }
@@ -2631,7 +2631,7 @@ static void search_tx_type(const AV2_COMP *cpi, MACROBLOCK *x, int plane,
   int tx_cache_hit = 0;
   TX_TYPE tx_cache_winner = MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(DCT_DCT);
   if (tx_sf->use_tx_result_cache && plane == AVM_PLANE_Y && !dc_only_blk) {
-    tx_cache = &x->txfm_search_info.tx_result_cache;
+    tx_cache = x->txfm_search_info.tx_result_cache;
     const int diff_stride = block_size_wide[plane_bsize];
     const int16_t *const residual =
         x->plane[AVM_PLANE_Y].src_diff +
@@ -4311,7 +4311,7 @@ void av2_pick_recursive_tx_size_type_yrd(const AV2_COMP *cpi, MACROBLOCK *x,
   const int n4 = bsize_to_num_blk(bsize);
   if (is_mb_rd_hash_enabled) {
     hash = get_block_residue_hash(x, bsize);
-    mb_rd_record = &x->txfm_search_info.mb_rd_record;
+    mb_rd_record = x->txfm_search_info.mb_rd_record;
     const int match_index = find_mb_rd_info(mb_rd_record, ref_best_rd, hash);
     if (match_index != -1) {
       MB_RD_INFO *tx_rd_info = &mb_rd_record->tx_rd_info[match_index];
@@ -4386,7 +4386,7 @@ void av2_pick_uniform_tx_size_type_yrd(const AV2_COMP *const cpi, MACROBLOCK *x,
         (mi_col + mi_size_wide[bs] < xd->tile.mi_col_end);
     if (within_border) {
       hash = get_block_residue_hash(x, bs);
-      mb_rd_record = &x->txfm_search_info.mb_rd_record;
+      mb_rd_record = x->txfm_search_info.mb_rd_record;
       const int match_index = find_mb_rd_info(mb_rd_record, ref_best_rd, hash);
       if (match_index != -1) {
         MB_RD_INFO *tx_rd_info = &mb_rd_record->tx_rd_info[match_index];

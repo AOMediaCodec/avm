@@ -1429,6 +1429,34 @@ void av2_change_config(struct AV2_COMP *cpi, const AV2EncoderConfig *oxcf) {
         avm_memalign(32,
                      MAX_MIB_SQUARE * sizeof(*x->resi_stat_txb_entropy_ctx)));
   }
+  if (cpi->td.nmv_joint_shell_cost == NULL) {
+    CHECK_MEM_ERROR(
+        cm, cpi->td.nmv_joint_shell_cost,
+        avm_calloc(NUM_MV_PRECISIONS, sizeof(*cpi->td.nmv_joint_shell_cost)));
+  }
+  x->mv_costs.nmv_joint_shell_cost = cpi->td.nmv_joint_shell_cost;
+  if (cpi->td.src_diff_buf == NULL) {
+    CHECK_MEM_ERROR(cm, cpi->td.src_diff_buf,
+                    avm_memalign(32, MAX_MB_PLANE * MAX_SB_SQUARE *
+                                         sizeof(*cpi->td.src_diff_buf)));
+  }
+  if (cpi->td.temp_coeff_buf == NULL) {
+    CHECK_MEM_ERROR(cm, cpi->td.temp_coeff_buf,
+                    avm_memalign(32, MAX_MB_PLANE * MAX_TX_SQUARE *
+                                         sizeof(*cpi->td.temp_coeff_buf)));
+  }
+  av2_bind_plane_scratch_bufs(&cpi->td);
+  if (cpi->td.mb_rd_record == NULL) {
+    CHECK_MEM_ERROR(cm, cpi->td.mb_rd_record,
+                    avm_calloc(1, sizeof(*cpi->td.mb_rd_record)));
+  }
+  x->txfm_search_info.mb_rd_record = cpi->td.mb_rd_record;
+  if (cpi->td.winner_mode_stats == NULL) {
+    CHECK_MEM_ERROR(
+        cm, cpi->td.winner_mode_stats,
+        avm_calloc(MAX_WINNER_MODE_COUNT, sizeof(*cpi->td.winner_mode_stats)));
+  }
+  x->winner_mode_stats = cpi->td.winner_mode_stats;
 
   av2_reset_segment_features(cm);
 
@@ -1918,6 +1946,20 @@ static AVM_INLINE void free_thread_data(AV2_COMP *cpi) {
     thread_data->td->resi_stat_bobs = NULL;
     avm_free(thread_data->td->resi_stat_txb_entropy_ctx);
     thread_data->td->resi_stat_txb_entropy_ctx = NULL;
+    avm_free(thread_data->td->nmv_joint_shell_cost);
+    thread_data->td->nmv_joint_shell_cost = NULL;
+    avm_free(thread_data->td->dv_joint_shell_cost);
+    thread_data->td->dv_joint_shell_cost = NULL;
+    avm_free(thread_data->td->tx_result_cache);
+    thread_data->td->tx_result_cache = NULL;
+    avm_free(thread_data->td->mb_rd_record);
+    thread_data->td->mb_rd_record = NULL;
+    avm_free(thread_data->td->winner_mode_stats);
+    thread_data->td->winner_mode_stats = NULL;
+    avm_free(thread_data->td->src_diff_buf);
+    thread_data->td->src_diff_buf = NULL;
+    avm_free(thread_data->td->temp_coeff_buf);
+    thread_data->td->temp_coeff_buf = NULL;
     avm_free(thread_data->td->mb.inter_modes_info);
     for (int x = 0; x < 2; x++) {
       for (int y = 0; y < 2; y++) {
