@@ -468,6 +468,9 @@ static AVM_INLINE void adjust_rdmult_tpl_model(AV2_COMP *cpi, MACROBLOCK *x,
     const int dr =
         av2_get_rdmult_delta(cpi, sb_size, mi_row, mi_col, orig_rdmult);
     x->rdmult = dr;
+    if (cpi->oxcf.rc_cfg.mode != AVM_Q) {
+      av2_set_error_per_bit(&x->mv_costs, dr);
+    }
   }
 }
 
@@ -2443,10 +2446,14 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
     // usage. Note objective delta_q and tpl eligible frames are only altref
     // frames currently.
     const GF_GROUP *gf_group = &cpi->gf_group;
-    if (cm->delta_q_info.delta_q_present_flag) {
-      if (deltaq_mode == DELTA_Q_OBJECTIVE &&
-          !is_frame_tpl_eligible(gf_group, gf_group->index))
-        cm->delta_q_info.delta_q_present_flag = 0;
+    if (cm->delta_q_info.delta_q_present_flag &&
+        deltaq_mode == DELTA_Q_OBJECTIVE) {
+      const int tpl_idx = gf_group->index;
+      const int tpl_valid = cpi->oxcf.algo_cfg.enable_tpl_model &&
+                            tpl_idx < MAX_TPL_FRAME_IDX &&
+                            cpi->tpl_data.tpl_frame[tpl_idx].is_valid &&
+                            is_frame_tpl_eligible(gf_group, tpl_idx);
+      if (!tpl_valid) cm->delta_q_info.delta_q_present_flag = 0;
     }
 
     // Reset delta_q_used flag
