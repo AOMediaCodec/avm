@@ -227,11 +227,11 @@ static AVM_INLINE void dealloc_compressor_data(AV2_COMP *cpi) {
   avm_free(cpi->td.mb.inter_modes_info);
   cpi->td.mb.inter_modes_info = NULL;
 
-  for (int i = 0; i < 2; i++)
-    for (int j = 0; j < 2; j++) {
-      avm_free(cpi->td.mb.intrabc_hash_info.hash_value_buffer[i][j]);
-      cpi->td.mb.intrabc_hash_info.hash_value_buffer[i][j] = NULL;
-    }
+  for (int i = 0; i < 2; i++) {
+    avm_free(cpi->td.mb.intrabc_hash_info.hash_value_buffer[i]);
+    cpi->td.mb.intrabc_hash_info.hash_value_buffer[i] = NULL;
+  }
+  av2_hash_tables_destroy(&cpi->td.mb.intrabc_hash_info);
 
   avm_free(cm->tpl_mvs);
   cm->tpl_mvs = NULL;
