@@ -1350,17 +1350,21 @@ static const int kResizeRdmultQ12[SCALE_NUMERATOR + 1] = { 4096, 3844, 3722,
 
 int av2_get_resize_qp_offset(int resize_scale_denom) {
   if (resize_scale_denom <= SCALE_NUMERATOR) return 0;
-  const int step =
-      AVMMIN(resize_scale_denom - SCALE_NUMERATOR, SCALE_NUMERATOR);
-  return kResizeQpOffset[step];
+  if (resize_scale_denom <= 2 * SCALE_NUMERATOR) {
+    return kResizeQpOffset[resize_scale_denom - SCALE_NUMERATOR];
+  }
+  const int d = AVMMIN(resize_scale_denom, RESIZE_DYN_MAX_DENOM);
+  const double area_ratio =
+      ((double)d * (double)d) / (double)(SCALE_NUMERATOR * SCALE_NUMERATOR);
+  return (int)rint(-12.0 * log2(area_ratio));
 }
 
 int av2_get_resize_qp_offset_hv(int resize_scale_denom_h,
                                 int resize_scale_denom_v) {
   const int dh =
-      clamp(resize_scale_denom_h, SCALE_NUMERATOR, 2 * SCALE_NUMERATOR);
+      clamp(resize_scale_denom_h, SCALE_NUMERATOR, RESIZE_DYN_MAX_DENOM);
   const int dv =
-      clamp(resize_scale_denom_v, SCALE_NUMERATOR, 2 * SCALE_NUMERATOR);
+      clamp(resize_scale_denom_v, SCALE_NUMERATOR, RESIZE_DYN_MAX_DENOM);
   if (dh == dv) return av2_get_resize_qp_offset(dh);
   const double area_ratio =
       ((double)dh * (double)dv) / (double)(SCALE_NUMERATOR * SCALE_NUMERATOR);
@@ -1369,17 +1373,25 @@ int av2_get_resize_qp_offset_hv(int resize_scale_denom_h,
 
 int av2_get_resize_rdmult_q12(int resize_scale_denom) {
   if (resize_scale_denom <= SCALE_NUMERATOR) return 4096;
-  const int step =
-      AVMMIN(resize_scale_denom - SCALE_NUMERATOR, SCALE_NUMERATOR);
-  return kResizeRdmultQ12[step];
+  if (resize_scale_denom <= 2 * SCALE_NUMERATOR) {
+    return kResizeRdmultQ12[resize_scale_denom - SCALE_NUMERATOR];
+  }
+  const int d = AVMMIN(resize_scale_denom, RESIZE_DYN_MAX_DENOM);
+  const double area_ratio =
+      ((double)d * (double)d) / (double)(SCALE_NUMERATOR * SCALE_NUMERATOR);
+  const double dq_exact = -12.0 * log2(area_ratio);
+  const int dq_int = (int)rint(dq_exact);
+  const double s = pow(1.0 / area_ratio, 0.25) *
+                   pow(2.0, -((double)dq_int - dq_exact) / 12.0);
+  return clamp((int)rint(4096.0 * s), 2048, 4096);
 }
 
 int av2_get_resize_rdmult_q12_hv(int resize_scale_denom_h,
                                  int resize_scale_denom_v) {
   const int dh =
-      clamp(resize_scale_denom_h, SCALE_NUMERATOR, 2 * SCALE_NUMERATOR);
+      clamp(resize_scale_denom_h, SCALE_NUMERATOR, RESIZE_DYN_MAX_DENOM);
   const int dv =
-      clamp(resize_scale_denom_v, SCALE_NUMERATOR, 2 * SCALE_NUMERATOR);
+      clamp(resize_scale_denom_v, SCALE_NUMERATOR, RESIZE_DYN_MAX_DENOM);
   if (dh == dv) return av2_get_resize_rdmult_q12(dh);
   const double area_ratio =
       ((double)dh * (double)dv) / (double)(SCALE_NUMERATOR * SCALE_NUMERATOR);
@@ -1413,8 +1425,8 @@ static int apply_resize_qp_offset(const AV2_COMP *cpi, int q, int *bottom_index,
     // linearly to 0 over q8_base in [210, 235] to prevent low-rate tail
     // overshoots at coarse QPs.
     if (dh != dv && q8_base < 235) {
-      const int dh_c = clamp(dh, SCALE_NUMERATOR, 2 * SCALE_NUMERATOR);
-      const int dv_c = clamp(dv, SCALE_NUMERATOR, 2 * SCALE_NUMERATOR);
+      const int dh_c = clamp(dh, SCALE_NUMERATOR, RESIZE_DYN_MAX_DENOM);
+      const int dv_c = clamp(dv, SCALE_NUMERATOR, RESIZE_DYN_MAX_DENOM);
       const double ar = (double)AVMMAX(dh_c, dv_c) / (double)AVMMIN(dh_c, dv_c);
       const double taper =
           (q8_base > 210) ? 1.0 - AVMMIN((double)(q8_base - 210) / 25.0, 1.0)
