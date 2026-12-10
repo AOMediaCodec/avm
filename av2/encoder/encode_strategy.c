@@ -33,6 +33,7 @@
 #include "av2/encoder/encoder.h"
 #include "av2/encoder/encode_strategy.h"
 #include "av2/encoder/encodeframe.h"
+#include "av2/encoder/encoder_alloc.h"
 #include "av2/encoder/firstpass.h"
 #include "av2/encoder/gop_structure.h"
 #include "av2/encoder/pass2_strategy.h"
@@ -1300,6 +1301,11 @@ int av2_encode_strategy(AV2_COMP *const cpi, size_t *const size,
     }
     return -1;
   }
+
+  // Allocate MI/SBI/mbmi_ext_info buffers once the encode stage begins so
+  // post-init controls (such as AVME_SET_CPUUSED) are already applied.
+  alloc_mb_mode_info_buffers(cpi);
+
   // Source may be changed if temporal filtered later.
   frame_input.source = &source->img;
   frame_input.last_source = last_source != NULL ? &last_source->img : NULL;

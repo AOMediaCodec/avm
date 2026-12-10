@@ -65,10 +65,10 @@ static AVM_INLINE void alloc_compressor_data(AV2_COMP *cpi) {
   TokenInfo *token_info = &cpi->token_info;
   cpi->alloc_width = cm->width;
   cpi->alloc_height = cm->height;
-  if (av2_alloc_context_buffers(cm, cm->width, cm->height, cpi->oxcf.speed)) {
-    avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
-                       "Failed to allocate context buffers");
-  }
+  // Setup mi_params here; actual MI/SBI/mbmi_ext_info buffer allocation is
+  // deferred to the encode stage via alloc_mb_mode_info_buffers().
+  CommonModeInfoParams *const mi_params = &cm->mi_params;
+  mi_params->set_mb_mi(mi_params, cm->width, cm->height, cpi->oxcf.speed);
 
   // One entry per 256x256 superblock; see wet_static_256_nearmv_only.
   const int sb256_mi_size = mi_size_wide[BLOCK_256X256];
@@ -85,8 +85,6 @@ static AVM_INLINE void alloc_compressor_data(AV2_COMP *cpi) {
 
   if (!is_stat_generation_stage(cpi)) {
     av2_alloc_txb_buf(cpi);
-
-    alloc_context_buffers_ext(cm, &cpi->mbmi_ext_info);
   }
 
   free_token_info(token_info);
@@ -120,6 +118,20 @@ static AVM_INLINE void alloc_compressor_data(AV2_COMP *cpi) {
       av2_alloc_pmc(cm, SHARED_PART, 0, 0, BLOCK_16X16, NULL, PARTITION_NONE, 0,
                     cm->seq_params.subsampling_x, cm->seq_params.subsampling_y,
                     &cpi->td.shared_coeff_buf);
+}
+
+// Allocate mode-info, superblock-info, and extended mode-info buffers at the
+// encode stage so post-init controls (such as AVME_SET_CPUUSED) take effect
+// before the first allocation.
+static AVM_INLINE void alloc_mb_mode_info_buffers(AV2_COMP *cpi) {
+  AV2_COMMON *const cm = &cpi->common;
+  if (av2_alloc_context_buffers(cm, cm->width, cm->height, cpi->oxcf.speed)) {
+    avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
+                       "Failed to allocate context buffers");
+  }
+  if (!is_stat_generation_stage(cpi)) {
+    alloc_context_buffers_ext(cm, &cpi->mbmi_ext_info);
+  }
 }
 
 static AVM_INLINE void realloc_segmentation_maps(AV2_COMP *cpi) {

@@ -246,18 +246,12 @@ static void update_frame_size(AV2_COMP *cpi) {
   AV2_COMMON *const cm = &cpi->common;
   MACROBLOCKD *const xd = &cpi->td.mb.e_mbd;
 
-  // We need to reallocate the context buffers here in case we need more mis or
-  // if we need more superblocks.
-  if (av2_alloc_context_buffers(cm, cm->width, cm->height, cpi->oxcf.speed)) {
-    avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
-                       "Failed to allocate context buffers");
-  }
-  av2_init_mi_buffers(&cm->mi_params);
+  // Setup mi_params here; actual MI/SBI/mbmi_ext_info buffer allocation is
+  // deferred to the encode stage via alloc_mb_mode_info_buffers().
+  CommonModeInfoParams *const mi_params = &cm->mi_params;
+  mi_params->set_mb_mi(mi_params, cm->width, cm->height, cpi->oxcf.speed);
 
   av2_init_macroblockd(cm, xd);
-
-  if (!is_stat_generation_stage(cpi))
-    alloc_context_buffers_ext(cm, &cpi->mbmi_ext_info);
 
   const BLOCK_SIZE sb_size = av2_select_sb_size(cpi);
   if (!cpi->seq_params_locked) {
@@ -2916,6 +2910,7 @@ int av2_set_size_literal(AV2_COMP *cpi, int width, int height) {
     }
   }
   update_frame_size(cpi);
+  alloc_mb_mode_info_buffers(cpi);
 
   return 0;
 }
