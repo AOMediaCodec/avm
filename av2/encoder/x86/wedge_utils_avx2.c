@@ -279,3 +279,51 @@ int64_t av2_wedge_init_delta_squares_avx2(int16_t *ds, const int16_t *r1,
   return ds_sum;
 #endif
 }
+
+static AVM_INLINE int64_t summary_4x64_avx2(const __m256i sum_4x64) {
+  int64_t sum;
+  const __m128i sum_2x64 = _mm_add_epi64(_mm256_castsi256_si128(sum_4x64),
+                                         _mm256_extracti128_si256(sum_4x64, 1));
+  const __m128i sum_1x64 = _mm_add_epi64(sum_2x64, _mm_srli_si128(sum_2x64, 8));
+  xx_storel_64(&sum, sum_1x64);
+  return sum;
+}
+
+static AVM_INLINE void summary_32_avx2(const __m256i *sum32, __m256i *sum) {
+  const __m256i sum0_4x64 =
+      _mm256_cvtepu32_epi64(_mm256_castsi256_si128(*sum32));
+  const __m256i sum1_4x64 =
+      _mm256_cvtepu32_epi64(_mm256_extracti128_si256(*sum32, 1));
+  const __m256i sum_4x64 = _mm256_add_epi64(sum0_4x64, sum1_4x64);
+  *sum = _mm256_add_epi64(*sum, sum_4x64);
+}
+
+void av2_wedge_headroom_sse_avx2(const int16_t *residual1,
+                                 const int16_t *diff10, int pels,
+                                 int64_t *sse) {
+  assert(pels % 16 == 0);
+  __m256i tot0 = _mm256_setzero_si256();
+  __m256i tot1 = tot0, tot2 = tot0;
+  int i = 0;
+  while (i < pels) {
+    const int end = (i + 128 < pels) ? i + 128 : pels;
+    __m256i err0 = _mm256_setzero_si256();
+    __m256i err1 = err0, errw = err0;
+    for (; i < end; i += 16) {
+      const __m256i res1 = _mm256_loadu_si256((const __m256i *)(residual1 + i));
+      const __m256i diff = _mm256_loadu_si256((const __m256i *)(diff10 + i));
+      const __m256i res0 = _mm256_add_epi16(res1, diff);
+      const __m256i res_min =
+          _mm256_min_epi16(_mm256_abs_epi16(res1), _mm256_abs_epi16(res0));
+      err0 = _mm256_add_epi32(err0, _mm256_madd_epi16(res0, res0));
+      err1 = _mm256_add_epi32(err1, _mm256_madd_epi16(res1, res1));
+      errw = _mm256_add_epi32(errw, _mm256_madd_epi16(res_min, res_min));
+    }
+    summary_32_avx2(&err0, &tot0);
+    summary_32_avx2(&err1, &tot1);
+    summary_32_avx2(&errw, &tot2);
+  }
+  sse[0] = summary_4x64_avx2(tot0);
+  sse[1] = summary_4x64_avx2(tot1);
+  sse[2] = summary_4x64_avx2(tot2);
+}

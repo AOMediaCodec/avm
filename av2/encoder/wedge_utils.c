@@ -148,3 +148,32 @@ int64_t av2_wedge_init_delta_squares_c(int16_t *ds, const int16_t *r1,
   }
   return ds_sum;
 }
+
+/**
+ * Function to estimate lowest possible wedge prediction mode error.
+ *
+ * residual1 = src - p1.
+ * diff10 = p1 - p0.
+ * implies, residual0 = src - p0 = residual1 + diff10.
+ *
+ * Computes,
+ *  sse[0] = sum residual0^2
+ *  sse[1] = sum residual1^2
+ *  sse[2] = sum min(|residual0|, |residual1|)^2
+ *
+ *  residual1, diff10 are contiguous.
+ */
+void av2_wedge_headroom_sse_c(const int16_t *residual1, const int16_t *diff10,
+                              int pels, int64_t *sse) {
+  av2_zero_array(sse, 3);
+  for (int i = 0; i < pels; ++i) {
+    const int res1 = residual1[i];
+    const int res0 = res1 + diff10[i];
+    const int res1_abs = abs(res1);
+    const int res0_abs = abs(res0);
+    const int res_min = AVMMIN(res0_abs, res1_abs);
+    sse[0] += (int64_t)res0 * res0;
+    sse[1] += (int64_t)res1 * res1;
+    sse[2] += (int64_t)res_min * res_min;
+  }
+}
