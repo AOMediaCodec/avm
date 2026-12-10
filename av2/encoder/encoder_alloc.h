@@ -321,6 +321,30 @@ static AVM_INLINE void dealloc_compressor_data(AV2_COMP *cpi) {
   cpi->td.mb.resi_stat_bobs = NULL;
   avm_free(cpi->td.mb.resi_stat_txb_entropy_ctx);
   cpi->td.mb.resi_stat_txb_entropy_ctx = NULL;
+  avm_free(cpi->td.nmv_joint_shell_cost);
+  cpi->td.nmv_joint_shell_cost = NULL;
+  cpi->td.mb.mv_costs.nmv_joint_shell_cost = NULL;
+  avm_free(cpi->td.dv_joint_shell_cost);
+  cpi->td.dv_joint_shell_cost = NULL;
+  cpi->td.mb.dv_costs.dv_joint_shell_cost = NULL;
+  av2_zero(cpi->td.mb.mv_costs.dv_joint_shell_cost);
+  avm_free(cpi->td.tx_result_cache);
+  cpi->td.tx_result_cache = NULL;
+  cpi->td.mb.txfm_search_info.tx_result_cache = NULL;
+  avm_free(cpi->td.mb_rd_record);
+  cpi->td.mb_rd_record = NULL;
+  cpi->td.mb.txfm_search_info.mb_rd_record = NULL;
+  avm_free(cpi->td.winner_mode_stats);
+  cpi->td.winner_mode_stats = NULL;
+  cpi->td.mb.winner_mode_stats = NULL;
+  avm_free(cpi->td.src_diff_buf);
+  cpi->td.src_diff_buf = NULL;
+  avm_free(cpi->td.temp_coeff_buf);
+  cpi->td.temp_coeff_buf = NULL;
+  for (int p = 0; p < MAX_MB_PLANE; ++p) {
+    cpi->td.mb.plane[p].src_diff = NULL;
+    cpi->td.mb.plane[p].temp_coeff = NULL;
+  }
 
 #if CONFIG_DENOISE
   if (cpi->denoise_and_model) {

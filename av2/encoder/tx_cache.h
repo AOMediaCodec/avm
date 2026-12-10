@@ -12,8 +12,9 @@
 
 // Transform search result cache.  An entry holds the transform type that won
 // for a key, plus the scope it was produced in so that entries from earlier
-// scopes are ignored and recycled instead of cleared.  The table is embedded
-// in TxfmSearchInfo, so it is per-thread and needs no allocation.
+// scopes are ignored and recycled instead of cleared.  The table is
+// heap-allocated on demand per ThreadData (referenced from TxfmSearchInfo)
+// when TX_SPEED_FEATURES::use_tx_result_cache is enabled.
 //
 // A scope is one superblock row of a tile (see av2_encode_sb_row()). It must
 // not be wider: each thread has its own table, and a superblock row is the

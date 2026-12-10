@@ -102,6 +102,14 @@ static const PRECISION_SET av2_mv_precision_sets[3] = {
       NUM_MV_PRECISIONS } },
 };
 
+static AVM_INLINE uint8_t
+av2_get_mv_precision_set(MvSubpelPrecision precision) {
+  assert(precision <= MV_PRECISION_ONE_EIGHTH_PEL);
+  return (uint8_t)(precision < MV_PRECISION_HALF_PEL
+                       ? 0
+                       : MV_PRECISION_ONE_EIGHTH_PEL - precision);
+}
+
 // Precision sets defined for intra block copy mode
 static const PRECISION_SET av2_intraBc_precision_sets = {
   NUM_ALLOWED_BV_PRECISIONS,

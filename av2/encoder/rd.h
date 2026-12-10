@@ -299,7 +299,7 @@ static INLINE uint32_t get_rd_opt_coeff_thresh(
 // Used to reset the state of tx/mb rd hash information
 static INLINE void reset_hash_records(TxfmSearchInfo *const txfm_info) {
   // Reset the state for use_mb_rd_hash
-  txfm_info->mb_rd_record.num = txfm_info->mb_rd_record.index_start = 0;
+  txfm_info->mb_rd_record->num = txfm_info->mb_rd_record->index_start = 0;
 }
 
 void av2_setup_pred_block(const MACROBLOCKD *xd,

@@ -473,6 +473,94 @@ AV2_INSTANTIATE_TEST_SUITE(AVxEncoderLrGdfThreadTest,
                            ::testing::Values(4, 5, 6), ::testing::Values(1),
                            ::testing::Values(1), ::testing::Values(0));
 
+// Checks that COST_UPD_TILE MV/IntraBC cost table copying in
+// prepare_enc_workers() gives bit-exact output across thread counts for both
+// tile-MT (1 vs 2 vs 4 threads) and row-MT (2 vs 4 threads).
+class AVxEncoderMvCostUpdTileThreadTest : public AVxEncoderLrGdfThreadTest {
+ protected:
+  void PreEncodeFrameHook(::libavm_test::VideoSource *video,
+                          ::libavm_test::Encoder *encoder) override {
+    if (!encoder_initialized_) {
+      encoder->Control(AV2E_SET_MV_COST_UPD_FREQ,
+                       static_cast<unsigned int>(COST_UPD_TILE));
+      encoder->Control(AV2E_SET_SUPERBLOCK_SIZE,
+                       static_cast<unsigned int>(AVM_SUPERBLOCK_SIZE_64X64));
+    }
+    AVxEncoderLrGdfThreadTest::PreEncodeFrameHook(video, encoder);
+  }
+
+  void DoMvCostUpdTileTest() {
+    ::libavm_test::YUVVideoSource video(
+        "desktop1.320_180.yuv", AVM_IMG_FMT_I420, 320, 180, 30, 1, 0, 4);
+    std::vector<size_t> ref_size_enc, size_enc_n;
+    std::vector<std::string> ref_md5_enc, md5_enc_n;
+    std::vector<std::string> ref_md5_dec, md5_dec_n;
+    const int ref_threads = row_mt_ ? 2 : 1;
+    ASSERT_NO_FATAL_FAILURE(EncodeWithThreads(
+        &video, ref_threads, &ref_size_enc, &ref_md5_enc, &ref_md5_dec));
+    ASSERT_FALSE(ref_md5_enc.empty());
+    for (int threads : { 2, 4 }) {
+      if (threads == ref_threads) continue;
+      ASSERT_NO_FATAL_FAILURE(EncodeWithThreads(&video, threads, &size_enc_n,
+                                                &md5_enc_n, &md5_dec_n));
+      ASSERT_EQ(ref_size_enc, size_enc_n) << "threads " << threads;
+      ASSERT_EQ(ref_md5_enc, md5_enc_n) << "threads " << threads;
+      ASSERT_EQ(ref_md5_dec, md5_dec_n) << "threads " << threads;
+    }
+  }
+};
+
+TEST_P(AVxEncoderMvCostUpdTileThreadTest, EncoderResultTest) {
+  DoMvCostUpdTileTest();
+}
+
+AV2_INSTANTIATE_TEST_SUITE(AVxEncoderMvCostUpdTileThreadTest,
+                           ::testing::Values(::libavm_test::kOnePassGood),
+                           ::testing::Values(6), ::testing::Values(1),
+                           ::testing::Values(0), ::testing::Values(0, 1));
+
+// Exercises the COST_UPD_TILE IntraBC dv_joint_shell_cost copy path in
+// prepare_enc_workers() in real-time screen-content mode.
+class AVxEncoderMvCostUpdTileRtThreadTest
+    : public AVxEncoderMvCostUpdTileThreadTest {
+ protected:
+  void SetUp() override {
+    ASSERT_EQ(AVM_CODEC_OK,
+              codec_->DefaultEncoderConfig(&cfg_, AVM_USAGE_REALTIME));
+    SetMode(encoding_mode_);
+    cfg_.g_usage = AVM_USAGE_REALTIME;
+    cfg_.g_lag_in_frames = 0;
+    cfg_.rc_end_usage = AVM_Q;
+    cfg_.enable_tcq = 0;
+  }
+
+  void PreEncodeFrameHook(::libavm_test::VideoSource * /*video*/,
+                          ::libavm_test::Encoder *encoder) override {
+    if (!encoder_initialized_) {
+      SetTileSize(encoder);
+      encoder->Control(AVME_SET_CPUUSED, set_cpu_used_);
+      encoder->Control(AV2E_SET_ROW_MT, row_mt_);
+      encoder->Control(AVME_SET_QP, 210);
+      encoder->Control(AV2E_SET_MV_COST_UPD_FREQ,
+                       static_cast<unsigned int>(COST_UPD_TILE));
+      encoder->Control(AV2E_SET_SUPERBLOCK_SIZE,
+                       static_cast<unsigned int>(AVM_SUPERBLOCK_SIZE_64X64));
+      encoder->Control(AV2E_SET_TUNE_CONTENT, AVM_CONTENT_SCREEN);
+      encoder->Control(AV2E_SET_ENABLE_INTRABC, 1);
+      encoder_initialized_ = true;
+    }
+  }
+};
+
+TEST_P(AVxEncoderMvCostUpdTileRtThreadTest, EncoderResultTest) {
+  DoMvCostUpdTileTest();
+}
+
+AV2_INSTANTIATE_TEST_SUITE(AVxEncoderMvCostUpdTileRtThreadTest,
+                           ::testing::Values(::libavm_test::kOnePassGood),
+                           ::testing::Values(7), ::testing::Values(1),
+                           ::testing::Values(0), ::testing::Values(0));
+
 // Test cpu_used 0, 1, 3 and 5.
 AV2_INSTANTIATE_TEST_SUITE(AVxEncoderThreadTestLarge,
                            ::testing::Values(::libavm_test::kTwoPassGood,

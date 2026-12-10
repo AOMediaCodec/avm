@@ -53,6 +53,9 @@ extern "C" {
 #define MAX_WINNER_MODE_COUNT_INTRA 2
 //! Number of inter winner modes kept
 #define MAX_WINNER_MODE_COUNT_INTER 2
+//! Maximum number of winner modes kept
+#define MAX_WINNER_MODE_COUNT \
+  AVMMAX(MAX_WINNER_MODE_COUNT_INTRA, MAX_WINNER_MODE_COUNT_INTER)
 
 //! Number of txfm hash records kept for the partition block.
 #define RD_RECORD_BUFFER_LEN 8
@@ -139,10 +142,12 @@ typedef struct {
  * This struct also stores the txfm buffers and quantizer settings.
  */
 typedef struct macroblock_plane {
-  //! Stores source - pred so the txfm can be computed later
-  DECLARE_ALIGNED(32, int16_t, src_diff[MAX_SB_SQUARE]);
-  //! Temporary buffer for primary transform coeffs
-  DECLARE_ALIGNED(32, int32_t, temp_coeff[4096]);
+  //! Stores source - pred so the txfm can be computed later (MAX_SB_SQUARE,
+  //! 32-byte aligned, owned by ThreadData::src_diff_buf).
+  int16_t *src_diff;
+  //! Temporary buffer for primary transform coeffs (MAX_TX_SQUARE entries,
+  //! 32-byte aligned, owned by ThreadData::temp_coeff_buf).
+  int32_t *temp_coeff;
   //! Pre-reordered IST input buffer; one slot per unique coeff8x8_mapping_idx
   //! value (IST_INPUT_BUF_SLOTS slots), cached across the STX kernel search
   //! loop to avoid redundant coefficient reordering for kernels sharing the
@@ -725,16 +730,16 @@ typedef struct {
    *   Since this operates on the partition block level, this can give us a
    *   whole txfm partition tree.
    */
-  //! Txfm hash record for the whole coding block.
-  MB_RD_RECORD mb_rd_record;
+  //! Txfm hash record for the whole coding block (owned by ThreadData).
+  MB_RD_RECORD *mb_rd_record;
 
   /*! \brief Transform search result cache.
    *
    * Superblock-row-scoped table of winning transform types, see tx_cache.h.
-   * Held by value so that it is per-thread and has this struct's lifetime;
-   * gated by TX_SPEED_FEATURES::use_tx_result_cache.
+   * Heap-allocated on demand per ThreadData and gated by
+   * TX_SPEED_FEATURES::use_tx_result_cache.
    */
-  TxCache tx_result_cache;
+  TxCache *tx_result_cache;
 
   /*! \brief Number of txb splits.
    *
@@ -1094,6 +1099,9 @@ typedef struct {
   /**@}*/
 } ModeCosts;
 
+/*! \brief Per-precision MV shell cost LUT row. */
+typedef int MvJointShellCost[(2 * MV_MAX) + 1];
+
 /*! \brief Holds mv costs for encoding and motion search.
  */
 typedef struct {
@@ -1111,8 +1119,10 @@ typedef struct {
    * Here are the entropy costs needed to encode a given mv.
    ****************************************************************************/
   /**@{*/
-  /*! costs to code mvd shell index. */
-  int nmv_joint_shell_cost[NUM_MV_PRECISIONS][(2 * MV_MAX) + 1];
+  /*! costs to code mvd shell index (NUM_MV_PRECISIONS rows, owned by
+   * ThreadData::nmv_joint_shell_cost; shared read-only across workers when
+   * cost_upd_freq.mv == COST_UPD_OFF). */
+  MvJointShellCost *nmv_joint_shell_cost;
 
   /*! costs to code col_mv_greater_flags. */
   int col_mv_greater_flags_costs[NUM_MV_PRECISIONS]
@@ -1149,8 +1159,10 @@ typedef struct {
 /*! \brief Holds mv costs for intrabc.
  */
 typedef struct {
-  /*! Costs for coding the joint shell. */
-  int dv_joint_shell_cost[NUM_MV_PRECISIONS][(2 * MV_MAX) + 1];
+  /*! Costs for coding the joint shell (NUM_MV_PRECISIONS rows, owned by
+   * ThreadData::dv_joint_shell_cost; shared read-only across workers when
+   * cost_upd_freq.mv == COST_UPD_OFF). */
+  MvJointShellCost *dv_joint_shell_cost;
 
   /*! Costs for coding the jgreater flags. */
   int dv_col_mv_greater_flags_costs[NUM_MV_PRECISIONS]
@@ -1551,8 +1563,7 @@ typedef struct macroblock {
    * In the second pass, we retry the winner modes with more thorough txfm
    * options.
    */
-  WinnerModeStats winner_mode_stats[AVMMAX(MAX_WINNER_MODE_COUNT_INTRA,
-                                           MAX_WINNER_MODE_COUNT_INTER)];
+  WinnerModeStats *winner_mode_stats;
   //! Tracks how many winner modes there are.
   int winner_mode_count;
 
@@ -1826,17 +1837,18 @@ static AVM_INLINE bool is_bsize_gt(BLOCK_SIZE bsize1, BLOCK_SIZE bsize2) {
 
 /*!\brief Reset the winner-mode bookkeeping without clearing the palette map.
  *
- * `av2_zero(x->winner_mode_stats)` clears 132,480 bytes, of which 131,072
- * Zeroing them costs 128 KB of memory traffic per mode search, at both call
- * sites, to initialise storage that is written before it is read.
+ * Clearing the full `x->winner_mode_stats` buffer (`MAX_WINNER_MODE_COUNT`
+ * entries) would zero `MAX_WINNER_MODE_COUNT * MAX_SB_SQUARE` bytes (128 KB)
+ * of `color_index_map` storage per mode search, at both call sites, even
+ * though it is written before it is read.
  *
  * Every other field is still cleared, field by field rather than by a span, so
  * that adding a member to WinnerModeStats produces a compile-time reminder
  * rather than a silently uninitialised field.
  */
 static INLINE void av2_reset_winner_mode_stats(MACROBLOCK *x) {
-  const int n =
-      (int)(sizeof(x->winner_mode_stats) / sizeof(x->winner_mode_stats[0]));
+  assert(x->winner_mode_stats != NULL);
+  const int n = MAX_WINNER_MODE_COUNT;
   for (int i = 0; i < n; ++i) {
     WinnerModeStats *const ws = &x->winner_mode_stats[i];
     av2_zero(ws->mbmi);

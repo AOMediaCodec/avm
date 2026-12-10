@@ -716,8 +716,9 @@ static AVM_INLINE void perform_two_partition_passes(
   // The transform search result cache is updated by the first pass too, which
   // would then narrow the search of the second pass. It is too large for
   // SB_FIRST_PASS_STATS, so back it up separately here (unit test only).
-  TxCache *const tx_cache = &td->mb.txfm_search_info.tx_result_cache;
+  TxCache *const tx_cache = td->mb.txfm_search_info.tx_result_cache;
   if (cpi->sf.tx_sf.use_tx_result_cache) {
+    assert(tx_cache != NULL);
     memcpy(&backup_ctx->tx_cache, tx_cache, sizeof(backup_ctx->tx_cache));
   }
   if (use_two_pass_search) {
@@ -746,7 +747,9 @@ static AVM_INLINE void perform_two_partition_passes(
   td->intrabc_used = stored_intrabc_used;
   td->deltaq_used = stored_deltaq_used;
   td->mb.e_mbd.current_base_qindex = stored_base_qindex;
-  memcpy(tx_cache, &backup_ctx->tx_cache, sizeof(*tx_cache));
+  if (cpi->sf.tx_sf.use_tx_result_cache) {
+    memcpy(tx_cache, &backup_ctx->tx_cache, sizeof(*tx_cache));
+  }
   avm_free(backup_ctx);
   if (use_two_pass_search) {
     perform_two_pass_partition_search(cpi, td, tile_data, tp, tp_chroma, mi_row,
@@ -1878,7 +1881,9 @@ void av2_encode_sb_row(AV2_COMP *cpi, ThreadData *td, int tile_row,
   // The transform search result cache is per-thread, so it must not carry
   // results across superblock rows: which rows a given thread encodes depends
   // on the number of threads, which would make the output depend on it too.
-  av2_tx_cache_new_scope(&td->mb.txfm_search_info.tx_result_cache);
+  if (td->mb.txfm_search_info.tx_result_cache != NULL) {
+    av2_tx_cache_new_scope(td->mb.txfm_search_info.tx_result_cache);
+  }
 
   encode_sb_row(cpi, td, this_tile, mi_row, &tok, &tok_chroma);
 
@@ -1921,7 +1926,7 @@ void av2_encode_tile(AV2_COMP *cpi, ThreadData *td, int tile_row,
     av2_cfl_init(&td->mb.e_mbd.cfl, &cm->seq_params);
 
   av2_crc32c_calculator_init(
-      &td->mb.txfm_search_info.mb_rd_record.crc_calculator);
+      &td->mb.txfm_search_info.mb_rd_record->crc_calculator);
 
   for (int mi_row = tile_info->mi_row_start; mi_row < tile_info->mi_row_end;
        mi_row += cm->mib_size) {
@@ -2598,6 +2603,16 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
         avm_free(is_block_same[k][j]);
       }
     }
+  }
+
+  if (cpi->sf.tx_sf.use_tx_result_cache) {
+    if (td->tx_result_cache == NULL) {
+      CHECK_MEM_ERROR(cm, td->tx_result_cache,
+                      avm_calloc(1, sizeof(*td->tx_result_cache)));
+    }
+    x->txfm_search_info.tx_result_cache = td->tx_result_cache;
+  } else {
+    x->txfm_search_info.tx_result_cache = NULL;
   }
 
   enc_row_mt->sync_read_ptr = av2_row_mt_sync_read_dummy;
