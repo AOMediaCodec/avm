@@ -81,4 +81,12 @@ void av2_read_color_info(int *color_description_idc, int *color_primaries,
                          int *matrix_coefficients, int *full_range_flag,
                          struct avm_read_bit_buffer *rb);
 
+// Copies persistence-related fields (is_suffix, necessity_idc,
+// application_id, priority, persistence_idc, layer_idc, xlayer_map,
+// mlayer_map, mlayer_id, tlayer_id) from 'src' to 'dst'. Does not touch
+// payload/sz/type/insert_flag, which callers are expected to have already
+// set via avm_img_metadata_alloc()/avm_img_add_metadata().
+void avm_copy_metadata_persistence_fields(avm_metadata_t *dst,
+                                          const avm_metadata_t *src);
+
 #endif  // AVM_AV2_DECODER_OBU_H_
