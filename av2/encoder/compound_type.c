@@ -248,6 +248,16 @@ static int64_t pick_interintra_wedge(const AV2_COMP *const cpi,
 
   avm_highbd_subtract_block(bh, bw, diff10, bw, p1, bw, p0, bw, xd->bd);
 
+  if (cpi->sf.inter_sf.wedge_error_bound_thresh) {
+    int64_t sse[3];
+    av2_wedge_headroom_sse(residual1, diff10, 1 << num_pels_log2_lookup[bsize],
+                           sse);
+    const int64_t sse_better = AVMMIN(sse[0], sse[1]);
+    if (100 * sse[2] > cpi->sf.inter_sf.wedge_error_bound_thresh * sse_better) {
+      return INT64_MAX;
+    }
+  }
+
   int8_t wedge_index = -1;
   int8_t wedge_sign = 0;
   int8_t boundary_index = -1;
@@ -371,6 +381,7 @@ static AVM_INLINE int64_t compute_best_wedge_interintra(
                                               bw);
     int64_t rd =
         pick_interintra_wedge(cpi, x, bsize, intrapred, tmp_buf_, residual1);
+    if (rd == INT64_MAX) continue;
     const int rate_overhead = interintra_mode_cost[mode] +
                               get_wedge_cost(mbmi->interintra_wedge_index, x);
     const int64_t total_rd = rd + RDCOST(x->rdmult, rate_overhead, 0);
@@ -480,6 +491,7 @@ static int handle_wedge_inter_intra_mode(
   *best_rd = compute_best_wedge_interintra(
       cpi, mbmi, xd, x, interintra_mode_cost, orig_dst, intrapred, tmp_buf,
       &best_mode, &best_wedge_index, &best_boundary_index, bsize);
+  if (*best_rd == INT64_MAX) return 0;
   mbmi->interintra_mode = best_mode;
   mbmi->interintra_wedge_index = best_wedge_index;
   mbmi->wedge_boundary_index = best_boundary_index;
@@ -823,6 +835,17 @@ static int64_t masked_compound_type_rd(
         ROUND_POWER_OF_TWO(sse, num_pels_log2_lookup[bsize]);
     // If two predictors are very similar, skip wedge compound mode search.
     if (mse < 8 || (!have_newmv_in_inter_mode(this_mode) && mse < 64)) {
+      *comp_model_rd_cur = INT64_MAX;
+      return INT64_MAX;
+    }
+  }
+  if (cpi->sf.inter_sf.wedge_error_bound_thresh &&
+      compound_type == COMPOUND_WEDGE) {
+    int64_t sse[3];
+    av2_wedge_headroom_sse(residual1, diff10, 1 << num_pels_log2_lookup[bsize],
+                           sse);
+    const int64_t sse_better = AVMMIN(sse[0], sse[1]);
+    if (100 * sse[2] > cpi->sf.inter_sf.wedge_error_bound_thresh * sse_better) {
       *comp_model_rd_cur = INT64_MAX;
       return INT64_MAX;
     }

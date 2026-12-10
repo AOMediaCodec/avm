@@ -18,6 +18,7 @@
 #include "config/av2_rtcd.h"
 
 #include "avm_dsp/avm_dsp_common.h"
+#include "avm_ports/avm_timer.h"
 
 #include "av2/common/enums.h"
 
@@ -407,6 +408,130 @@ INSTANTIATE_TEST_SUITE_P(AVX2, WedgeUtilsInitDeltaSquaresTest,
                          ::testing::Values(libavm_test::FuncParam<FInitDS>(
                              av2_wedge_init_delta_squares_c,
                              av2_wedge_init_delta_squares_avx2)));
+#endif  // HAVE_AVX2
+
+//////////////////////////////////////////////////////////////////////////////
+// av2_wedge_headroom_sse
+//////////////////////////////////////////////////////////////////////////////
+
+typedef void (*FHeadroomSse)(const int16_t *r1, const int16_t *d, int pels,
+                             int64_t *sse);
+typedef libavm_test::FuncParam<FHeadroomSse> TestFuncsFHeadroomSse;
+
+static const int kFdaSizes[][2] = {
+  { 8, 8 },   { 8, 16 },  { 16, 8 },  { 16, 16 }, { 16, 32 },
+  { 32, 16 }, { 32, 32 }, { 32, 64 }, { 64, 32 }, { 64, 64 },
+  { 8, 32 },  { 32, 8 },  { 16, 64 }, { 64, 16 },
+};
+static const int kNumFdaSizes =
+    static_cast<int>(sizeof(kFdaSizes) / sizeof(kFdaSizes[0]));
+static const int kFdaBitDepths[] = { 8, 10, 12 };
+static const int kNumFdaBitDepths =
+    static_cast<int>(sizeof(kFdaBitDepths) / sizeof(kFdaBitDepths[0]));
+static int FdaMaxRes(int bd) { return (1 << bd) - 1; }
+
+static int HeadroomPels(int k) { return kFdaSizes[k][0] * kFdaSizes[k][1]; }
+
+class WedgeUtilsHeadroomSseOptTest
+    : public FunctionEquivalenceTest<FHeadroomSse> {
+ protected:
+  static const int kIterations = 10000;
+
+  void CheckEquivalent(const int16_t *r1, const int16_t *d, int pels) {
+    int64_t sse_ref[3], sse_tst[3];
+    memset(sse_ref, 0x55, sizeof(sse_ref));
+    memset(sse_tst, 0x55, sizeof(sse_tst));
+    params_.ref_func(r1, d, pels, sse_ref);
+    ASM_REGISTER_STATE_CHECK(params_.tst_func(r1, d, pels, sse_tst));
+    for (int i = 0; i < 3; ++i) {
+      ASSERT_EQ(sse_ref[i], sse_tst[i]) << "sse " << i << " pels " << pels;
+    }
+  }
+};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WedgeUtilsHeadroomSseOptTest);
+
+TEST_P(WedgeUtilsHeadroomSseOptTest, RandomValues) {
+  DECLARE_ALIGNED(32, int16_t, r1[MAX_SB_SQUARE]);
+  DECLARE_ALIGNED(32, int16_t, d[MAX_SB_SQUARE]);
+
+  for (int iter = 0; iter < kIterations && !HasFatalFailure(); ++iter) {
+    const int pels = HeadroomPels(rng_(kNumFdaSizes));
+    const int bd = kFdaBitDepths[rng_(kNumFdaBitDepths)];
+    const int range = (iter & 1) ? FdaMaxRes(bd) : AVMMIN(40, FdaMaxRes(bd));
+    for (int i = 0; i < pels; ++i) {
+      const int e1 = rng_(2 * range + 1) - range;
+      const int e0 = rng_(2 * range + 1) - range;
+      r1[i] = e1;
+      d[i] = e0 - e1;
+    }
+    CheckEquivalent(r1, d, pels);
+  }
+}
+
+TEST_P(WedgeUtilsHeadroomSseOptTest, ExtremeValues) {
+  DECLARE_ALIGNED(32, int16_t, r1[MAX_SB_SQUARE]);
+  DECLARE_ALIGNED(32, int16_t, d[MAX_SB_SQUARE]);
+
+  for (int k = 0; k < kNumFdaSizes && !HasFatalFailure(); ++k) {
+    const int pels = HeadroomPels(k);
+    for (int b = 0; b < kNumFdaBitDepths; ++b) {
+      const int mx = FdaMaxRes(kFdaBitDepths[b]);
+      for (int s1 = 0; s1 < 2; ++s1) {
+        for (int s0 = 0; s0 < 2; ++s0) {
+          const int e1 = s1 ? -mx : mx;
+          const int e0 = s0 ? -mx : mx;
+          for (int i = 0; i < pels; ++i) {
+            r1[i] = e1;
+            d[i] = e0 - e1;
+          }
+          CheckEquivalent(r1, d, pels);
+        }
+      }
+    }
+  }
+}
+
+TEST_P(WedgeUtilsHeadroomSseOptTest, DISABLED_Speed) {
+  DECLARE_ALIGNED(32, int16_t, r1[MAX_SB_SQUARE]);
+  DECLARE_ALIGNED(32, int16_t, d[MAX_SB_SQUARE]);
+  int64_t sse[3];
+  constexpr int64_t kPixelsPerRun = 200000000;
+
+  for (int k = 0; k < kNumFdaSizes; ++k) {
+    const int pels = HeadroomPels(k);
+    for (int i = 0; i < pels; ++i) {
+      r1[i] = rng_(81) - 40;
+      d[i] = rng_(81) - 40;
+    }
+    const int num_iters = static_cast<int>(kPixelsPerRun / pels);
+
+    avm_usec_timer ref_timer, test_timer;
+    avm_usec_timer_start(&ref_timer);
+    for (int iter = 0; iter < num_iters; ++iter) {
+      params_.ref_func(r1, d, pels, sse);
+    }
+    avm_usec_timer_mark(&ref_timer);
+    const int64_t elapsed_c = avm_usec_timer_elapsed(&ref_timer);
+
+    avm_usec_timer_start(&test_timer);
+    for (int iter = 0; iter < num_iters; ++iter) {
+      params_.tst_func(r1, d, pels, sse);
+    }
+    avm_usec_timer_mark(&test_timer);
+    const int64_t elapsed_simd = avm_usec_timer_elapsed(&test_timer);
+
+    printf("%4d pels  c=%7.1f ns/call  simd=%7.1f ns/call  Scaling=%.2f\n",
+           pels, 1000.0 * elapsed_c / num_iters,
+           1000.0 * elapsed_simd / num_iters,
+           static_cast<double>(elapsed_c) / elapsed_simd);
+  }
+}
+
+#if HAVE_AVX2
+INSTANTIATE_TEST_SUITE_P(
+    AVX2, WedgeUtilsHeadroomSseOptTest,
+    ::testing::Values(TestFuncsFHeadroomSse(av2_wedge_headroom_sse_c,
+                                            av2_wedge_headroom_sse_avx2)));
 #endif  // HAVE_AVX2
 
 #if HAVE_NEON

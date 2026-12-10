@@ -1030,6 +1030,15 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // Whether to prune wedge search based on predictor difference
   int prune_wedge_pred_diff_based;
 
+  // Skip wedge search when the lowest possible wedge prediction mode error is
+  // comparable to the best single prediction error. 0 disables the gate.
+  // Estimate of upper bound on wedge gain: (sse_better - sse_ideal) /
+  // sse_better, where sse_better = min(sse(e0), sse(e1)) is the error of the
+  // best single predictor and sse_ideal = sse(min(|e0|, |e1|)) is the error of
+  // the best per-pixel choice. If sse_ideal is already near sse_better then
+  // further improvement may not be possible from wedge mode.
+  int wedge_error_bound_thresh;
+
   // Enable/disable ME for interinter wedge search.
   int disable_interinter_wedge_newmv_search;
 
