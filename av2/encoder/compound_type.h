@@ -29,6 +29,14 @@ typedef struct {
   int8_t cwp_idx;
 } BEST_COMP_TYPE_STATS;
 
+// Structure to hold wedge masks (ids 2 * wedge_index + wedge_sign) that are
+// selected for eval. Best first. num = 0 means that all the masks are
+// evaluated.
+typedef struct {
+  uint8_t cand[2 * MAX_WEDGE_TYPES];
+  int num;
+} WedgeCandidates;
+
 #define IGNORE_MODE -1
 // Searches for the best inter-intra mode. Returns IGNORE_MODE if no good mode
 // is found, 0 otherwise.
@@ -37,6 +45,10 @@ int av2_handle_inter_intra_mode(const AV2_COMP *const cpi, MACROBLOCK *const x,
                                 HandleInterModeArgs *args, int64_t ref_best_rd,
                                 int *rate_mv, int *tmp_rate2,
                                 const BUFFER_SET *orig_dst);
+
+int av2_wedge_select_candidates(const int16_t *s_buf, int64_t sum_w,
+                                int64_t sum_p0, BLOCK_SIZE bsize, int num_cand,
+                                uint8_t *cand, int *mask_err);
 
 int av2_compound_type_rd(const AV2_COMP *const cpi, MACROBLOCK *x,
                          BLOCK_SIZE bsize, int_mv *cur_mv, int mode_search_mask,

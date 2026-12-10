@@ -327,3 +327,83 @@ void av2_wedge_headroom_sse_avx2(const int16_t *residual1,
   sse[1] = summary_4x64_avx2(tot1);
   sse[2] = summary_4x64_avx2(tot2);
 }
+
+int64_t av2_wedge_pixel_weights_avx2(const int16_t *residual1,
+                                     const int16_t *diff10, int pels, int shift,
+                                     int16_t *s_buf, int64_t *sum_p0) {
+  assert(pels % 16 == 0);
+  const __m256i zero = _mm256_setzero_si256();
+  const __m256i one = _mm256_set1_epi16(1);
+  const __m128i wt_shift = _mm_cvtsi32_si128(shift);
+  __m256i acc = zero;
+  __m256i acc_p0 = zero;
+  for (int i = 0; i < pels; i += 16) {
+    const __m256i res1 = _mm256_loadu_si256((const __m256i *)(residual1 + i));
+    const __m256i diff = _mm256_loadu_si256((const __m256i *)(diff10 + i));
+
+    // en = e1^2 - e0^2 = -(e0 + e1) * (e0 - e1) = -(2 * res1 + diff) * diff
+    // The product below is -en, i.e. e0^2 - e1^2.
+    const __m256i op2 = _mm256_add_epi16(_mm256_add_epi16(res1, res1), diff);
+    const __m256i prod_lo = _mm256_mullo_epi16(diff, op2);
+    const __m256i prod_hi = _mm256_mulhi_epi16(diff, op2);
+    const __m256i ne_a = _mm256_unpacklo_epi16(prod_lo, prod_hi);
+    const __m256i ne_b = _mm256_unpackhi_epi16(prod_lo, prod_hi);
+
+    const __m256i w_a = _mm256_srl_epi32(_mm256_abs_epi32(ne_a), wt_shift);
+    const __m256i w_b = _mm256_srl_epi32(_mm256_abs_epi32(ne_b), wt_shift);
+    const __m256i wgt = _mm256_packs_epi32(w_a, w_b);
+
+    // p0 is the better predictor where e0^2 - e1^2 < 0.
+    const __m256i pos = _mm256_packs_epi32(_mm256_cmpgt_epi32(zero, ne_a),
+                                           _mm256_cmpgt_epi32(zero, ne_b));
+    const __m256i neg = _mm256_packs_epi32(_mm256_cmpgt_epi32(ne_a, zero),
+                                           _mm256_cmpgt_epi32(ne_b, zero));
+    const __m256i w0 = _mm256_and_si256(wgt, pos);
+    const __m256i w1 = _mm256_and_si256(wgt, neg);
+    _mm256_storeu_si256((__m256i *)(s_buf + i), _mm256_sub_epi16(w0, w1));
+
+    const __m256i w = _mm256_add_epi16(w0, w1);
+    acc = _mm256_add_epi32(acc, _mm256_madd_epi16(w, one));
+    acc_p0 = _mm256_add_epi32(acc_p0, _mm256_madd_epi16(w0, one));
+  }
+  __m256i tot = zero;
+  __m256i tot_p0 = zero;
+  summary_32_avx2(&acc, &tot);
+  summary_32_avx2(&acc_p0, &tot_p0);
+  *sum_p0 = summary_4x64_avx2(tot_p0);
+  return summary_4x64_avx2(tot);
+}
+
+void av2_wedge_mask_dot_avx2(const int16_t *s_buf, const uint8_t *const *masks,
+                             int pels, int64_t *sum_p0_masks) {
+  assert(pels % 16 == 0);
+  const __m256i half = _mm256_set1_epi16(1 << (WEDGE_WEIGHT_BITS - 1));
+  const uint8_t *const m0 = masks[0];
+  const uint8_t *const m1 = masks[1];
+  const uint8_t *const m2 = masks[2];
+  const uint8_t *const m3 = masks[3];
+  __m256i acc0 = _mm256_setzero_si256();
+  __m256i acc1 = acc0, acc2 = acc0, acc3 = acc0;
+  for (int i = 0; i < pels; i += 16) {
+    const __m256i s = _mm256_loadu_si256((const __m256i *)(s_buf + i));
+    const __m256i sel0 = _mm256_cmpgt_epi16(
+        _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(m0 + i))), half);
+    const __m256i sel1 = _mm256_cmpgt_epi16(
+        _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(m1 + i))), half);
+    const __m256i sel2 = _mm256_cmpgt_epi16(
+        _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(m2 + i))), half);
+    const __m256i sel3 = _mm256_cmpgt_epi16(
+        _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i *)(m3 + i))), half);
+    acc0 = _mm256_sub_epi32(acc0, _mm256_madd_epi16(s, sel0));
+    acc1 = _mm256_sub_epi32(acc1, _mm256_madd_epi16(s, sel1));
+    acc2 = _mm256_sub_epi32(acc2, _mm256_madd_epi16(s, sel2));
+    acc3 = _mm256_sub_epi32(acc3, _mm256_madd_epi16(s, sel3));
+  }
+  const __m256i accs[4] = { acc0, acc1, acc2, acc3 };
+  for (int k = 0; k < 4; ++k) {
+    const __m256i sum_4x64 = _mm256_add_epi64(
+        _mm256_cvtepi32_epi64(_mm256_castsi256_si128(accs[k])),
+        _mm256_cvtepi32_epi64(_mm256_extracti128_si256(accs[k], 1)));
+    sum_p0_masks[k] = summary_4x64_avx2(sum_4x64);
+  }
+}

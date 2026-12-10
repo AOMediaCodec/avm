@@ -1039,6 +1039,14 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // further improvement may not be possible from wedge mode.
   int wedge_error_bound_thresh;
 
+  // Skip the interinter wedge search when even the best wedge mask is distant
+  // from sse_ideal. 0 disables the gate.
+  int wedge_mask_thresh;
+
+  // The number of candidates to be evaluated in interinter wedge compound mode.
+  // 0 evaluates every mask.
+  int wedge_num_candidates;
+
   // Enable/disable ME for interinter wedge search.
   int disable_interinter_wedge_newmv_search;
 
