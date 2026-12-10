@@ -409,7 +409,8 @@ void av2_set_size_dependent_vars(AV2_COMP *cpi, int *q, int *bottom_index,
     const int num_cols = (mi_cols_sr + num_mi_w - 1) / num_mi_w;
     const int num_rows = (cm->mi_params.mi_rows + num_mi_h - 1) / num_mi_h;
     const int nblks = num_rows * num_cols;
-    if (nblks > 0 && cpi->tpl_rdmult_scaling_factors != NULL &&
+    if (cpi->tpl_data.tpl_frame[gf_group->index].is_valid && nblks > 0 &&
+        cpi->tpl_rdmult_scaling_factors != NULL &&
         cpi->tpl_sb_rdmult_scaling_factors != NULL) {
       avm_clear_system_state();
       double log_sum = 0.0;
