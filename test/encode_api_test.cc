@@ -989,4 +989,123 @@ TEST(EncodeAPI, TuneVmafEndToEnd) {
 }
 #endif  // CONFIG_TUNE_VMAF
 
+// Regression test for superblock recode abort in the fast two-pass dry pass.
+// Frames 0 and 3 share a high-contrast texture while the intervening frames are
+// flat: on frame 3, the closest refs (ranks 0 and 1) are flat and far worse
+// than the keyframe (rank >= 2), so init_mode_skip_mask() sets
+// INTER_NEAR_GLOBAL on ranks 0/1, dry-pass ref_rank_cap skips rank >= 2, NEWMV
+// on the flat refs yields illegal zero MVD, and the TPL NN skips intra
+// fallback. Previously this exhausted both attempts and aborted with
+// "The same superblock is recoded twice. Infinite loop detected?".
+TEST(EncodeAPI, DryPassSuperblockRecodeNoAbort) {
+  constexpr unsigned int kWidth = 128;
+  constexpr unsigned int kHeight = 128;
+  constexpr int kNumFrames = 7;
+
+  avm_codec_iface_t *iface = avm_codec_av2_cx();
+  avm_codec_enc_cfg_t cfg;
+  ASSERT_EQ(avm_codec_enc_config_default(iface, &cfg, AVM_USAGE_GOOD_QUALITY),
+            AVM_CODEC_OK);
+  cfg.g_w = kWidth;
+  cfg.g_h = kHeight;
+  cfg.g_threads = 1;
+  cfg.g_lag_in_frames = kNumFrames;
+  cfg.rc_end_usage = AVM_Q;
+
+  avm_codec_ctx_t enc;
+  ASSERT_EQ(avm_codec_enc_init(&enc, iface, &cfg, 0), AVM_CODEC_OK);
+  ASSERT_EQ(avm_codec_set_option(&enc, "enable-tip", "0"), AVM_CODEC_OK);
+  ASSERT_EQ(avm_codec_control(&enc, AVME_SET_CPUUSED, 6), AVM_CODEC_OK);
+  ASSERT_EQ(avm_codec_control(&enc, AVME_SET_QP, 120), AVM_CODEC_OK);
+
+#if CONFIG_AV2_DECODER
+  avm_codec_ctx_t dec;
+  ASSERT_EQ(avm_codec_dec_init(&dec, avm_codec_av2_dx(), nullptr, 0),
+            AVM_CODEC_OK);
+  int decoded_frames = 0;
+#endif
+
+  avm_image_t *img_tex =
+      avm_img_alloc(nullptr, AVM_IMG_FMT_I420, kWidth, kHeight, 1);
+  avm_image_t *img_flat =
+      avm_img_alloc(nullptr, AVM_IMG_FMT_I420, kWidth, kHeight, 1);
+  ASSERT_NE(img_tex, nullptr);
+  ASSERT_NE(img_flat, nullptr);
+
+  libavm_test::ACMRandom rnd(42);
+  for (unsigned int r = 0; r < kHeight; ++r) {
+    uint8_t *row =
+        img_tex->planes[AVM_PLANE_Y] + r * img_tex->stride[AVM_PLANE_Y];
+    for (unsigned int c = 0; c < kWidth; ++c) {
+      row[c] = static_cast<uint8_t>(16 + rnd.PseudoUniform(220));
+    }
+    memset(img_flat->planes[AVM_PLANE_Y] + r * img_flat->stride[AVM_PLANE_Y],
+           16, kWidth);
+  }
+  for (int p = AVM_PLANE_U; p <= AVM_PLANE_V; ++p) {
+    for (unsigned int r = 0; r < kHeight / 2; ++r) {
+      memset(img_tex->planes[p] + r * img_tex->stride[p], 128, kWidth / 2);
+      memset(img_flat->planes[p] + r * img_flat->stride[p], 128, kWidth / 2);
+    }
+  }
+
+  int encoded_packets = 0;
+  auto drain_packets = [&]() -> bool {
+    avm_codec_iter_t iter = nullptr;
+    const avm_codec_cx_pkt_t *pkt;
+    bool got_data = false;
+    while ((pkt = avm_codec_get_cx_data(&enc, &iter)) != nullptr) {
+      got_data = true;
+      if (pkt->kind == AVM_CODEC_CX_FRAME_PKT) {
+        ++encoded_packets;
+#if CONFIG_AV2_DECODER
+        EXPECT_EQ(avm_codec_decode(
+                      &dec, static_cast<const uint8_t *>(pkt->data.frame.buf),
+                      pkt->data.frame.sz, nullptr),
+                  AVM_CODEC_OK);
+        avm_codec_iter_t dec_iter = nullptr;
+        while (avm_codec_get_frame(&dec, &dec_iter) != nullptr) {
+          ++decoded_frames;
+        }
+#endif
+      }
+    }
+    return got_data;
+  };
+
+  bool ok = true;
+  for (int f = 0; f < kNumFrames && ok; ++f) {
+    avm_image_t *src = (f == 0 || f == 3) ? img_tex : img_flat;
+    const avm_codec_err_t res = avm_codec_encode(&enc, src, f, 1, 0);
+    EXPECT_EQ(res, AVM_CODEC_OK) << avm_codec_error_detail(&enc);
+    if (res != AVM_CODEC_OK) {
+      ok = false;
+      break;
+    }
+    drain_packets();
+  }
+  while (ok) {
+    const avm_codec_err_t res = avm_codec_encode(&enc, nullptr, 0, 0, 0);
+    EXPECT_EQ(res, AVM_CODEC_OK) << avm_codec_error_detail(&enc);
+    if (res != AVM_CODEC_OK) {
+      ok = false;
+      break;
+    }
+    if (!drain_packets()) break;
+  }
+  if (ok) {
+    EXPECT_GT(encoded_packets, 0);
+#if CONFIG_AV2_DECODER
+    EXPECT_EQ(decoded_frames, kNumFrames);
+#endif
+  }
+
+  avm_img_free(img_tex);
+  avm_img_free(img_flat);
+#if CONFIG_AV2_DECODER
+  EXPECT_EQ(avm_codec_destroy(&dec), AVM_CODEC_OK);
+#endif
+  EXPECT_EQ(avm_codec_destroy(&enc), AVM_CODEC_OK);
+}
+
 }  // namespace
