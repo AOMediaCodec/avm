@@ -1088,6 +1088,11 @@ typedef struct avm_codec_enc_cfg {
    *     sequence-wide.
    */
   unsigned int sframe_conformance_option;
+  /*!\brief sframe_refresh_all
+   *
+   * If nonzero, S-Frames refresh all reference slots.
+   */
+  unsigned int sframe_refresh_all;
 
   /*!\brief Monochrome mode
    *
