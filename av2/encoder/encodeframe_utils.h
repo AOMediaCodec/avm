@@ -158,14 +158,16 @@ typedef struct PartitionSearchState {
 
 // Set the per-block two-pass flags from the SB pass mode. Called before every
 // pick_sb_modes so the flags stay in one place. The block-level dry-pass
-// shortcuts fire only on the fast two-pass level, not the conservative one.
+// shortcuts fire only on the fast two-pass level, not the conservative one,
+// and are disabled during must_find_valid_partition retries.
 static AVM_INLINE void av2_set_two_pass_flags(
     const AV2_COMP *cpi, MACROBLOCK *x, SB_MULTI_PASS_MODE multi_pass_mode,
     const PartitionSearchState *part_search_state) {
   const bool fast_two_pass = av2_two_pass_part_is_fast(&cpi->sf.part_sf);
   x->skip_cctx_search = false;
-  x->apply_dry_pass_shortcuts =
-      fast_two_pass && (multi_pass_mode == SB_DRY_PASS);
+  x->apply_dry_pass_shortcuts = fast_two_pass &&
+                                (multi_pass_mode == SB_DRY_PASS) &&
+                                !x->must_find_valid_partition;
   x->may_consume_dry_pass_info =
       fast_two_pass && (multi_pass_mode == SB_WET_PASS);
   const bool is_wet_pass_reuse =
@@ -198,6 +200,7 @@ static AVM_INLINE void av2_set_two_pass_flags(
 }
 
 // True when partition-level ML and fast-pruning heuristics should run.
+//   * must_find_valid_partition:   false -- retry disables pruning heuristics.
 //   * FAST dry pass:               false -- dry pass is already fast, and
 //                                   the models expect full-tool RD inputs.
 //   * FAST wet pass, forced shape: false -- shape is fixed by the dry pass,
@@ -206,6 +209,7 @@ static AVM_INLINE void av2_set_two_pass_flags(
 //   * CONSERVATIVE / one-pass:     true  -- both flags stay false here.
 static AVM_INLINE bool av2_partition_ml_pruning_active(
     const MACROBLOCK *x, PARTITION_TYPE forced_partition) {
+  if (x->must_find_valid_partition) return false;
   if (x->apply_dry_pass_shortcuts) return false;
   if (x->may_consume_dry_pass_info && forced_partition != PARTITION_INVALID) {
     return false;
