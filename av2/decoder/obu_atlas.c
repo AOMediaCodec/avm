@@ -11,7 +11,6 @@
  */
 
 #include <assert.h>
-#include <limits.h>
 
 #include "config/avm_config.h"
 #include "avm_dsp/bitreader_buffer.h"
@@ -50,55 +49,29 @@ static uint32_t read_ats_region_info(struct AV2Decoder *pbi,
   atlas_reg_params->ats_uniform_spacing_flag = avm_rb_read_bit(rb);
 
   if (!atlas_reg_params->ats_uniform_spacing_flag) {
-    int64_t atlas_width = 0;
-    int64_t atlas_height = 0;
+    uint64_t atlas_width = 0;
+    uint64_t atlas_height = 0;
     for (int i = 0; i < num_regions_column; i++) {
       const uint32_t col_width_minus_1 = avm_rb_read_uvlc(rb);
-      if (col_width_minus_1 >= INT_MAX) {
-        avm_internal_error(&pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
-                           "ats_column_width_minus_1 out of range.");
-      }
-      atlas_width += (int64_t)col_width_minus_1 + 1;
-      if (atlas_width > INT_MAX) {
-        avm_internal_error(&pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
-                           "AtlasWidth out of range.");
-      }
-      atlas_reg_params->ats_column_width_minus_1[i] = (int)col_width_minus_1;
+      atlas_width += (uint64_t)col_width_minus_1 + 1;
+      atlas_reg_params->ats_column_width_minus_1[i] = col_width_minus_1;
     }
     for (int i = 0; i < num_regions_row; i++) {
       const uint32_t row_height_minus_1 = avm_rb_read_uvlc(rb);
-      if (row_height_minus_1 >= INT_MAX) {
-        avm_internal_error(&pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
-                           "ats_row_height_minus_1 out of range.");
-      }
-      atlas_height += (int64_t)row_height_minus_1 + 1;
-      if (atlas_height > INT_MAX) {
-        avm_internal_error(&pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
-                           "AtlasHeight out of range.");
-      }
-      atlas_reg_params->ats_row_height_minus_1[i] = (int)row_height_minus_1;
+      atlas_height += (uint64_t)row_height_minus_1 + 1;
+      atlas_reg_params->ats_row_height_minus_1[i] = row_height_minus_1;
     }
-    atlas_reg_params->AtlasWidth = (int)atlas_width;
-    atlas_reg_params->AtlasHeight = (int)atlas_height;
+    atlas_reg_params->AtlasWidth = atlas_width;
+    atlas_reg_params->AtlasHeight = atlas_height;
   } else {
     const uint32_t reg_width_minus_1 = avm_rb_read_uvlc(rb);
     const uint32_t reg_height_minus_1 = avm_rb_read_uvlc(rb);
-    if (reg_width_minus_1 >= INT_MAX || reg_height_minus_1 >= INT_MAX) {
-      avm_internal_error(&pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
-                         "Atlas region dimension out of range.");
-    }
-    const int64_t atlas_width =
-        ((int64_t)reg_width_minus_1 + 1) * num_regions_column;
-    const int64_t atlas_height =
-        ((int64_t)reg_height_minus_1 + 1) * num_regions_row;
-    if (atlas_width > INT_MAX || atlas_height > INT_MAX) {
-      avm_internal_error(&pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
-                         "Atlas dimensions out of range.");
-    }
-    atlas_reg_params->ats_region_width_minus_1 = (int)reg_width_minus_1;
-    atlas_reg_params->ats_region_height_minus_1 = (int)reg_height_minus_1;
-    atlas_reg_params->AtlasWidth = (int)atlas_width;
-    atlas_reg_params->AtlasHeight = (int)atlas_height;
+    atlas_reg_params->ats_region_width_minus_1 = reg_width_minus_1;
+    atlas_reg_params->ats_region_height_minus_1 = reg_height_minus_1;
+    atlas_reg_params->AtlasWidth =
+        ((uint64_t)reg_width_minus_1 + 1) * (uint64_t)num_regions_column;
+    atlas_reg_params->AtlasHeight =
+        ((uint64_t)reg_height_minus_1 + 1) * (uint64_t)num_regions_row;
   }
   atlas_reg_params->NumRegionsInAtlas = num_regions_column * num_regions_row;
 
@@ -109,14 +82,8 @@ static uint32_t read_ats_basic_info(struct AV2Decoder *pbi,
                                     struct AtlasBasicInfo *ats_basic_info,
                                     struct avm_read_bit_buffer *rb) {
   ats_basic_info->ats_stream_id_present = avm_rb_read_bit(rb);
-  const uint32_t atlas_width = avm_rb_read_uvlc(rb);
-  const uint32_t atlas_height = avm_rb_read_uvlc(rb);
-  if (atlas_width > INT_MAX || atlas_height > INT_MAX) {
-    avm_internal_error(&pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
-                       "Atlas dimensions out of range.");
-  }
-  ats_basic_info->ats_atlas_width = (int)atlas_width;
-  ats_basic_info->ats_atlas_height = (int)atlas_height;
+  ats_basic_info->ats_atlas_width = avm_rb_read_uvlc(rb);
+  ats_basic_info->ats_atlas_height = avm_rb_read_uvlc(rb);
   const uint32_t num_segments_minus_1 = avm_rb_read_uvlc(rb);
   if (num_segments_minus_1 >= MAX_NUM_ATLAS_SEGMENTS) {
     avm_internal_error(&pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
@@ -134,20 +101,10 @@ static uint32_t read_ats_basic_info(struct AV2Decoder *pbi,
     if (ats_basic_info->ats_stream_id_present) {
       ats_basic_info->ats_input_stream_id[i] = avm_rb_read_literal(rb, 5);
     }
-    const uint32_t pos_x = avm_rb_read_uvlc(rb);
-    const uint32_t pos_y = avm_rb_read_uvlc(rb);
-    const uint32_t width = avm_rb_read_uvlc(rb);
-    const uint32_t height = avm_rb_read_uvlc(rb);
-    if (pos_x > INT_MAX || pos_y > INT_MAX || width > INT_MAX ||
-        height > INT_MAX) {
-      avm_internal_error(
-          &pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
-          "Atlas segment top left position or dimensions out of range.");
-    }
-    ats_basic_info->ats_segment_top_left_pos_x[i] = (int)pos_x;
-    ats_basic_info->ats_segment_top_left_pos_y[i] = (int)pos_y;
-    ats_basic_info->ats_segment_width[i] = (int)width;
-    ats_basic_info->ats_segment_height[i] = (int)height;
+    ats_basic_info->ats_segment_top_left_pos_x[i] = avm_rb_read_uvlc(rb);
+    ats_basic_info->ats_segment_top_left_pos_y[i] = avm_rb_read_uvlc(rb);
+    ats_basic_info->ats_segment_width[i] = avm_rb_read_uvlc(rb);
+    ats_basic_info->ats_segment_height[i] = avm_rb_read_uvlc(rb);
   }
   return 0;
 }
@@ -176,22 +133,16 @@ static uint32_t read_ats_region_to_segment_mapping(
       // read row and column offsets
       const uint32_t col_offset = avm_rb_read_uvlc(rb);
       const uint32_t row_offset = avm_rb_read_uvlc(rb);
-      if ((int64_t)top_left_col + col_offset > INT_MAX ||
-          (int64_t)top_left_row + row_offset > INT_MAX) {
-        avm_internal_error(&pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
-                           "Atlas segment region coordinates out of range.");
-      }
-      ats_reg_seg_map->ats_top_left_region_column[i] = (int)top_left_col;
-      ats_reg_seg_map->ats_top_left_region_row[i] = (int)top_left_row;
-      ats_reg_seg_map->ats_bottom_right_region_column_offset[i] =
-          (int)col_offset;
-      ats_reg_seg_map->ats_bottom_right_region_row_offset[i] = (int)row_offset;
+      ats_reg_seg_map->ats_top_left_region_column[i] = top_left_col;
+      ats_reg_seg_map->ats_top_left_region_row[i] = top_left_row;
+      ats_reg_seg_map->ats_bottom_right_region_column_offset[i] = col_offset;
+      ats_reg_seg_map->ats_bottom_right_region_row_offset[i] = row_offset;
       // derive ats_bottom_right_region_column
       ats_reg_seg_map->ats_bottom_right_region_column[i] =
-          (int)((int64_t)top_left_col + col_offset);
+          (uint64_t)top_left_col + col_offset;
       // derive ats_bottom_right_region_row
       ats_reg_seg_map->ats_bottom_right_region_row[i] =
-          (int)((int64_t)top_left_row + row_offset);
+          (uint64_t)top_left_row + row_offset;
     }
   } else {
     if (NumRegionsInAtlas > MAX_NUM_ATLAS_SEGMENTS) {
@@ -235,14 +186,8 @@ static uint32_t read_ats_label_segment_info(
 static uint32_t read_ats_multistream_alpha_atlas_info(
     struct AV2Decoder *pbi, struct AtlasBasicInfo *ats_basic_info,
     struct avm_read_bit_buffer *rb) {
-  const uint32_t atlas_width = avm_rb_read_uvlc(rb);
-  const uint32_t atlas_height = avm_rb_read_uvlc(rb);
-  if (atlas_width > INT_MAX || atlas_height > INT_MAX) {
-    avm_internal_error(&pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
-                       "Atlas dimensions out of range.");
-  }
-  ats_basic_info->ats_atlas_width = (int)atlas_width;
-  ats_basic_info->ats_atlas_height = (int)atlas_height;
+  ats_basic_info->ats_atlas_width = avm_rb_read_uvlc(rb);
+  ats_basic_info->ats_atlas_height = avm_rb_read_uvlc(rb);
   const uint32_t num_segments_minus_1 = avm_rb_read_uvlc(rb);
   if (num_segments_minus_1 >= MAX_NUM_ATLAS_SEGMENTS) {
     avm_internal_error(&pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
@@ -266,20 +211,10 @@ static uint32_t read_ats_multistream_alpha_atlas_info(
 
   for (int i = 0; i < NumSegments; i++) {
     ats_basic_info->ats_input_stream_id[i] = avm_rb_read_literal(rb, 5);
-    const uint32_t pos_x = avm_rb_read_uvlc(rb);
-    const uint32_t pos_y = avm_rb_read_uvlc(rb);
-    const uint32_t width = avm_rb_read_uvlc(rb);
-    const uint32_t height = avm_rb_read_uvlc(rb);
-    if (pos_x > INT_MAX || pos_y > INT_MAX || width > INT_MAX ||
-        height > INT_MAX) {
-      avm_internal_error(
-          &pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
-          "Atlas segment top left position or dimensions out of range.");
-    }
-    ats_basic_info->ats_segment_top_left_pos_x[i] = (int)pos_x;
-    ats_basic_info->ats_segment_top_left_pos_y[i] = (int)pos_y;
-    ats_basic_info->ats_segment_width[i] = (int)width;
-    ats_basic_info->ats_segment_height[i] = (int)height;
+    ats_basic_info->ats_segment_top_left_pos_x[i] = avm_rb_read_uvlc(rb);
+    ats_basic_info->ats_segment_top_left_pos_y[i] = avm_rb_read_uvlc(rb);
+    ats_basic_info->ats_segment_width[i] = avm_rb_read_uvlc(rb);
+    ats_basic_info->ats_segment_height[i] = avm_rb_read_uvlc(rb);
     if (ats_basic_info->ats_alpha_segments_present_flag == 1 &&
         i < NumSegments - 1)
       ats_basic_info->ats_alpha_segment_flag[i] = avm_rb_read_bit(rb);
@@ -290,14 +225,8 @@ static uint32_t read_ats_multistream_alpha_atlas_info(
 static uint32_t read_ats_multistream_atlas_info(
     struct AV2Decoder *pbi, struct AtlasBasicInfo *ats_basic_info,
     int obu_xLayer_id, int xAId, struct avm_read_bit_buffer *rb) {
-  const uint32_t atlas_width = avm_rb_read_uvlc(rb);
-  const uint32_t atlas_height = avm_rb_read_uvlc(rb);
-  if (atlas_width > INT_MAX || atlas_height > INT_MAX) {
-    avm_internal_error(&pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
-                       "Atlas dimensions out of range.");
-  }
-  ats_basic_info->ats_atlas_width = (int)atlas_width;
-  ats_basic_info->ats_atlas_height = (int)atlas_height;
+  ats_basic_info->ats_atlas_width = avm_rb_read_uvlc(rb);
+  ats_basic_info->ats_atlas_height = avm_rb_read_uvlc(rb);
   const uint32_t num_segments_minus_1 = avm_rb_read_uvlc(rb);
   if (num_segments_minus_1 >= MAX_NUM_ATLAS_SEGMENTS) {
     avm_internal_error(&pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
@@ -321,20 +250,10 @@ static uint32_t read_ats_multistream_atlas_info(
 
   for (int i = 0; i < NumSegments; i++) {
     ats_basic_info->ats_input_stream_id[i] = avm_rb_read_literal(rb, 5);
-    const uint32_t pos_x = avm_rb_read_uvlc(rb);
-    const uint32_t pos_y = avm_rb_read_uvlc(rb);
-    const uint32_t width = avm_rb_read_uvlc(rb);
-    const uint32_t height = avm_rb_read_uvlc(rb);
-    if (pos_x > INT_MAX || pos_y > INT_MAX || width > INT_MAX ||
-        height > INT_MAX) {
-      avm_internal_error(
-          &pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
-          "Atlas segment top left position or dimensions out of range.");
-    }
-    ats_basic_info->ats_segment_top_left_pos_x[i] = (int)pos_x;
-    ats_basic_info->ats_segment_top_left_pos_y[i] = (int)pos_y;
-    ats_basic_info->ats_segment_width[i] = (int)width;
-    ats_basic_info->ats_segment_height[i] = (int)height;
+    ats_basic_info->ats_segment_top_left_pos_x[i] = avm_rb_read_uvlc(rb);
+    ats_basic_info->ats_segment_top_left_pos_y[i] = avm_rb_read_uvlc(rb);
+    ats_basic_info->ats_segment_width[i] = avm_rb_read_uvlc(rb);
+    ats_basic_info->ats_segment_height[i] = avm_rb_read_uvlc(rb);
   }
   return 0;
 }
@@ -388,14 +307,8 @@ uint32_t av2_read_atlas_segment_info_obu(struct AV2Decoder *pbi,
   } else if (atlas_params->atlas_segment_mode_idc == SINGLE_ATLAS) {
     atlas_params->ats_reg_seg_map.ats_num_atlas_segments_minus_1 = 0;
     num_segments = 1;  // equivalent to (ats_num_atlas_segments_minus_1 + 1)
-    const uint32_t nominal_width_minus1 = avm_rb_read_uvlc(rb);
-    const uint32_t nominal_height_minus1 = avm_rb_read_uvlc(rb);
-    if (nominal_width_minus1 >= INT_MAX || nominal_height_minus1 >= INT_MAX) {
-      avm_internal_error(&pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
-                         "Atlas nominal dimensions out of range.");
-    }
-    atlas_params->ats_nominal_width_minus1 = (int)nominal_width_minus1;
-    atlas_params->ats_nominal_height_minus1 = (int)nominal_height_minus1;
+    atlas_params->ats_nominal_width_minus1 = avm_rb_read_uvlc(rb);
+    atlas_params->ats_nominal_height_minus1 = avm_rb_read_uvlc(rb);
   } else if (atlas_params->atlas_segment_mode_idc == MULTISTREAM_ATLAS) {
     // A multistream atlas is a global construct and must be carried at
     // GLOBAL_XLAYER_ID. Reject any other xlayer as a non-conformant bitstream.
