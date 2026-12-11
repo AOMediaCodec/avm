@@ -24,10 +24,10 @@
 namespace {
 // Speed settings tested
 static const int kCpuUsedVectors[] = {
-  2,
   3,
   4,
   5,
+  6,
 };
 
 class LevelTestLarge
@@ -104,8 +104,8 @@ TEST_P(LevelTestLarge, TestTargetLevel6_3) {
 }
 
 TEST_P(LevelTestLarge, TestLevelMonitoringLowBitrate) {
-  // To save run time, we only test speed 5.
-  if (cpu_used_ == 5) {
+  // To save run time, we only test speed 6.
+  if (cpu_used_ == 6) {
     libavm_test::I420VideoSource video("hantro_collage_w352h288.yuv", 352, 288,
                                        30, 1, 0, 40);
     target_level_ = SEQ_LEVELS;
@@ -117,8 +117,8 @@ TEST_P(LevelTestLarge, TestLevelMonitoringLowBitrate) {
 }
 
 TEST_P(LevelTestLarge, TestLevelMonitoringHighBitrate) {
-  // To save run time, we only test speed 5.
-  if (cpu_used_ == 5) {
+  // To save run time, we only test speed 6.
+  if (cpu_used_ == 6) {
     const int num_frames = 17;
     libavm_test::I420VideoSource video("hantro_collage_w352h288.yuv", 352, 288,
                                        30, 1, 0, num_frames);
@@ -131,8 +131,8 @@ TEST_P(LevelTestLarge, TestLevelMonitoringHighBitrate) {
 }
 
 TEST_P(LevelTestLarge, TestTargetLevel0) {
-  // To save run time, we only test speed 5.
-  if (cpu_used_ == 5) {
+  // To save run time, we only test speed 6.
+  if (cpu_used_ == 6) {
     libavm_test::I420VideoSource video("hantro_collage_w352h288.yuv", 352, 288,
                                        30, 1, 0, 17);
     const int target_level = 0;

@@ -58,9 +58,9 @@ const TestVideoParam kTestVectors[] = {
 };
 
 const TestEncodeParam kEncodeVectors[] = {
-  { ::libavm_test::kOnePassGood, 2 }, { ::libavm_test::kOnePassGood, 5 },
-  { ::libavm_test::kTwoPassGood, 1 }, { ::libavm_test::kTwoPassGood, 2 },
-  { ::libavm_test::kTwoPassGood, 5 },
+  { ::libavm_test::kOnePassGood, 3 }, { ::libavm_test::kOnePassGood, 6 },
+  { ::libavm_test::kTwoPassGood, 2 }, { ::libavm_test::kTwoPassGood, 3 },
+  { ::libavm_test::kTwoPassGood, 6 },
 };
 
 const int kMinArfVectors[] = {

@@ -87,9 +87,9 @@ struct AV2_COMP;
  * method. \n
  * By default, "LPF_PICK_FROM_FULL_IMAGE" is used, which should provide
  * the most appropriate filter levels. \n
- * For video on demand (VOD) mode, if speed setting is larger than 5,
+ * For video on demand (VOD) mode, if speed setting is larger than 4,
  * "LPF_PICK_FROM_FULL_IMAGE_NON_DUAL" is used. \n
- * For real-time mode, if speed setting is larger than 5, "LPF_PICK_FROM_Q" is
+ * For real-time mode, if speed setting is larger than 6, "LPF_PICK_FROM_Q" is
  * used.
  *
  * \par

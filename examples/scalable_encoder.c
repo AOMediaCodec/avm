@@ -262,8 +262,8 @@ int main(int argc, char **argv) {
 
   if (avm_codec_enc_init(&codec, encoder, &cfg, 0))
     die("Failed to initialize encoder");
-  if (avm_codec_control(&codec, AVME_SET_CPUUSED, 5))
-    die_codec(&codec, "Failed to set cpu to 5");
+  if (avm_codec_control(&codec, AVME_SET_CPUUSED, 6))
+    die_codec(&codec, "Failed to set cpu-used");
 
   // Test cases for layers: currently only (1, 2), (2, 1), (2, 2), (1, 3), (3
   // 1), more cases will be added.

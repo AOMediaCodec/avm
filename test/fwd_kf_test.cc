@@ -73,7 +73,7 @@ class ForwardKeyTestLarge
   virtual void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                                   ::libavm_test::Encoder *encoder) {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 5);
+      encoder->Control(AVME_SET_CPUUSED, 6);
       encoder->Control(AVME_SET_QP, 235);
       encoder->Control(AVME_SET_ENABLEAUTOALTREF, 1);
       encoder->Control(AVME_SET_ARNR_MAXFRAMES, 7);
@@ -157,7 +157,7 @@ class ForwardKeyPresenceTestLarge
   virtual void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                                   ::libavm_test::Encoder *encoder) {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 5);
+      encoder->Control(AVME_SET_CPUUSED, 6);
       encoder->Control(AVME_SET_ENABLEAUTOALTREF, 1);
       if (cfg_.rc_end_usage == AVM_Q || cfg_.rc_end_usage == AVM_CQ) {
         encoder->Control(AVME_SET_QP, 210);

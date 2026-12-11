@@ -98,18 +98,18 @@ static AVM_INLINE void enc_free_mi(CommonModeInfoParams *mi_params) {
 }
 
 // The smallest block the encoder's partition search may produce: 8x8 at
-// realtime speed >= 7 (where VAR_BASED_PARTITION and FIXED_PARTITION never
-// partition below 8x8), at 4k, and at 1080p from speed 1 on non-screen
+// realtime speed >= 8 (where VAR_BASED_PARTITION and FIXED_PARTITION never
+// partition below 8x8), at 4k, and at 1080p from speed 2 on non-screen
 // content; 4x4 otherwise. Shared by enc_set_mb_mi(), which sizes the mode-info
 // grid (passing is_scc=true since screen content is detected per-frame), and
 // set_good_speed_feature_framesize_dependent().
 static AVM_INLINE BLOCK_SIZE av2_enc_partition_floor(int speed, int width,
                                                      int height, bool is_scc,
                                                      bool is_realtime) {
-  if (is_realtime && speed >= 7) return BLOCK_8X8;
+  if (is_realtime && speed >= 8) return BLOCK_8X8;
   const int min_dim = AVMMIN(width, height);
   if (min_dim >= 2160) return BLOCK_8X8;
-  if (min_dim >= 1080 && speed >= 1 && !is_scc) return BLOCK_8X8;
+  if (min_dim >= 1080 && speed >= 2 && !is_scc) return BLOCK_8X8;
   return BLOCK_4X4;
 }
 
@@ -996,8 +996,8 @@ static INLINE bool av2_wants_two_pass_partition(const AV2EncoderConfig *oxcf) {
   const int all_intra =
       oxcf->kf_cfg.key_freq_max == 0 && oxcf->kf_cfg.key_freq_min == 0;
   if (oxcf->mode != GOOD || all_intra) return false;
-  if (oxcf->speed >= 3) return true;
-  if (oxcf->speed == 2) {
+  if (oxcf->speed >= 4) return true;
+  if (oxcf->speed == 3) {
     const int is_2160p_or_larger =
         AVMMIN(oxcf->frm_dim_cfg.width, oxcf->frm_dim_cfg.height) >= 2160;
     return is_2160p_or_larger;

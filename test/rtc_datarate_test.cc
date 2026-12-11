@@ -217,7 +217,7 @@ TEST_P(RtcDatarateTest, BasicRateTargetingCBRCyclicRefreshMultiRef) {
   }
 }
 
-AV2_INSTANTIATE_TEST_SUITE(RtcDatarateTest, ::testing::Values(6),
+AV2_INSTANTIATE_TEST_SUITE(RtcDatarateTest, ::testing::Values(7),
                            ::testing::ValuesIn(kRtcTestClips));
 
 }  // namespace

@@ -16,7 +16,7 @@
 // Weights of the learned inter candidate gate (see inter_cand_gate.c).
 // Trained on 2.26 M candidates of the full-tool search (all winners and a
 // quarter of the other candidates) from 17-frame random-access encodes of
-// five clips at speeds 3 and 5, QP 110, 160 and 210: ControlledBurn,
+// five clips at speeds 4 and 6, QP 110, 160 and 210: ControlledBurn,
 // DrivingPOV and Vidyo3 (CTC class A3, 720p), MeridianShore and
 // SolLevanteDragons (CTC class G2, 1080p HDR10). None of them is in CTC A1
 // or A2. Label: the candidate wins the block. Each winner is weighted by

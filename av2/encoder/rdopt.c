@@ -7814,7 +7814,7 @@ static AVM_INLINE MB_MODE_INFO *get_winner_mode_stats(
 }
 
 // speed feature: fast intra/inter transform type search
-// Used for speed >= 3
+// Used for speed >= 4
 // When this speed feature is on, in rd mode search, only DCT is used.
 // After the mode is determined, this function is called, to select
 // transform types and get accurate rdcost.
@@ -10295,9 +10295,9 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
     get_block_level_tpl_stats(cpi, bsize, mi_row, mi_col, valid_refs,
                               &inter_cost_info_from_tpl);
   }
-  // Need to tweak the threshold for hdres speed<=2.
+  // Need to tweak the threshold for hdres speed <= 3.
   const int do_pruning =
-      (AVMMIN(cm->width, cm->height) > 480 && cpi->speed <= 2) ? 0 : 1;
+      (AVMMIN(cm->width, cm->height) > 480 && cpi->speed <= 3) ? 0 : 1;
   if (do_pruning && sf->intra_sf.skip_intra_in_interframe) {
     calculate_cost_from_tpl_data(cpi, x, bsize, mi_row, mi_col, &inter_cost,
                                  &intra_cost);

@@ -18,7 +18,7 @@
 
 namespace {
 
-const int kCpuUsed = 5;
+const int kCpuUsed = 6;
 
 // This class is used to check the presence of SFrame.
 class SFramePresenceTest

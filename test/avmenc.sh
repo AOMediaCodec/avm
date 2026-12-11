@@ -128,7 +128,7 @@ avmenc_av2_obu_lcr_ops_atlas() {
       --enable-lcr=1 \
       --enable-operating-point-sets=1 \
       --enable-atlas=1 \
-      --cpu-used=5 \
+      --cpu-used=6 \
       --output="${output}" || return 1
 
     if [ ! -e "${output}" ]; then
@@ -321,7 +321,7 @@ avmenc_av2_obu_min_partition_size() {
   if [ "$(avmenc_can_encode_av2)" = "yes" ]; then
     local output="${AVM_TEST_OUTPUT_DIR}/av2_min_part_32.obu"
     avmenc $(y4m_input_non_square_par) \
-      --cpu-used=6 \
+      --cpu-used=7 \
       --limit=2 \
       --end-usage=q \
       --qp=150 \

@@ -103,7 +103,7 @@ class MetadataEncodeTest
   virtual void SetUp() {
     InitializeConfig();
     SetMode(GET_PARAM(1));
-    set_cpu_used_ = 5;
+    set_cpu_used_ = 6;
     max_partition_size_ = 16;
     enable_film_grain_ = false;
   }

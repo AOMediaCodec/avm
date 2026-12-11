@@ -65,7 +65,7 @@ class SEFTest
     SetMode(encoding_mode_);
     const avm_rational timebase = { 1, 30 };
     cfg_.g_timebase = timebase;
-    cpu_used_ = 5;
+    cpu_used_ = 6;
     cfg_.rc_end_usage = rc_mode_;
     cfg_.g_lag_in_frames = 19;
     cfg_.g_threads = 0;

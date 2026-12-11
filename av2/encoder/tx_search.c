@@ -2135,21 +2135,21 @@ static INLINE bool prune_tx_type_rd_calc_using_tx_domain_dist(
 #define DRY_PASS_ALLOWED_MAX_TX_PARTITION_TYPES 2
 
 // True when the fast two-pass dry pass should cap its inner tx-search loops
-// (IST set / stx sweep and tx-partition-type sweep). Gated on speed >= 4 and
+// (IST set / stx sweep and tx-partition-type sweep). Gated on speed >= 5 and
 // inter frames only: on intra frames the capped dry pass mis-ranks shapes.
 static AVM_INLINE bool dry_pass_caps_tx_search(const MACROBLOCK *x,
                                                const AV2_COMP *cpi) {
-  return x->apply_dry_pass_shortcuts && cpi->oxcf.speed >= 4 &&
+  return x->apply_dry_pass_shortcuts && cpi->oxcf.speed >= 5 &&
          !frame_is_intra_only(&cpi->common);
 }
 
 // True when the fast two-pass dry pass should cap its tx-partition-type sweep
 // to NONE + SPLIT. Enabled on intra frames whenever dry-pass shortcuts apply,
-// and on inter frames at speed >= 4.
+// and on inter frames at speed >= 5.
 static AVM_INLINE bool dry_pass_caps_tx_part(const MACROBLOCK *x,
                                              const AV2_COMP *cpi) {
   return x->apply_dry_pass_shortcuts &&
-         (cpi->oxcf.speed >= 4 || frame_is_intra_only(&cpi->common));
+         (cpi->oxcf.speed >= 5 || frame_is_intra_only(&cpi->common));
 }
 
 // Effective disable_multiway_tx_part_in_rough_mode for the current block.
@@ -2874,7 +2874,7 @@ static void search_cctx_type(const AV2_COMP *cpi, MACROBLOCK *x, int block,
   int64_t best_rd = RDCOST(x->rdmult, best_rd_stats->rate, best_rd_stats->dist);
   uint16_t best_eob_c1 = p_c1->eobs[block];
   uint16_t best_eob_c2 = p_c2->eobs[block];
-  if (cpi->oxcf.mode == REALTIME && cpi->oxcf.speed >= 6 && best_eob_c1 == 0 &&
+  if (cpi->oxcf.mode == REALTIME && cpi->oxcf.speed >= 7 && best_eob_c1 == 0 &&
       best_eob_c2 == 0) {
     best_rd_stats->skip_txfm = 1;
     update_cctx_array(xd, blk_row, blk_col, 0, 0, TX_4X4, CCTX_NONE);
@@ -3466,7 +3466,7 @@ static void select_tx_partition_type(
                                 &first_type, &end_type);
 
   const bool bypass_rt_tx_stat =
-      cpi->oxcf.mode == REALTIME && cpi->oxcf.speed >= 6 &&
+      cpi->oxcf.mode == REALTIME && cpi->oxcf.speed >= 7 &&
       !cpi->is_screen_content_type && !frame_is_intra_only(&cpi->common) &&
       x->source_sad_level >= kLowSad;
   for (int type_idx = first_type; type_idx < end_type; ++type_idx) {
@@ -3478,7 +3478,7 @@ static void select_tx_partition_type(
     if (cpi->sf.tx_sf.prune_tx_part_stationarity && !bypass_rt_tx_stat &&
         type != TX_PARTITION_NONE) {
       if (!stationarity_valid) {
-        const int margin = (cpi->oxcf.mode == GOOD && cpi->oxcf.speed >= 5)
+        const int margin = (cpi->oxcf.mode == GOOD && cpi->oxcf.speed >= 6)
                                ? 1
                                : TX_PART_STATIONARITY_MARGIN;
         measure_residual_stationarity(x, plane_bsize, blk_row, blk_col,
