@@ -155,6 +155,10 @@ TEST_F(BaseKeyValAPI, CpuUsedGoodQualityClamping) {
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_set_option(&enc_, "cpu-used", "7"));
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc_, AV2E_GET_CPUUSED, &speed));
   EXPECT_EQ(AVM_MAX_SPEED_GOOD_QUALITY, speed);
+
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_set_option(&enc_, "cpu-used", "8"));
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc_, AV2E_GET_CPUUSED, &speed));
+  EXPECT_EQ(AVM_MAX_SPEED_GOOD_QUALITY, speed);
 }
 
 TEST(KeyValAPIRtc, CpuUsedRealtimeClamping) {

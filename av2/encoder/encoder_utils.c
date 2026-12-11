@@ -576,6 +576,9 @@ BLOCK_SIZE av2_select_sb_size(const AV2_COMP *const cpi) {
     // guarded on the same predicate.
     const AV2_COMMON *const cm = &cpi->common;
     chosen = AVMMIN(cm->width, cm->height) > 480 ? BLOCK_128X128 : BLOCK_64X64;
+  } else if (oxcf->mode == GOOD && oxcf->speed >= 7) {
+    const int smin = AVMMIN(oxcf->frm_dim_cfg.width, oxcf->frm_dim_cfg.height);
+    chosen = smin >= 720 ? BLOCK_128X128 : BLOCK_64X64;
   } else {
     chosen = AVMMIN(oxcf->frm_dim_cfg.width, oxcf->frm_dim_cfg.height) >= 720
                  ? BLOCK_256X256
