@@ -57,7 +57,7 @@ class SFramePresenceTest
                                   ::libavm_test::Encoder *encoder) {
     if (video->frame() == 0) {
       encoder->Control(AVME_SET_CPUUSED, kCpuUsed);
-      if (rc_end_usage_ == AVM_Q) {
+      if (rc_end_usage_ == AVM_Q || rc_end_usage_ == AVM_CQ) {
         encoder->Control(AVME_SET_QP, 210);
       }
       encoder->Control(AV2E_SET_ENABLE_KEYFRAME_FILTERING, 0);
@@ -104,6 +104,6 @@ TEST_P(SFramePresenceTest, SFramePresenceTest) {
 }
 
 AV2_INSTANTIATE_TEST_SUITE(SFramePresenceTest, GOODQUALITY_TEST_MODES,
-                           ::testing::Values(AVM_Q, AVM_VBR),
+                           ::testing::Values(AVM_Q, AVM_VBR, AVM_CQ),
                            ::testing::Values(0, 1));
 }  // namespace
