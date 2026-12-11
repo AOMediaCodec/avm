@@ -4008,6 +4008,15 @@ static AVM_INLINE bool is_quad_pair_rd_uncompetitive(
   return best_rdcost <= est_rd - margin;
 }
 
+// Non-square blocks with a short side >= 16, up to the configured long side.
+static AVM_INLINE bool use_skip_2nd_rect_by_1st(const AV2_COMP *const cpi,
+                                                BLOCK_SIZE bsize) {
+  const int max_side = cpi->sf.part_sf.skip_2nd_rect_by_1st;
+  return max_side > 0 && block_size_wide[bsize] != block_size_high[bsize] &&
+         AVMMIN(block_size_wide[bsize], block_size_high[bsize]) >= 16 &&
+         AVMMAX(block_size_wide[bsize], block_size_high[bsize]) <= max_side;
+}
+
 // Rectangular partition types search function.
 static void rectangular_partition_search(
     AV2_COMP *const cpi, ThreadData *td, TileDataEnc *tile_data,
@@ -4031,12 +4040,39 @@ static void rectangular_partition_search(
   const int mi_row = blk_params->mi_row, mi_col = blk_params->mi_col;
   const BLOCK_SIZE bsize = blk_params->bsize;
 
+  // Search the cut that squares up the sub-blocks first.
+  bool horz_first = true;
+  if (cpi->sf.part_sf.order_rect_part_by_long_side &&
+      !frame_is_intra_only(cm) &&
+      part_search_state->forced_partition == PARTITION_INVALID &&
+      block_size_high[bsize] != block_size_wide[bsize]) {
+    horz_first = block_size_high[bsize] > block_size_wide[bsize];
+  }
+  RECT_PART_TYPE rect_order[NUM_RECT_PARTS] = { HORZ, VERT };
+  if (!horz_first) {
+    rect_order[0] = VERT;
+    rect_order[1] = HORZ;
+  }
+
   // Loop over rectangular partition types.
   RD_STATS *sum_rdc = &part_search_state->sum_rdc;
   const int prune_rect_split_by_rd = cpi->sf.part_sf.prune_rect_split_by_rd;
-  for (RECT_PART_TYPE rect_type = HORZ; rect_type < NUM_RECT_PARTS;
-       ++rect_type) {
+  bool first_rect_searched = false;
+  int64_t first_rect_rd = INT64_MAX;
+  for (int rect_idx = 0; rect_idx < NUM_RECT_PARTS; ++rect_idx) {
+    const RECT_PART_TYPE rect_type = rect_order[rect_idx];
     const PARTITION_TYPE partition_type = rect_partition_type[rect_type];
+
+    // The more promising direction was searched and lost, so the one along the
+    // long axis is not worth searching either.
+    if (rect_idx == 1 && first_rect_searched &&
+        (first_rect_rd <= 0 || first_rect_rd == INT64_MAX) &&
+        !x->must_find_valid_partition &&
+        part_search_state->forced_partition == PARTITION_INVALID &&
+        use_skip_2nd_rect_by_1st(cpi, bsize)) {
+      break;
+    }
+
     if (!is_rect_part_allowed(cpi, part_search_state, partition_type)) continue;
 
     const int part_rate = part_search_state->partition_cost[partition_type];
@@ -4275,6 +4311,10 @@ static void rectangular_partition_search(
     }
     // Calculate the total cost and update the best partition.
     av2_rd_cost_update(x->rdmult, sum_rdc);
+    if (rect_idx == 0) {
+      first_rect_searched = true;
+      first_rect_rd = sum_rdc->rdcost;
+    }
     if (sum_rdc->rdcost < best_rdc->rdcost) {
       *best_rdc = *sum_rdc;
       update_best_level_banks(level_banks, &x->e_mbd);
