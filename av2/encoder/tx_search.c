@@ -20,7 +20,9 @@
 #include "av2/common/idct.h"
 #include "av2/encoder/model_rd.h"
 #include "av2/encoder/random.h"
+#include "av2/encoder/ml.h"
 #include "av2/encoder/rdopt_utils.h"
+#include "av2/encoder/tx_partition_rank_weights.h"
 #include "av2/encoder/tx_prune_model_weights.h"
 #include "av2/encoder/tx_search.h"
 #include "av2/encoder/tx_cache.h"
@@ -3410,6 +3412,202 @@ static AVM_INLINE int tx_partition_cuts_stationary_axis(TX_PARTITION_TYPE type,
   }
 }
 
+// Transform partition ranking (sf->tx_sf.tx_part_rank_prob). After
+// TX_PARTITION_NONE, an MLP on NONE's result and the residual of the max-tx
+// region scores every TX_PARTITION_TYPE; the search then visits the other legal
+// types in descending score, only as many as are in the smallest set of NONE
+// and the legal types, taken by descending probability (softmax of the scores),
+// whose cumulative probability reaches prob / 1000 (none if NONE alone reaches
+// it). Returns that count. `order` gets NONE first, then the legal types by
+// score (ties in enum order), then the illegal types in enum order. The inputs
+// follow the definitions of the training data: per-quadrant SSE and SAD per
+// pixel, scaled to 8 bits for square regions of 8x8 and up, energy shares and
+// the total from the unscaled residual.
+static int tx_part_rank_order(const int16_t *diff, int diff_stride, int w,
+                              int h, int bd, int qindex, int prob,
+                              int none_rate, int64_t none_dist, int none_eob,
+                              int64_t none_rd, const uint8_t *legal,
+                              TX_PARTITION_TYPE *order) {
+  int64_t sse[4] = { 0, 0, 0, 0 };
+  int64_t sad[4] = { 0, 0, 0, 0 };
+  const int hw = w >> 1, hh = h >> 1;
+  for (int r = 0; r < h; ++r) {
+    const int16_t *row = diff + r * diff_stride;
+    const int qr = (r >= hh) << 1;
+    for (int half = 0; half < 2; ++half) {
+      int32_t row_sse = 0, row_sad = 0;  // half row: <= 32 * 4095^2 < 2^31
+      for (int c = half * hw; c < (half + 1) * hw; ++c) {
+        const int v = row[c];
+        row_sse += v * v;
+        row_sad += abs(v);
+      }
+      sse[qr | half] += row_sse;
+      sad[qr | half] += row_sad;
+    }
+  }
+  const int64_t total = sse[0] + sse[1] + sse[2] + sse[3];
+  const int scaled = w == h && w >= 8;
+  const double half_px = (double)(hw * hh);
+  float hcorr, vcorr;
+  av2_get_horver_correlation_full(diff, diff_stride, w, h, &hcorr, &vcorr);
+
+  const double area = (double)(w * h);
+  float in[TX_PART_RANK_NUM_INPUTS];
+  double share[4];
+  for (int q = 0; q < 4; ++q)
+    share[q] = total ? (double)sse[q] / (double)total : 0.0;
+  in[0] = (float)get_msb(w);
+  in[1] = (float)get_msb(h);
+  in[2] = (float)(qindex & 255) / 255.0f;
+  in[3] = (float)log1p((double)AVMMAX(none_rd, 0) / area);
+  in[4] = (float)log1p((double)AVMMAX(none_rate, 0) / area);
+  in[5] = (float)log1p((double)AVMMAX(none_dist, 0) / area);
+  in[6] = (float)log1p((double)AVMMAX(none_eob, 0));
+  for (int q = 0; q < 4; ++q) in[7 + q] = (float)share[q];
+  in[11] = (float)fabs(share[0] + share[1] - share[2] - share[3]);
+  in[12] = (float)fabs(share[0] + share[2] - share[1] - share[3]);
+  in[13] = (float)log1p((double)total);
+  in[14] = hcorr;
+  in[15] = vcorr;
+  in[16] = (hcorr - vcorr) / (fabsf(hcorr) + fabsf(vcorr) + 1e-6f);
+  in[17] = sqrtf(hcorr * hcorr + vcorr * vcorr);
+  for (int q = 0; q < 4; ++q) {
+    const int64_t qsse =
+        scaled ? ROUND_POWER_OF_TWO_64(sse[q], 2 * (bd - 8)) : sse[q];
+    const int64_t qsad = scaled ? (sad[q] >> (bd - 8)) : sad[q];
+    in[18 + q] = (float)((double)qsse / half_px);
+    in[22 + q] = (float)((double)qsad / half_px);
+  }
+  for (int i = 0; i < TX_PART_RANK_NUM_INPUTS; ++i)
+    in[i] = (in[i] - tx_part_rank_mean[i]) * tx_part_rank_inv_sd[i];
+
+  // Inference through AVM's NN API (av2/encoder/ml.h), the entry point the TX
+  // type pruner and partition_strategy.c already use. reduce_prec is 0, so the
+  // scores are the raw sums and the search order is the one the CTC results
+  // were measured with.
+  //
+  // reduce_prec rounds the outputs to 1/512, which hides small float
+  // differences before they can reorder the ranking. It is deliberately off
+  // here, because the two sources of such differences are already closed:
+  // av2_nn_predict resolves to av2_nn_predict_c in a default build
+  // (CONFIG_EXCLUDE_SIMD_MISMATCH), so there is no per-ISA variant to diverge
+  // between platforms, and the encoder is compiled with -ffp-contract=off, so
+  // no multiply-add is contracted. What rounding would still cover is 80-bit
+  // x87 intermediates in a 32-bit x86 build; if that ever matters, set
+  // reduce_prec to 1 and re-measure, since rounding changes the searched set
+  // on about 0.02 per cent of calls.
+  float z[TX_PARTITION_TYPES];
+  av2_nn_predict(in, &tx_part_rank_nn_config, /*reduce_prec=*/0, z);
+
+  int n = 0;
+  order[n++] = TX_PARTITION_NONE;
+  for (int t = 1; t < TX_PARTITION_TYPES; ++t) {
+    if (!legal[t]) continue;
+    int k = n;
+    while (k > 1 && z[order[k - 1]] < z[t]) {
+      order[k] = order[k - 1];
+      --k;
+    }
+    order[k] = (TX_PARTITION_TYPE)t;
+    ++n;
+  }
+  const int n_legal = n;
+  for (int t = 1; t < TX_PARTITION_TYPES; ++t)
+    if (!legal[t]) order[n++] = (TX_PARTITION_TYPE)t;
+
+  // Probabilities over NONE and the legal types, sorted descending (equal
+  // probabilities in enum order).
+  float zmax = z[0], e[TX_PARTITION_TYPES], sum = 0.0f;
+  for (int t = 1; t < TX_PARTITION_TYPES; ++t)
+    if (legal[t] && z[t] > zmax) zmax = z[t];
+  int by_prob[TX_PARTITION_TYPES], m = 0;
+  for (int t = 0; t < TX_PARTITION_TYPES; ++t) {
+    e[t] = (t == 0 || legal[t]) ? expf(z[t] - zmax) : 0.0f;
+    sum += e[t];
+    if (t == 0 || legal[t]) {
+      int k = m;
+      while (k > 0 && e[by_prob[k - 1]] < e[t]) {
+        by_prob[k] = by_prob[k - 1];
+        --k;
+      }
+      by_prob[k] = t;
+      ++m;
+    }
+  }
+  avm_clear_system_state();
+  const float target = (float)prob / 1000.0f * sum;
+  float acc = 0.0f;
+  int count = 0;
+  for (int k = 0; k < m; ++k) {
+    acc += e[by_prob[k]];
+    if (by_prob[k] != TX_PARTITION_NONE) ++count;
+    if (acc >= target) break;
+  }
+  return AVMMIN(count, n_legal - 1);
+}
+
+// When the previous search of this block size and position in the superblock
+// chose a type other than NONE that is legal here and lies beyond the searched
+// prefix order[0..last], move it to order[last + 1] and search one more type.
+static int tx_part_rank_add_prev(TX_PARTITION_TYPE *order, int last, int prev,
+                                 const uint8_t *legal) {
+  if (prev <= TX_PARTITION_NONE || prev >= TX_PARTITION_TYPES || !legal[prev])
+    return last;
+  int pos = 0;
+  while (pos < TX_PARTITION_TYPES && order[pos] != prev) ++pos;
+  if (pos <= last || pos >= TX_PARTITION_TYPES) return last;
+  for (int k = pos; k > last + 1; --k) order[k] = order[k - 1];
+  order[last + 1] = (TX_PARTITION_TYPE)prev;
+  return last + 1;
+}
+
+// With restrict_tx_partition_type_search, HORZ4 is searched only if HORZ is the
+// best type so far (VERT4 only after VERT). When the searched prefix
+// order[0..last] holds HORZ4 (VERT4) and HORZ (VERT) comes after it, move HORZ
+// (VERT) to just before it, and search one more type if HORZ (VERT) was
+// outside the prefix. Both moves are decided on the incoming order.
+static int tx_part_rank_parent_first(TX_PARTITION_TYPE *order, int last,
+                                     const uint8_t *legal) {
+  static const TX_PARTITION_TYPE four[2] = { TX_PARTITION_HORZ4,
+                                             TX_PARTITION_VERT4 };
+  static const TX_PARTITION_TYPE two[2] = { TX_PARTITION_HORZ,
+                                            TX_PARTITION_VERT };
+  int pos[TX_PARTITION_TYPES], key[TX_PARTITION_TYPES], add = 0, moved = 0;
+  for (int k = 0; k < TX_PARTITION_TYPES; ++k) {
+    pos[order[k]] = k;
+    key[k] = 2 * k;
+  }
+  for (int i = 0; i < 2; ++i) {
+    const int p4 = pos[four[i]], p2 = pos[two[i]];
+    if (p4 <= last && p2 > p4 && legal[two[i]]) {
+      key[p2] = 2 * p4 - 1;
+      add += p2 > last;
+      moved = 1;
+    }
+  }
+  if (!moved) return last;
+  TX_PARTITION_TYPE out[TX_PARTITION_TYPES];
+  int out_key[TX_PARTITION_TYPES];
+  for (int k = 0; k < TX_PARTITION_TYPES; ++k) {
+    out[k] = order[k];
+    out_key[k] = key[k];
+  }
+  for (int k = 1; k < TX_PARTITION_TYPES; ++k) {  // stable insertion sort
+    const TX_PARTITION_TYPE t = out[k];
+    const int kk = out_key[k];
+    int j = k;
+    while (j > 0 && out_key[j - 1] > kk) {
+      out[j] = out[j - 1];
+      out_key[j] = out_key[j - 1];
+      --j;
+    }
+    out[j] = t;
+    out_key[j] = kk;
+  }
+  memcpy(order, out, sizeof(out));
+  return last + add;
+}
+
 static void select_tx_partition_type(
     const AV2_COMP *cpi, MACROBLOCK *x, int blk_row, int blk_col, int block,
     BLOCK_SIZE plane_bsize, ENTROPY_CONTEXT *ta, ENTROPY_CONTEXT *tl,
@@ -3465,12 +3663,57 @@ static void select_tx_partition_type(
   get_tx_partition_search_range(cpi, x, txfm_params, tx_partition_preselected,
                                 &first_type, &end_type);
 
+  // Transform partition ranking (sf->tx_sf.tx_part_rank_prob), for inter
+  // blocks outside the dry pass: NONE first; after it, tx_part_rank_order()
+  // orders the other types and says how many of them to search (all of them if
+  // NONE did not finish). The types searched are still the ones
+  // get_tx_partition_search_range() allows; the ranking only orders them and
+  // cuts the order short. Off, the order is the enum order over that range.
+  const int rank_prob = cpi->sf.tx_sf.tx_part_rank_prob;
+  const int rank_block =
+      rank_prob && cpi->sf.tx_sf.enable_tx_partition &&
+      !(dry_pass_caps_tx_part(x, cpi) && !tx_partition_preselected) &&
+      is_inter_block(mbmi, xd->tree_type);
+  TX_PARTITION_TYPE rank_order[TX_PARTITION_TYPES];
+  for (int t = 0; t < TX_PARTITION_TYPES; ++t)
+    rank_order[t] = (TX_PARTITION_TYPE)t;
+  int rank_last = TX_PARTITION_TYPES;
+  int none_rate = 0, none_eob = 0;
+  int64_t none_dist = 0, none_rd = INT64_MAX;
+  uint8_t *const rank_prev =
+      rank_block
+          ? &x->tx_part_rank_prev[plane_bsize]
+                                 [(xd->mi_row + blk_row) & (MAX_MIB_SIZE - 1)]
+                                 [(xd->mi_col + blk_col) & (MAX_MIB_SIZE - 1)]
+          : NULL;
+
   const bool bypass_rt_tx_stat =
       cpi->oxcf.mode == REALTIME && cpi->oxcf.speed >= 6 &&
       !cpi->is_screen_content_type && !frame_is_intra_only(&cpi->common) &&
       x->source_sad_level >= kLowSad;
-  for (int type_idx = first_type; type_idx < end_type; ++type_idx) {
-    const TX_PARTITION_TYPE type = (TX_PARTITION_TYPE)type_idx;
+  for (int rank_pos = 0; rank_pos < TX_PARTITION_TYPES; ++rank_pos) {
+    if (rank_pos == 1 && rank_block && none_rd != INT64_MAX) {
+      uint8_t legal[TX_PARTITION_TYPES];
+      for (int t = 0; t < TX_PARTITION_TYPES; ++t)
+        legal[t] = (uint8_t)(use_tx_partition((TX_PARTITION_TYPE)t, plane_bsize,
+                                              max_tx_size) &&
+                             !(cpi->oxcf.txfm_cfg.reduced_tx_part_set &&
+                               t > TX_PARTITION_VERT));
+      const int diff_stride = block_size_wide[plane_bsize];
+      rank_last = tx_part_rank_order(
+          &p->src_diff[(blk_row * diff_stride + blk_col) << MI_SIZE_LOG2],
+          diff_stride, txw, txh, xd->bd, x->qindex, rank_prob, none_rate,
+          none_dist, none_eob, none_rd, legal, rank_order);
+      if (*rank_prev)
+        rank_last =
+            tx_part_rank_add_prev(rank_order, rank_last, *rank_prev - 1, legal);
+      if (cpi->sf.tx_sf.restrict_tx_partition_type_search)
+        rank_last = tx_part_rank_parent_first(rank_order, rank_last, legal);
+    }
+    if (rank_pos > rank_last) break;
+    const TX_PARTITION_TYPE type = rank_order[rank_pos];
+    // Skip rather than stop: the ranked order is not the enum order.
+    if (type < first_type || type >= end_type) continue;
 
     // Skip any illegal partitions for this block size
     if (!use_tx_partition(type, plane_bsize, max_tx_size)) continue;
@@ -3580,6 +3823,12 @@ static void select_tx_partition_type(
       push_top_tx_part_none_rd(x->top_tx_part_rd[blk_idx], inter_top_cnt,
                                tmp_rd);
     }
+    if (rank_block && type == TX_PARTITION_NONE && tmp_rd != INT64_MAX) {
+      none_rd = tmp_rd;
+      none_rate = partition_rd_stats.rate;
+      none_dist = partition_rd_stats.dist;
+      none_eob = p->eobs[block];
+    }
 
     if (all_zero_blk == true && type != TX_PARTITION_NONE) continue;
 
@@ -3617,6 +3866,9 @@ static void select_tx_partition_type(
     }
   }
 
+  if (rank_prev && best_rd != INT64_MAX &&
+      best_tx_partition < TX_PARTITION_TYPES)
+    *rank_prev = (uint8_t)(best_tx_partition + 1);
   if (best_rd == INT64_MAX) *is_cost_valid = 0;
 
   // Finalize tx size selection once best partition is found

@@ -1418,6 +1418,15 @@ typedef struct TX_SPEED_FEATURES {
   // is already worse than ref_best_rd (or the skip RD when ref_best_rd is not
   // available).
   bool prune_inter_ist_by_dct_rd;
+
+  // Rank the transform partition types of an inter block after
+  // TX_PARTITION_NONE with a small MLP (tx_partition_rank_weights.h) on NONE's
+  // result and the residual, and search the other types in that order, only
+  // as many as are in the smallest set of the most probable legal types (NONE
+  // included) whose cumulative probability reaches tx_part_rank_prob / 1000.
+  // The type the previous search of the same block size and position in the
+  // superblock chose is always searched. 0: off.
+  int tx_part_rank_prob;
 } TX_SPEED_FEATURES;
 
 typedef struct RD_CALC_SPEED_FEATURES {
