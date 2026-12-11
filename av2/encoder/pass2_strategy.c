@@ -137,9 +137,11 @@ static void subtract_stats(FIRSTPASS_STATS *section,
   section->frame_avg_wavelet_energy -= frame->frame_avg_wavelet_energy;
   section->coded_error -= frame->coded_error;
   section->sr_coded_error -= frame->sr_coded_error;
+  section->tr_coded_error -= frame->tr_coded_error;
   section->pcnt_inter -= frame->pcnt_inter;
   section->pcnt_motion -= frame->pcnt_motion;
   section->pcnt_second_ref -= frame->pcnt_second_ref;
+  section->pcnt_third_ref -= frame->pcnt_third_ref;
   section->pcnt_neutral -= frame->pcnt_neutral;
   section->intra_skip_pct -= frame->intra_skip_pct;
   section->inactive_zone_rows -= frame->inactive_zone_rows;
@@ -152,6 +154,7 @@ static void subtract_stats(FIRSTPASS_STATS *section,
   section->MVcv -= frame->MVcv;
   section->mv_in_out_count -= frame->mv_in_out_count;
   section->new_mv_count -= frame->new_mv_count;
+  section->raw_error_stdev -= frame->raw_error_stdev;
   section->count -= frame->count;
   section->duration -= frame->duration;
 }
