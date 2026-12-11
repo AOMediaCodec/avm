@@ -709,8 +709,11 @@ void av2_highbd_apply_temporal_filter_c(
   // Decay factors for non-local mean approach.
   double decay_factor[MAX_MB_PLANE] = { 0 };
   // Smaller q -> smaller filtering weight.
-  const double q_decay =
+  double q_decay =
       CLIP(pow((double)q_factor / TF_Q_DECAY_THRESHOLD, 2), 1e-5, 1);
+  if (q_factor >= TF_QINDEX_CUTOFF) {
+    q_decay = CLIP(0.5 * pow((double)q_factor / 32.0, 2), 1.0, 8.0);
+  }
 
   // Smaller strength -> smaller filtering weight.
   const double s_decay =
@@ -868,11 +871,31 @@ static INLINE int get_num_blocks(const int frame_length, const int mb_length) {
 }
 
 // Helper function to get `q` used for encoding.
-static INLINE int get_q(const AV2_COMP *cpi) {
-  const FRAME_TYPE frame_type =
-      (cpi->common.current_frame.frame_number > 1) ? INTER_FRAME : KEY_FRAME;
-  const int q = (int)av2_convert_qindex_to_q(
-      cpi->rc.avg_frame_qindex[frame_type], cpi->common.seq_params.bit_depth);
+static INLINE int get_q(const AV2_COMP *cpi, const int is_key_frame) {
+  const int fn = cpi->common.current_frame.frame_number;
+  const FRAME_TYPE frame_type = (fn > 1) ? INTER_FRAME : KEY_FRAME;
+  if (cpi->oxcf.rc_cfg.mode == AVM_Q) {
+    // Preserve upstream C/SSE2 q_decay == 1.0 for AOM CTC RA bit-exactness.
+    const int q = (int)av2_convert_qindex_to_q(
+        cpi->rc.avg_frame_qindex[frame_type], cpi->common.seq_params.bit_depth);
+    return AVMMIN(q, TF_QINDEX_CUTOFF - 1);
+  }
+  int qi = cpi->rc.avg_frame_qindex[frame_type];
+  if (cpi->oxcf.rc_cfg.mode == AVM_VBR && !is_key_frame) {
+    if (cpi->rc.ni_frames >= 4) {
+      qi = cpi->rc.avg_frame_qindex[INTER_FRAME];
+    } else if (cpi->rc.active_worst_quality > 0) {
+      qi = cpi->rc.active_worst_quality;
+    }
+  } else if (fn <= 1 && cpi->rc.active_worst_quality > 0 &&
+             cpi->rc.active_worst_quality < qi) {
+    qi = cpi->rc.active_worst_quality;
+  }
+  const int q =
+      (int)av2_convert_qindex_to_q(qi, cpi->common.seq_params.bit_depth);
+  if (cpi->is_screen_content_type && q >= TF_QINDEX_CUTOFF) {
+    return TF_QINDEX_CUTOFF - 1;
+  }
   return q;
 }
 
@@ -940,7 +963,7 @@ static FRAME_DIFF tf_do_filtering(AV2_COMP *cpi, YV12_BUFFER_CONFIG **frames,
   assert(num_planes >= 1 && num_planes <= MAX_MB_PLANE);
 
   // Quantization factor used in temporal filtering.
-  const int q_factor = get_q(cpi);
+  const int q_factor = get_q(cpi, is_key_frame);
   // Factor to control the filering strength.
   const int filter_strength = cpi->oxcf.algo_cfg.arnr_strength;
 
@@ -1196,7 +1219,7 @@ static void tf_setup_filtering_buffer(
         noise_src, plane, cpi->common.seq_params.bit_depth);
   }
   // Get quantization factor.
-  const int q = get_q(cpi);
+  const int q = get_q(cpi, filter_frame_lookahead_idx <= 0);
 
   // Adjust number of filtering frames based on noise and quantization factor.
   // Basically, we would like to use more frames to filter low-noise frame such
@@ -1204,6 +1227,10 @@ static void tf_setup_filtering_buffer(
   // Also, when the quantization factor is small enough (lossless compression),
   // we will not change the number of frames for key frame filtering, which is
   // to avoid visual quality drop.
+  if (cpi->oxcf.rc_cfg.mode != AVM_Q && noise_levels[0] >= 0.0 &&
+      noise_levels[0] < 0.09) {
+    num_frames = 1;
+  }
   int adjust_num = 0;
   const double adj_noise0 = noise_levels[0] * adjust_noise_scale;
   if (num_frames == 1) {  // `arnr_max_frames = 1` is used to disable filtering.
@@ -1234,6 +1261,9 @@ static void tf_setup_filtering_buffer(
   } else if (filter_frame_lookahead_idx < -1) {  // Key frame in one-pass mode.
     num_before = AVMMIN(num_frames - 1, max_before);
     num_after = 0;
+  } else if (num_frames == 1 && cpi->oxcf.rc_cfg.mode != AVM_Q) {
+    num_before = 0;
+    num_after = 0;
   } else {
     num_frames = AVMMIN(num_frames, cpi->rc.gfu_boost / 150);
     num_frames += !(num_frames & 1);  // Make the number odd.
@@ -1241,6 +1271,17 @@ static void tf_setup_filtering_buffer(
     if (is_second_arf) num_frames = AVMMIN(num_frames, 3);
     num_before = AVMMIN(num_frames >> 1, max_before);
     num_after = AVMMIN(num_frames >> 1, max_after);
+    if (cpi->oxcf.rc_cfg.mode != AVM_Q && !is_second_arf) {
+      if (num_after < (num_frames >> 1)) {
+        num_before =
+            AVMMIN(AVMMIN(num_frames - 1 - num_after, (num_frames >> 1) + 2),
+                   max_before);
+      } else if (num_before < (num_frames >> 1)) {
+        num_after =
+            AVMMIN(AVMMIN(num_frames - 1 - num_before, (num_frames >> 1) + 2),
+                   max_after);
+      }
+    }
   }
   num_frames = num_before + 1 + num_after;
 
@@ -1447,7 +1488,11 @@ int av2_temporal_filter(AV2_COMP *cpi, const int filter_frame_lookahead_idx,
     const int mb_cols = get_num_blocks(frame_width, block_width);
     const int num_mbs = AVMMAX(1, mb_rows * mb_cols);
     const float mean = (float)diff.sum / num_mbs;
-    const float std = (float)sqrt((float)diff.sse / num_mbs - mean * mean);
+    const float std =
+        (cpi->oxcf.rc_cfg.mode == AVM_Q)
+            ? (float)sqrt((float)diff.sse / num_mbs - mean * mean)
+            : (float)sqrt(AVMMAX(0.0, (double)diff.sse / num_mbs -
+                                          (double)mean * (double)mean));
 
     avm_clear_system_state();
     // TODO(yunqing): This can be combined with TPL q calculation later.
@@ -1467,9 +1512,16 @@ int av2_temporal_filter(AV2_COMP *cpi, const int filter_frame_lookahead_idx,
     cpi->resize_scale_denom = saved_resize_denom;
     cpi->resize_scale_denom_v = saved_resize_denom_v;
 
+    // cpi->fn_ptr[BLOCK_64X64].vf returns SSE downshifted to 8-bit scale
+    // (>> 4 for 10-bit, >> 8 for 12-bit), so scale ac_q to match.
+    const int ac_q_shift =
+        (cpi->oxcf.rc_cfg.mode == AVM_Q)
+            ? QUANT_TABLE_BITS
+            : QUANT_TABLE_BITS +
+                  (cpi->common.seq_params.bit_depth - AVM_BITS_8);
     const int ac_q = ROUND_POWER_OF_TWO(
         av2_ac_quant_QTX(q, 0, 0, cpi->common.seq_params.bit_depth),
-        QUANT_TABLE_BITS);
+        ac_q_shift);
 
     const float threshold = 0.7f * ac_q * ac_q;
 
