@@ -551,6 +551,15 @@ typedef struct PARTITION_SPEED_FEATURES {
   // blocks are much smaller than the current block size.
   int adaptive_partition_search_order;
 
+  // On a non-square block, search first the cut perpendicular to its long
+  // side, which is the one that squares up the sub-blocks.
+  bool order_rect_part_by_long_side;
+
+  // Skip the second rectangular direction when the first was searched and
+  // could not beat NONE or SPLIT. The value is the largest long side it
+  // applies to, on non-square blocks with a short side >= 16. 0 = OFF.
+  int skip_2nd_rect_by_1st;
+
   // Prune h partition types if their resulting boundary does not agree with
   // the current best partition's boundary after searching NONE, HORZ, and VERT.
   // 0: disabled

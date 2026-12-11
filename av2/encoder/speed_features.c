@@ -1006,6 +1006,8 @@ static void set_good_speed_features_framesize_independent(
     sf->inter_sf.skip_near_new_mv_modes = 1;
     sf->inter_sf.reuse_mv_for_warp_newmv = 1;
 
+    sf->part_sf.skip_2nd_rect_by_1st = 32;
+    sf->part_sf.order_rect_part_by_long_side = true;
     sf->hl_sf.disable_unequal_scale_refs = true;
 
     sf->gm_sf.downsample_level = 2;
@@ -1455,6 +1457,8 @@ static AVM_INLINE void init_part_sf(PARTITION_SPEED_FEATURES *part_sf) {
   part_sf->ext_recur_depth_level = 0;
   part_sf->uneven_4way_recur_depth_level = 0;
   part_sf->prune_rect_with_split_depth = 0;
+  part_sf->skip_2nd_rect_by_1st = 0;
+  part_sf->order_rect_part_by_long_side = false;
   part_sf->wet_static_256_nearmv_only = 0;
   part_sf->prune_part_h_with_partition_boundary = 0;
   part_sf->ext_part_h_subblock_rd_early_term = 0;
