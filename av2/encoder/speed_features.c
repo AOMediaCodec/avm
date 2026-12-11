@@ -675,7 +675,7 @@ static void set_good_speed_features_framesize_independent(
       sf->lpf_sf.cdef_pick_method = CDEF_FAST_SEARCH_LVL2;
     }
 
-    sf->part_sf.allow_partition_search_skip = 1;
+    sf->part_sf.allow_partition_search_skip = 0;
     sf->part_sf.simple_motion_search_prune_agg = 1;
     sf->part_sf.simple_motion_search_early_term_none = 1;
     sf->part_sf.partition_search_breakout_prune_split = 1;
@@ -950,7 +950,7 @@ static void set_good_speed_features_framesize_independent(
             ? 2
             : 1;
 
-    sf->tpl_sf.prune_starting_mv = 3;
+    sf->tpl_sf.prune_starting_mv = !is_720p_or_larger ? 2 : 3;
 
     sf->intra_sf.uv_search_luma_bound = true;
     sf->intra_sf.uv_search_rd_bound_alpha16 = 12;
@@ -994,8 +994,10 @@ static void set_good_speed_features_framesize_independent(
     sf->part_sf.prune_inter_modes_by_none_part = 1;
     // Dry pass MV precision cap; ranks partitions only.
     sf->inter_sf.dry_pass_mv_prec_from_top =
-        (!boosted && !is_scc_any && cm->current_frame.pyramid_level >= 2) ? 1
-                                                                          : 0;
+        (!boosted && !is_scc_any &&
+         cm->current_frame.pyramid_level >= ((speed == 6) ? 3u : 2u))
+            ? 1
+            : 0;
     // Deeper pyramid levels: search at most 2 ref_mv_idx for single-reference
     // modes.
     sf->inter_sf.limit_single_ref_mv_idx =
@@ -1015,14 +1017,19 @@ static void set_good_speed_features_framesize_independent(
     }
     sf->mv_sf.use_bsize_dependent_search_method = 1;
     sf->mv_sf.fast_mv_search = is_scc_strong ? 0 : 1;
-    sf->mv_sf.newmv_drl_search_limit = 1;
+    sf->mv_sf.newmv_drl_search_limit =
+        (!is_4k_or_larger && speed == 6 &&
+         (boosted || ((is_720p_or_larger || !is_scc_strong) &&
+                      cm->current_frame.pyramid_level <= 2)))
+            ? 2
+            : 1;
 
     sf->tpl_sf.subpel_force_stop = FULL_PEL;
-    sf->tpl_sf.disable_filtered_key_tpl = 1;
+    sf->tpl_sf.disable_filtered_key_tpl = (speed >= 7) ? 1 : 0;
 
     sf->tx_sf.tx_type_search.winner_mode_tx_type_pruning = 2;
     sf->tx_sf.disable_cctx_dry_pass = true;
-    if (is_scc_strong) {
+    if (is_scc_strong || (speed == 6 && (frame_is_intra_only(cm) || boosted))) {
       sf->tx_sf.restrict_tx_partition_type_search = 3;
     } else {
       sf->tx_sf.enable_tx_partition = false;
@@ -1030,7 +1037,9 @@ static void set_good_speed_features_framesize_independent(
 
     sf->rd_sf.perform_coeff_opt = is_boosted_arf2_bwd_type ? 4 : 6;
 
-    sf->winner_mode_sf.multi_winner_mode_type = MULTI_WINNER_MODE_OFF;
+    sf->winner_mode_sf.multi_winner_mode_type =
+        (speed == 6 && frame_is_intra_only(cm)) ? MULTI_WINNER_MODE_FAST
+                                                : MULTI_WINNER_MODE_OFF;
 
     sf->inter_sf.enable_six_param_warp_in_winner_mode_by_tid = 1;
 
@@ -2951,6 +2960,29 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
     if (speed == 4) {
       sf->intra_sf.intrabc_skip_int_qtr_rd = false;
     }
+  }
+
+  if (cpi->oxcf.mode == GOOD && speed == 6 && !av2_is_strong_scc(cpi)) {
+    if (AVMMIN(cm->width, cm->height) >= 480 &&
+        cm->quant_params.base_qindex <= 113 + qindex_offset) {
+      const int key_boost_p2 = frame_is_intra_only(cm) || boosted ||
+                               cm->current_frame.pyramid_level <= 2;
+      sf->part_sf.ml_post_none_early_term_thresh = key_boost_p2 ? 6 : 10;
+      if (key_boost_p2) {
+        sf->tx_sf.tx_type_search.winner_mode_tx_type_pruning = 1;
+        sf->part_sf.prune_inter_modes_by_none_part = 0;
+      }
+    }
+    if (boosted && !frame_is_intra_only(cm)) {
+      sf->tx_sf.prune_inter_tx_part_rd_eval = true;
+      sf->tx_sf.use_largest_tx_size_for_small_bsize = true;
+    }
+  }
+  if (cpi->oxcf.mode == GOOD && speed <= 6 && !frame_is_intra_only(cm) &&
+      (((is_720p_or_larger || !av2_is_strong_scc(cpi)) &&
+        cm->current_frame.pyramid_level <= 2) ||
+       (!av2_is_strong_scc(cpi) && AVMMIN(cm->width, cm->height) < 360))) {
+    sf->inter_sf.prune_inter_modes_based_on_tpl = 0;
   }
 
   // At speed 5, use the faster inter-frame mode search on all inter frames,

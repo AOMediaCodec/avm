@@ -660,8 +660,10 @@ void av2_init_me_luts(void) {
 
 static const int rd_boost_factor[16] = { 64, 32, 32, 32, 24, 16, 12, 12,
                                          8,  8,  4,  4,  2,  2,  1,  0 };
-static const int rd_layer_depth_factor[6] = {
-  128, 128, 144, 160, 160, 180,
+// Distinguish non-referenced L6 leaf frames (196/128) from L5 internal ARFs
+// (180/128) in 32-frame 6-layer pyramids (aligned with libaom's 7-entry table).
+static const int rd_layer_depth_factor[7] = {
+  128, 128, 144, 160, 160, 180, 196,
 };
 
 int av2_compute_rd_mult_based_on_qindex(const AV2_COMP *cpi, int qindex) {
@@ -719,16 +721,36 @@ int av2_compute_rd_mult_based_on_qindex(const AV2_COMP *cpi, int qindex) {
   return (int)(rdmult > 0 ? rdmult : 1);
 }
 
+// Returns the GOP boost factor for inter frames: halves heuristic inflation
+// in 2-pass VBR and unconstrained below-cap non-SCC AVM_CQ at higher speed
+// presets (speed >= 7) to curb high-gfu_boost RDO over-protection without
+// disturbing Speed-6 full-RDO bit allocation, SCC, or CQ cap compliance.
+static INLINE int get_rd_boost_factor(const AV2_COMP *cpi, int boost_index) {
+  const RATE_CONTROL *const rc = &cpi->rc;
+  const AV2EncoderConfig *const oxcf = &cpi->oxcf;
+  const int is_scc = cpi->is_screen_content_type || av2_is_strong_scc(cpi);
+  const int cq_below_cap =
+      (oxcf->rc_cfg.mode == AVM_CQ && oxcf->speed >= 7 && !is_scc &&
+       cpi->twopass.extend_maxq == 0 &&
+       rc->active_worst_quality <= oxcf->rc_cfg.qp &&
+       rc->vbr_bits_off_target >= (int64_t)rc->avg_frame_bandwidth * 8);
+  return (oxcf->rc_cfg.mode == AVM_VBR || cq_below_cap)
+             ? (rd_boost_factor[boost_index] >> 1)
+             : rd_boost_factor[boost_index];
+}
+
 int av2_compute_rd_mult(const AV2_COMP *cpi, int qindex) {
   int64_t rdmult = av2_compute_rd_mult_based_on_qindex(cpi, qindex);
   if (is_stat_consumption_stage(cpi) &&
       (cpi->common.current_frame.frame_type != KEY_FRAME)) {
     const GF_GROUP *const gf_group = &cpi->gf_group;
     const int boost_index = AVMMIN(15, (cpi->rc.gfu_boost / 100));
-    const int layer_depth = AVMMIN(gf_group->layer_depth[gf_group->index], 5);
+    const int layer_depth = AVMMIN(gf_group->layer_depth[gf_group->index],
+                                   AVMMIN(gf_group->max_layer_depth, 6));
 
     rdmult = (rdmult * rd_layer_depth_factor[layer_depth]) >> 7;
-    rdmult += ((rdmult * rd_boost_factor[boost_index]) >> 7);
+    const int rbf = get_rd_boost_factor(cpi, boost_index);
+    rdmult += ((rdmult * rbf) >> 7);
   }
   return (int)rdmult;
 }
@@ -807,13 +829,14 @@ int av2_get_deltaq_offset(const AV2_COMP *cpi, int qindex, double beta) {
   int orig_qindex = qindex;
   const int max_qindex =
       MAXQ_FOR_GIVEN_BIT_DEPTH(cpi->common.seq_params.bit_depth);
-  if (newq < q) {
+  const int min_qindex = (orig_qindex > 0) ? 1 : 0;
+  if (newq < q && qindex > min_qindex) {
     do {
       qindex--;
       q = av2_dc_quant_QTX(qindex, 0, cpi->common.seq_params.base_y_dc_delta_q,
                            cpi->common.seq_params.bit_depth);
-    } while (newq < q && qindex > 0);
-  } else {
+    } while (newq < q && qindex > min_qindex);
+  } else if (newq > q) {
     do {
       qindex++;
       q = av2_dc_quant_QTX(qindex, 0, cpi->common.seq_params.base_y_dc_delta_q,
@@ -865,10 +888,11 @@ int av2_get_adaptive_rdmult(const AV2_COMP *cpi, double beta) {
     const GF_GROUP *const gf_group = &cpi->gf_group;
     const int boost_index = AVMMIN(15, (cpi->rc.gfu_boost / 100));
 
-    const int layer_depth = AVMMIN(gf_group->layer_depth[gf_group->index], 5);
+    const int layer_depth = AVMMIN(gf_group->layer_depth[gf_group->index],
+                                   AVMMIN(gf_group->max_layer_depth, 6));
     rdmult = (rdmult * rd_layer_depth_factor[layer_depth]) >> 7;
-
-    rdmult += ((rdmult * rd_boost_factor[boost_index]) >> 7);
+    const int rbf = get_rd_boost_factor(cpi, boost_index);
+    rdmult += ((rdmult * rbf) >> 7);
   }
   if (rdmult < 1) rdmult = 1;
   return (int)rdmult;
