@@ -86,7 +86,7 @@ class SEFTest
                                   ::libavm_test::Encoder *encoder) {
     if (video->frame() == 0) {
       encoder->Control(AVME_SET_CPUUSED, cpu_used_);
-      if (rc_mode_ == AVM_Q) {
+      if (rc_mode_ == AVM_Q || rc_mode_ == AVM_CQ) {
         encoder->Control(AVME_SET_QP, 210);
       }
       encoder->Control(AVME_SET_ENABLEAUTOALTREF, 1);
@@ -128,6 +128,6 @@ TEST_P(SEFTest, TestShowExistingFrame) {
 }
 
 AV2_INSTANTIATE_TEST_SUITE(SEFTest, GOODQUALITY_TEST_MODES,
-                           ::testing::Values(AVM_Q),
+                           ::testing::Values(AVM_Q, AVM_VBR, AVM_CQ),
                            ::testing::ValuesIn(sefTestParams));
 }  // namespace
