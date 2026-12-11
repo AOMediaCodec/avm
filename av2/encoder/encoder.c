@@ -2691,13 +2691,10 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
   // solid backgrounds is not diluted below threshold.
   const int total_blks = (width / blk_w) * (height / blk_h);
   const bool letterbox_scc =
-      total_blks > 0 && num_nonsolid_blks > 0 &&
+      enable_extended_scc_detect && total_blks > 0 && num_nonsolid_blks > 0 &&
       num_nonsolid_blks * 2 < total_blks &&
-      (num_low_color_blks + num_antialiased_text_blks) >= 4 &&
-      (num_low_color_blks + num_antialiased_text_blks -
-       num_textured_photo_blks / 16) *
-              6 >
-          num_nonsolid_blks;
+      (num_high_contrast_blks + num_antialiased_text_blks) >= 4 &&
+      adj_high_contrast_blks * 6 > num_nonsolid_blks;
   if (letterbox_scc) {
     strict_sc = true;
   }
