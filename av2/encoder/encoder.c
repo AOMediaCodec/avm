@@ -3579,10 +3579,8 @@ static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
                                    MACROBLOCKD *xd, int use_restoration,
                                    int use_cdef, int use_gdf) {
   uint16_t *ext_rec_y = NULL;
-  const int skip_frame_ccso =
-      !cm->seq_params.single_picture_header_flag &&
-      (cpi->sf.lpf_sf.ccso_terminate_search_luma_pass_count == 0 ||
-       cpi->sf.lc_sf.skip_plane_ccso >= 3);
+  const int skip_frame_ccso = !cm->seq_params.single_picture_header_flag &&
+                              cpi->sf.lc_sf.skip_plane_ccso >= 3;
   const int use_ccso = !cm->features.coded_lossless &&
                        !cm->bru.frame_inactive_flag &&
                        !cm->bridge_frame_info.is_bridge_frame &&
