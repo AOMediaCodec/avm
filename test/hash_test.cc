@@ -22,7 +22,9 @@
 #include "avm_ports/avm_timer.h"
 #include "av2/encoder/hash.h"
 #include "av2/encoder/hash_motion.h"
+#include "avm_mem/avm_mem.h"
 #include "test/acm_random.h"
+#include "test/register_state_check.h"
 #include "test/util.h"
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
 
@@ -45,6 +47,10 @@ class AV2Crc32cHashTest : public ::testing::TestWithParam<HashParam> {
   void RunSpeedTest(get_crc32c_value_func test_impl);
 
   void RunZeroTest(get_crc32c_value_func test_impl);
+  void RunAllLengthsTest(get_crc32c_value_func test_impl);
+  void RunMisalignedTest(get_crc32c_value_func test_impl);
+  void RunExtremeTest(get_crc32c_value_func test_impl);
+  void RunRandomTest(get_crc32c_value_func test_impl);
 
   libavm_test::ACMRandom rnd_;
   CRC32C calc_;
@@ -115,9 +121,89 @@ void AV2Crc32cHashTest::RunZeroTest(get_crc32c_value_func test_impl) {
   ASSERT_NE(crc1, crc2);
 }
 
+void AV2Crc32cHashTest::RunAllLengthsTest(get_crc32c_value_func test_impl) {
+  const size_t kMaxLen = 64;
+  uint8_t *buf = static_cast<uint8_t *>(avm_memalign(16, kMaxLen));
+  ASSERT_TRUE(buf != NULL);
+  for (size_t i = 0; i < kMaxLen; ++i) buf[i] = rnd_.Rand8();
+  for (size_t len = 0; len <= kMaxLen; ++len) {
+    const uint32_t ref = av2_get_crc32c_value_c(&calc_, buf, len);
+    uint32_t crc = 0;
+    ASM_REGISTER_STATE_CHECK(crc = test_impl(&calc_, buf, len));
+    ASSERT_EQ(ref, crc) << "len " << len;
+  }
+  for (size_t tail = 1; tail < 8; ++tail) {
+    const size_t len = length_ - tail;
+    const uint32_t ref = av2_get_crc32c_value_c(&calc_, buffer_, len);
+    uint32_t crc = 0;
+    ASM_REGISTER_STATE_CHECK(crc = test_impl(&calc_, buffer_, len));
+    ASSERT_EQ(ref, crc) << "len " << len;
+  }
+  avm_free(buf);
+}
+
+void AV2Crc32cHashTest::RunMisalignedTest(get_crc32c_value_func test_impl) {
+  uint8_t *buf = static_cast<uint8_t *>(avm_memalign(16, length_ + 8));
+  ASSERT_TRUE(buf != NULL);
+  for (size_t i = 0; i < length_ + 8; ++i) buf[i] = rnd_.Rand8();
+  for (size_t offset = 1; offset < 8; ++offset) {
+    for (size_t tail = 0; tail < 8; ++tail) {
+      const size_t len = length_ - tail;
+      const uint32_t ref = av2_get_crc32c_value_c(&calc_, buf + offset, len);
+      uint32_t crc = 0;
+      ASM_REGISTER_STATE_CHECK(crc = test_impl(&calc_, buf + offset, len));
+      ASSERT_EQ(ref, crc) << "offset " << offset << " len " << len;
+    }
+  }
+  avm_free(buf);
+}
+
+void AV2Crc32cHashTest::RunExtremeTest(get_crc32c_value_func test_impl) {
+  const size_t size = length_ > 64 ? length_ : 64;
+  uint8_t *buf = static_cast<uint8_t *>(avm_memalign(16, size));
+  ASSERT_TRUE(buf != NULL);
+  const uint8_t kValues[] = { 0x00, 0xff };
+  for (const uint8_t value : kValues) {
+    memset(buf, value, size);
+    for (size_t len = 0; len <= size; ++len) {
+      if (len > 64 && len != size) continue;
+      const uint32_t ref = av2_get_crc32c_value_c(&calc_, buf, len);
+      uint32_t crc = 0;
+      ASM_REGISTER_STATE_CHECK(crc = test_impl(&calc_, buf, len));
+      ASSERT_EQ(ref, crc) << "value " << static_cast<int>(value) << " len "
+                          << len;
+    }
+  }
+  avm_free(buf);
+}
+
+void AV2Crc32cHashTest::RunRandomTest(get_crc32c_value_func test_impl) {
+  uint8_t *buf = static_cast<uint8_t *>(avm_memalign(16, length_ + 8));
+  ASSERT_TRUE(buf != NULL);
+  for (size_t i = 0; i < length_ + 8; ++i) buf[i] = rnd_.Rand8();
+  for (int iter = 0; iter < 1000; ++iter) {
+    const size_t offset = rnd_.PseudoUniform(8);
+    const size_t len = rnd_.PseudoUniform(static_cast<int>(length_) + 1);
+    const uint32_t ref = av2_get_crc32c_value_c(&calc_, buf + offset, len);
+    uint32_t crc = 0;
+    ASM_REGISTER_STATE_CHECK(crc = test_impl(&calc_, buf + offset, len));
+    ASSERT_EQ(ref, crc) << "iter " << iter << " offset " << offset << " len "
+                        << len;
+  }
+  avm_free(buf);
+}
+
 TEST_P(AV2Crc32cHashTest, CheckOutput) { RunCheckOutput(GET_PARAM(0)); }
 
 TEST_P(AV2Crc32cHashTest, CheckZero) { RunZeroTest(GET_PARAM(0)); }
+
+TEST_P(AV2Crc32cHashTest, CheckAllLengths) { RunAllLengthsTest(GET_PARAM(0)); }
+
+TEST_P(AV2Crc32cHashTest, CheckMisaligned) { RunMisalignedTest(GET_PARAM(0)); }
+
+TEST_P(AV2Crc32cHashTest, CheckExtremes) { RunExtremeTest(GET_PARAM(0)); }
+
+TEST_P(AV2Crc32cHashTest, CheckRandom) { RunRandomTest(GET_PARAM(0)); }
 
 TEST_P(AV2Crc32cHashTest, DISABLED_Speed) { RunSpeedTest(GET_PARAM(0)); }
 
@@ -154,6 +240,11 @@ TEST(TxCacheHashTest, CheckOutputSSE42MatchesC) {
 #endif
 
 #if HAVE_NEON
+INSTANTIATE_TEST_SUITE_P(
+    NEON, AV2Crc32cHashTest,
+    ::testing::Combine(::testing::Values(&av2_get_crc32c_value_neon),
+                       ::testing::ValuesIn(kValidBlockSize)));
+
 TEST(TxCacheHashTest, CheckOutputNeonMatchesC) {
   libavm_test::ACMRandom rnd(libavm_test::ACMRandom::DeterministicSeed());
   int16_t residual[64 * 64];
