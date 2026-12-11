@@ -1335,6 +1335,74 @@ TEST(LanczosResampleSimdTest, Resample2D8bAnisotropicBitExact) {
   }
 }
 
+TEST(LanczosResampleSimdTest, PreemphDownsamplerProperties) {
+  ::libavm_test::ACMRandom rnd(::libavm_test::ACMRandom::DeterministicSeed());
+  struct PreemphCase {
+    int in_w, in_h, out_w, out_h;
+    int dh, nh, dv, nv;
+    bool is_downscale;
+  };
+  static const PreemphCase kCases[] = {
+    { 96, 72, 48, 36, 2, 1, 2, 1, true },   // 1/2x isotropic downscale
+    { 96, 72, 64, 48, 3, 2, 3, 2, true },   // 2/3x isotropic downscale
+    { 80, 84, 64, 48, 5, 4, 7, 4, true },   // anisotropic downscale
+    { 96, 72, 32, 24, 3, 1, 3, 1, true },   // 1/3x deep downscale
+    { 64, 48, 96, 72, 2, 3, 2, 3, false },  // 3/2x upscale (must stay noop)
+  };
+  for (const auto &tc : kCases) {
+    for (int sub : { 0, 1 }) {
+      const int in_stride = tc.in_w + 5;
+      const int out_stride = tc.out_w + 7;
+      std::vector<uint16_t> src(tc.in_h * in_stride);
+      std::vector<uint16_t> dst_ref(tc.out_h * out_stride, 0);
+      std::vector<uint16_t> dst_id(tc.out_h * out_stride, 0);
+      std::vector<uint16_t> dst_pe(tc.out_h * out_stride, 0);
+      for (size_t i = 0; i < src.size(); ++i) src[i] = rnd.Rand16() & 0x3ff;
+
+      av2_resample_plane_2d_lanczos_hv(
+          src.data(), tc.in_h, tc.in_w, in_stride, dst_ref.data(), tc.out_h,
+          tc.out_w, out_stride, sub, sub, 10, tc.dh, tc.nh, tc.dv, tc.nv, 5, 5);
+      av2_resample_plane_2d_lanczos_hv_preemph(
+          src.data(), tc.in_h, tc.in_w, in_stride, dst_id.data(), tc.out_h,
+          tc.out_w, out_stride, sub, sub, 10, tc.dh, tc.nh, tc.dv, tc.nv, 5, 5,
+          1.0, 0.0);
+      av2_resample_plane_2d_lanczos_hv_preemph(
+          src.data(), tc.in_h, tc.in_w, in_stride, dst_pe.data(), tc.out_h,
+          tc.out_w, out_stride, sub, sub, 10, tc.dh, tc.nh, tc.dv, tc.nv, 5, 5,
+          sub ? 1.045 : 1.03, sub ? 0.03 : 0.02);
+
+      int diffs = 0;
+      for (int r = 0; r < tc.out_h; ++r) {
+        for (int c = 0; c < tc.out_w; ++c) {
+          const int idx = r * out_stride + c;
+          ASSERT_EQ(dst_ref[idx], dst_id[idx]);
+          ASSERT_LE(dst_pe[idx], 1023u);
+          if (!tc.is_downscale) {
+            ASSERT_EQ(dst_ref[idx], dst_pe[idx]);
+          } else if (dst_ref[idx] != dst_pe[idx]) {
+            ++diffs;
+          }
+        }
+      }
+      if (tc.is_downscale) {
+        ASSERT_GT(diffs, 0);
+      }
+
+      // Verify exact DC preservation on constant 10-bit input.
+      std::fill(src.begin(), src.end(), static_cast<uint16_t>(512));
+      av2_resample_plane_2d_lanczos_hv_preemph(
+          src.data(), tc.in_h, tc.in_w, in_stride, dst_pe.data(), tc.out_h,
+          tc.out_w, out_stride, sub, sub, 10, tc.dh, tc.nh, tc.dv, tc.nv, 5, 5,
+          sub ? 1.045 : 1.03, sub ? 0.03 : 0.02);
+      for (int r = 0; r < tc.out_h; ++r) {
+        for (int c = 0; c < tc.out_w; ++c) {
+          ASSERT_EQ(dst_pe[r * out_stride + c], 512u);
+        }
+      }
+    }
+  }
+}
+
 TEST(LanczosResampleSimdTest, DISABLED_Speed) {
   ::libavm_test::ACMRandom rnd(::libavm_test::ACMRandom::DeterministicSeed());
   const int in_w = 1920, in_h = 1080;

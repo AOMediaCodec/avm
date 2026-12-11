@@ -212,14 +212,33 @@ static void integerize_array(double *x, int len, int bits, int16_t *y) {
   assert(sumy == (1 << bits));
 }
 
-static void get_lanczos_downsampler(double x, int p, int q, int a, int bits,
-                                    WIN_TYPE win_type, int16_t *ifilter) {
+static double kernel_cutoff(double x, int a, WIN_TYPE win_type,
+                            double cutoff_scale) {
+  const double absx = fabs(x);
+  if (absx < (double)a) {
+    return sinc(cutoff_scale == 1.0 ? x : x * cutoff_scale) *
+           window(x / a, win_type);
+  }
+  return 0.0;
+}
+
+static void get_lanczos_downsampler_preemph(double x, int p, int q, int a,
+                                            int bits, WIN_TYPE win_type,
+                                            double cutoff_scale,
+                                            double preemph_alpha,
+                                            int16_t *ifilter) {
   double filter[MAX_FILTER_LEN] = { 0.0 };
   int tapsby2 = get_lanczos_downsampler_filter_length(p, q, a) / 2;
   assert(tapsby2 * 2 <= MAX_FILTER_LEN);
-  double filter_sum = 0;
+  double filter_sum = 0.0;
   for (int i = -tapsby2 + 1; i <= tapsby2; ++i) {
-    const double tap = kernel((i - x) * p / q, a, win_type);
+    const double u = (i - x) * p / q;
+    double tap = kernel_cutoff(u, a, win_type, cutoff_scale);
+    if (preemph_alpha != 0.0) {
+      tap = (1.0 + 2.0 * preemph_alpha) * tap -
+            preemph_alpha * kernel_cutoff(u - 1.0, a, win_type, cutoff_scale) -
+            preemph_alpha * kernel_cutoff(u + 1.0, a, win_type, cutoff_scale);
+    }
     filter[i + tapsby2 - 1] = tap;
     filter_sum += tap;
   }
@@ -262,9 +281,12 @@ static int gcd(int p, int q) {
 const char *ext_names[] = { "Repeat", "Symmetric", "Reflect", "Gradient" };
 const char *ext2str(EXT_TYPE ext_type) { return ext_names[(int)ext_type]; }
 
-int get_resample_filter(int p, int q, int a, double x0, EXT_TYPE ext_type,
-                        WIN_TYPE win_type, int subsampled, int bits,
-                        RationalResampleFilter *rf) {
+static int get_resample_filter_preemph(int p, int q, int a, double x0,
+                                       EXT_TYPE ext_type, WIN_TYPE win_type,
+                                       int subsampled, int bits,
+                                       double cutoff_scale,
+                                       double preemph_alpha,
+                                       RationalResampleFilter *rf) {
   memset(rf, 0, sizeof(*rf));
   // Sized MAX_RATIONAL_FACTOR + 1 because offset[rf->p] and intpel[rf->p] are
   // written below to compute the final phase step rf->steps[rf->p - 1].
@@ -314,8 +336,9 @@ int get_resample_filter(int p, int q, int a, double x0, EXT_TYPE ext_type,
       return 0;
     }
     for (int i = 0; i < rf->p; ++i) {
-      get_lanczos_downsampler(rf->phases[i], rf->p, rf->q, a, rf->filter_bits,
-                              rf->win_type, rf->filter[i]);
+      get_lanczos_downsampler_preemph(
+          rf->phases[i], rf->p, rf->q, a, rf->filter_bits, rf->win_type,
+          cutoff_scale, preemph_alpha, rf->filter[i]);
     }
   } else if (rf->p >= rf->q) {  // upsampling
     rf->length = get_lanczos_upsampler_filter_length(rf->p, rf->q, a);
@@ -330,6 +353,13 @@ int get_resample_filter(int p, int q, int a, double x0, EXT_TYPE ext_type,
     }
   }
   return 1;
+}
+
+int get_resample_filter(int p, int q, int a, double x0, EXT_TYPE ext_type,
+                        WIN_TYPE win_type, int subsampled, int bits,
+                        RationalResampleFilter *rf) {
+  return get_resample_filter_preemph(p, q, a, x0, ext_type, win_type,
+                                     subsampled, bits, 1.0, 0.0, rf);
 }
 
 int is_resampler_noop(RationalResampleFilter *rf) {
@@ -1098,20 +1128,17 @@ void av2_derive_scale_factor(int width_scaled, int width, int *p, int *q) {
   return;
 }
 
-void av2_resample_plane_2d_lanczos_hv(const uint16_t *const input, int height,
-                                      int width, int in_stride,
-                                      uint16_t *output, int height2, int width2,
-                                      int out_stride, int subx, int suby,
-                                      int bd, int denom_hor, int num_hor,
-                                      int denom_ver, int num_ver,
-                                      int lanczos_a_hor, int lanczos_a_ver) {
+void av2_resample_plane_2d_lanczos_hv_preemph(
+    const uint16_t *const input, int height, int width, int in_stride,
+    uint16_t *output, int height2, int width2, int out_stride, int subx,
+    int suby, int bd, int denom_hor, int num_hor, int denom_ver, int num_ver,
+    int lanczos_a_hor, int lanczos_a_ver, double cutoff_scale,
+    double preemph_alpha) {
   int coeff_prec_bits = 14;
   int extra_prec_bits = 6;
   WIN_TYPE win = WIN_LANCZOS;
   EXT_TYPE ext = EXT_REPEAT;
   ClipProfile clip = { bd, 0 };
-  int horz_a = lanczos_a_hor;
-  int vert_a = lanczos_a_ver;
   // Horizontally use centered for luma, co-sited for chroma
   double horz_x0 = subx ? (double)('d') : (double)('c');
   // Vertically use centered for luma and chroma
@@ -1120,13 +1147,15 @@ void av2_resample_plane_2d_lanczos_hv(const uint16_t *const input, int height,
   RationalResampleFilter horz_rf;
   RationalResampleFilter vert_rf;
 
-  if (!get_resample_filter(num_hor, denom_hor, horz_a, horz_x0, ext, win, subx,
-                           coeff_prec_bits, &horz_rf)) {
+  if (!get_resample_filter_preemph(num_hor, denom_hor, lanczos_a_hor, horz_x0,
+                                   ext, win, subx, coeff_prec_bits,
+                                   cutoff_scale, preemph_alpha, &horz_rf)) {
     fprintf(stderr, "Cannot generate filter, exiting!\n");
     exit(1);
   }
-  if (!get_resample_filter(num_ver, denom_ver, vert_a, vert_x0, ext, win, suby,
-                           coeff_prec_bits, &vert_rf)) {
+  if (!get_resample_filter_preemph(num_ver, denom_ver, lanczos_a_ver, vert_x0,
+                                   ext, win, suby, coeff_prec_bits,
+                                   cutoff_scale, preemph_alpha, &vert_rf)) {
     fprintf(stderr, "Cannot generate filter, exiting!\n");
     exit(1);
   }
@@ -1134,6 +1163,19 @@ void av2_resample_plane_2d_lanczos_hv(const uint16_t *const input, int height,
   av2_resample_2d((const int16_t *)input, width, height, in_stride, &horz_rf,
                   &vert_rf, extra_prec_bits, &clip, (int16_t *)output, width2,
                   height2, out_stride);
+}
+
+void av2_resample_plane_2d_lanczos_hv(const uint16_t *const input, int height,
+                                      int width, int in_stride,
+                                      uint16_t *output, int height2, int width2,
+                                      int out_stride, int subx, int suby,
+                                      int bd, int denom_hor, int num_hor,
+                                      int denom_ver, int num_ver,
+                                      int lanczos_a_hor, int lanczos_a_ver) {
+  av2_resample_plane_2d_lanczos_hv_preemph(
+      input, height, width, in_stride, output, height2, width2, out_stride,
+      subx, suby, bd, denom_hor, num_hor, denom_ver, num_ver, lanczos_a_hor,
+      lanczos_a_ver, 1.0, 0.0);
 }
 
 void av2_resample_plane_2d_lanczos(const uint16_t *const input, int height,
