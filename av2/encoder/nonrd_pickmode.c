@@ -860,6 +860,10 @@ static int set_default_interp_filter_nonrd(const AV2_COMMON *cm,
              : av2_get_switchable_rate(x, &x->e_mbd, frame_filter);
 }
 
+// Evaluates interpolation filter(s) for the current luma inter candidate.
+// Note: for integer-pel single-ref MVs, pd->dst may alias a read-only reference
+// buffer on return; callers must not write through pd->dst and should restore
+// orig_dst_buf after luma Y RD evaluation.
 static void search_filter_ref_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
                                     RD_STATS *this_rdc, unsigned int *pred_var,
                                     BLOCK_SIZE bsize, bool allow_filter_search,
@@ -876,38 +880,89 @@ static void search_filter_ref_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
   const int bh = block_size_high[bsize];
   const InterpFilter frame_filter = cm->features.interp_filter;
 
+  static const InterpFilter kFilters[3] = { EIGHTTAP_REGULAR, EIGHTTAP_SMOOTH,
+                                            MULTITAP_SHARP };
+  pd->dst.buf = orig_dst_buf;
+  pd->dst.stride = orig_dst_stride;
+
   // The high bit-depth variance functions already return the SSE in the 8-bit
   // domain. av2_is_interp_needed() is false for non-translational global
   // motion as well, so it takes this path after checking force_multitap_sharp.
   const bool force_multitap_sharp =
       should_force_multitap_sharp_nonrd(cm, xd, mbmi);
+  const bool is_int_single_mv =
+      av2_is_single_ref_int_mv_nonrd(xd, mbmi, AVM_PLANE_Y);
   if (!allow_filter_search || force_multitap_sharp ||
       frame_filter != SWITCHABLE || has_second_ref(mbmi) ||
-      x->source_sad_level == kZeroSad || !av2_is_interp_needed(cm, xd)) {
-    int filter_rate;
-    if (!allow_filter_search && !force_multitap_sharp &&
-        frame_filter == SWITCHABLE && !has_second_ref(mbmi) &&
-        av2_is_interp_needed(cm, xd)) {
+      x->source_sad_level == kZeroSad || !av2_is_interp_needed(cm, xd) ||
+      is_int_single_mv) {
+    const bool do_int_filter_select =
+        allow_filter_search && is_int_single_mv && !force_multitap_sharp &&
+        frame_filter == SWITCHABLE && x->source_sad_level != kZeroSad &&
+        av2_is_interp_needed(cm, xd);
+    int filter_rate = 0;
+    if (do_int_filter_select) {
+      mbmi->interp_fltr = kFilters[0];
+    } else if (!allow_filter_search && !force_multitap_sharp &&
+               frame_filter == SWITCHABLE && !has_second_ref(mbmi) &&
+               av2_is_interp_needed(cm, xd)) {
       mbmi->interp_fltr = fallback_fltr;
       filter_rate = av2_get_switchable_rate(x, xd, frame_filter);
     } else {
       filter_rate =
           set_default_interp_filter_nonrd(cm, x, mbmi, force_multitap_sharp);
     }
-    av2_enc_build_inter_predictor(cm, xd, xd->mi_row, xd->mi_col, NULL, bsize,
-                                  AVM_PLANE_Y, AVM_PLANE_Y, x->tip_unit_hooks);
+    if (!av2_get_direct_int_mv_pred_nonrd(cm, xd, mbmi, AVM_PLANE_Y, bw, bh,
+                                          &pd->dst.buf, &pd->dst.stride)) {
+      av2_enc_build_inter_predictor(cm, xd, xd->mi_row, xd->mi_col, NULL, bsize,
+                                    AVM_PLANE_Y, AVM_PLANE_Y,
+                                    x->tip_unit_hooks);
+    }
     unsigned int sse_u = 0;
     *pred_var = cpi->fn_ptr[bsize].vf(p->src.buf, p->src.stride, pd->dst.buf,
                                       pd->dst.stride, &sse_u);
     const int64_t sse = (int64_t)sse_u;
+    if (do_int_filter_select) {
+      const int num_fltrs = (!is_screen_content_nonrd(cpi) &&
+                             (cpi->rc.high_source_sad || block_has_color))
+                                ? 3
+                                : 2;
+      InterpFilter best_f = kFilters[0];
+      if (x->rdmult >= (1 << AV2_PROB_COST_SHIFT)) {
+        filter_rate = INT_MAX;
+        for (int i = 0; i < num_fltrs; ++i) {
+          mbmi->interp_fltr = kFilters[i];
+          const int rs = av2_get_switchable_rate(x, xd, frame_filter);
+          if (rs < filter_rate) {
+            filter_rate = rs;
+            best_f = kFilters[i];
+          }
+        }
+      } else {
+        int rate_q = 0;
+        int64_t dist_q = 0;
+        model_rd_from_sse(cpi, x, bsize, AVM_PLANE_Y, sse, bw * bh, &rate_q,
+                          &dist_q);
+        int64_t best_rd = INT64_MAX;
+        for (int i = 0; i < num_fltrs; ++i) {
+          mbmi->interp_fltr = kFilters[i];
+          const int rs = av2_get_switchable_rate(x, xd, frame_filter);
+          const int64_t rd = RDCOST(x->rdmult, rs + rate_q, dist_q);
+          if (rd < best_rd) {
+            best_rd = rd;
+            filter_rate = rs;
+            best_f = kFilters[i];
+          }
+        }
+      }
+      mbmi->interp_fltr = best_f;
+    }
     this_rdc->sse = sse;
     this_rdc->dist = sse << 4;
     this_rdc->rate = filter_rate;
     return;
   }
 
-  static const InterpFilter kFilters[3] = { EIGHTTAP_REGULAR, EIGHTTAP_SMOOTH,
-                                            MULTITAP_SHARP };
   uint16_t *const tmp_pred_buf = x->tmp_pred_bufs;
   assert(tmp_pred_buf != NULL && tmp_pred_buf != pd->dst.buf);
   uint16_t *const best_pred_buf = pd->dst.buf;
@@ -1172,9 +1227,15 @@ static void block_uvrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
 
     // Note: for IntraBC blocks, the caller has already built the U/V predictors
     // using xd->cur_buf in xd->plane[plane].pre[0].
+    uint16_t *pred_buf = pd->dst.buf;
+    int pred_stride = pd->dst.stride;
     if (is_inter && !is_intrabc) {
-      av2_enc_build_inter_predictor(cm, xd, xd->mi_row, xd->mi_col, NULL, bsize,
-                                    plane, plane, x->tip_unit_hooks);
+      if (lossless || !av2_get_direct_int_mv_pred_nonrd(
+                          cm, xd, mbmi, plane, block_size_wide[bs],
+                          block_size_high[bs], &pred_buf, &pred_stride)) {
+        av2_enc_build_inter_predictor(cm, xd, xd->mi_row, xd->mi_col, NULL,
+                                      bsize, plane, plane, x->tip_unit_hooks);
+      }
     } else if (!is_inter) {
       const TX_SIZE uv_tx_size = av2_get_tx_size(plane, xd);
       const int stepr = tx_size_high_unit[uv_tx_size];
@@ -1218,7 +1279,7 @@ static void block_uvrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
       // variance in the 8-bit domain.
       unsigned int sse_u = 0;
       const unsigned int var_u = cpi->fn_ptr[bs].vf(
-          p->src.buf, p->src.stride, pd->dst.buf, pd->dst.stride, &sse_u);
+          p->src.buf, p->src.stride, pred_buf, pred_stride, &sse_u);
       sse = (int64_t)sse_u;
       const int64_t var = AVMMIN((int64_t)var_u, sse);
       model_rd_uv_plane_nonrd(x, plane, bs, sse, var, &plane_rate, &plane_dist);
@@ -3372,9 +3433,6 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
                  this_rdc_y.dist);
       if (best_rdc.rdcost == INT64_MAX || best_rdc.rdcost >= (INT64_MAX >> 1) ||
           dct_y_rd < (best_rdc.rdcost << 1)) {
-        uint8_t dct_blk_skip[MAX_MIB_SIZE * MAX_MIB_SIZE];
-        memcpy(dct_blk_skip, x->txfm_search_info.blk_skip[AVM_PLANE_Y],
-               sizeof(dct_blk_skip[0]) * ctx->num_4x4_blk);
         RD_STATS idtx_rdc_y;
         int idtx_skippable_y = 0;
         av2_block_yrd(cpi, x, &idtx_rdc_y, &idtx_skippable_y, bsize,
@@ -3382,12 +3440,12 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
         if (!idtx_skippable_y && idtx_rdc_y.rdcost < this_rdc_y.rdcost) {
           this_rdc_y = idtx_rdc_y;
           tx_type_y = IDTX;
-        } else {
-          memcpy(x->txfm_search_info.blk_skip[AVM_PLANE_Y], dct_blk_skip,
-                 sizeof(dct_blk_skip[0]) * ctx->num_4x4_blk);
         }
       }
     }
+
+    pd->dst.buf = orig_dst_buf;
+    pd->dst.stride = orig_dst_stride;
 
     const int min_rate_y =
         rate_mode + min_skip_cost + (is_skippable_y ? 0 : this_rdc_y.rate);

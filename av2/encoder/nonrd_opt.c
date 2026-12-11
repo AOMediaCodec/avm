@@ -42,11 +42,9 @@ void av2_populate_ref_mv_stack_nonrd(const AV2_COMMON *cm, MACROBLOCK *x,
   mbmi_ext->mode_context[ref_frame] = 0;
   mbmi_ext->ref_mv_count[ref_frame] = UINT8_MAX;
 
-  av2_find_mv_refs(
-      cm, xd, mbmi, ref_frame, mbmi_ext->ref_mv_count, xd->ref_mv_stack,
-      xd->weight, NULL, mbmi_ext->global_mvs, xd->warp_param_stack,
-      ref_frame < INTER_REFS_PER_FRAME ? MAX_WARP_REF_CANDIDATES : 0,
-      xd->valid_num_warp_candidates);
+  av2_find_mv_refs(cm, xd, mbmi, ref_frame, mbmi_ext->ref_mv_count,
+                   xd->ref_mv_stack, xd->weight, NULL, mbmi_ext->global_mvs,
+                   NULL, 0, NULL);
   av2_find_mode_ctx(cm, xd, mbmi_ext->mode_context, ref_frame);
   av2_copy_usable_ref_mv_stack_and_weight(xd, mbmi_ext, ref_frame);
 }
@@ -207,9 +205,11 @@ void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
     }
     rd_stats->rdcost = RDCOST(x->rdmult, rd_stats->rate, rd_stats->dist);
     *skippable = rd_stats->skip_txfm;
-    for (int i = 0; i < num_4x4_blk; ++i) {
-      set_blk_skip(x->txfm_search_info.blk_skip[AVM_PLANE_Y], i,
-                   rd_stats->skip_txfm);
+    if (primary_tx_type == IDTX) {
+      for (int i = 0; i < num_4x4_blk; ++i) {
+        set_blk_skip(x->txfm_search_info.blk_skip[AVM_PLANE_Y], i,
+                     rd_stats->skip_txfm);
+      }
     }
     return;
   }
@@ -240,9 +240,11 @@ void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
     rd_stats->rdcost = RDCOST(x->rdmult, rate, dist);
     rd_stats->skip_txfm = (rate == 0);
     *skippable = rd_stats->skip_txfm;
-    for (int i = 0; i < num_4x4_blk; ++i) {
-      set_blk_skip(x->txfm_search_info.blk_skip[AVM_PLANE_Y], i,
-                   rd_stats->skip_txfm);
+    if (primary_tx_type == IDTX) {
+      for (int i = 0; i < num_4x4_blk; ++i) {
+        set_blk_skip(x->txfm_search_info.blk_skip[AVM_PLANE_Y], i,
+                     rd_stats->skip_txfm);
+      }
     }
     return;
   }
@@ -318,10 +320,12 @@ void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
         sub_skip = 0;
       }
 
-      for (int dr = 0; dr < step_h_mi; ++dr) {
-        for (int dc = 0; dc < step_w_mi; ++dc) {
-          set_blk_skip(x->txfm_search_info.blk_skip[AVM_PLANE_Y],
-                       (blk_r + dr) * b_width_mi + (blk_c + dc), sub_skip);
+      if (primary_tx_type == IDTX) {
+        for (int dr = 0; dr < step_h_mi; ++dr) {
+          for (int dc = 0; dc < step_w_mi; ++dc) {
+            set_blk_skip(x->txfm_search_info.blk_skip[AVM_PLANE_Y],
+                         (blk_r + dr) * b_width_mi + (blk_c + dc), sub_skip);
+          }
         }
       }
 
@@ -361,7 +365,7 @@ void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
       *skippable = 0;
     }
   }
-  if (*skippable) {
+  if (*skippable && primary_tx_type == IDTX) {
     for (int i = 0; i < num_4x4_blk; ++i) {
       set_blk_skip(x->txfm_search_info.blk_skip[AVM_PLANE_Y], i, 1);
     }
