@@ -13,6 +13,7 @@
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "config/avm_config.h"
 #include "config/avm_dsp_rtcd.h"
@@ -124,12 +125,236 @@ void av2_make_default_fullpel_ms_params(
   ms_params->run_mesh_search = 0;
   ms_params->fine_search_interval = fine_search_interval;
   ms_params->is_intra_mode = 0;
+  ms_params->ibc_bounds = NULL;
   ms_params->mv_limits = x->mv_limits;
   av2_set_mv_search_range(&ms_params->mv_limits, ref_mv, pb_mv_precision);
 
   // Mvcost params
   init_mv_cost_params(&ms_params->mv_cost_params, &x->mv_costs, is_adaptive_mvd,
                       ref_mv, pb_mv_precision, is_ibc_cost);
+}
+
+void av2_init_intrabc_fullpel_dv_bounds(IntraBcFullpelDvBounds *b,
+                                        const AV2_COMMON *cm,
+                                        const MACROBLOCKD *xd, int mi_row,
+                                        int mi_col, BLOCK_SIZE bsize,
+                                        int mib_size_log2) {
+  memset(b, 0, sizeof(*b));
+#ifndef NDEBUG
+  b->cm = cm;
+  b->xd = xd;
+  b->mi_row = mi_row;
+  b->mi_col = mi_col;
+  b->bsize = bsize;
+  b->mib_size_log2 = mib_size_log2;
+#endif
+  const MACROBLOCK *const x =
+      (const MACROBLOCK *)((const char *)xd - offsetof(MACROBLOCK, e_mbd));
+  const TileInfo *const tile = &xd->tile;
+  const MB_MODE_INFO *const mbmi = (xd->mi && xd->mi[0]) ? xd->mi[0] : NULL;
+  const int bw = block_size_wide[bsize];
+  const int bh = block_size_high[bsize];
+  const int sb_size_log2 = mib_size_log2 + MI_SIZE_LOG2;
+  const int sb_size = 1 << sb_size_log2;
+  const int check_chroma =
+      (!cm->seq_params.enable_sdp || !frame_is_intra_only(cm)) &&
+      xd->is_chroma_ref && av2_num_planes(cm) > 1;
+
+  // Matches the 4 tile-edge checks in av2_is_dv_valid() (mvref_common.h)
+  // with zero sub-pel interpolation borders for full-pel DVs.
+  b->bounds.row_min = (tile->mi_row_start - mi_row) * MI_SIZE;
+  b->bounds.row_max = (tile->mi_row_end - mi_row) * MI_SIZE - bh;
+  b->bounds.col_min = (tile->mi_col_start - mi_col) * MI_SIZE;
+  b->bounds.col_max = (tile->mi_col_end - mi_col) * MI_SIZE - bw;
+
+  // Matches the sub-8x8 4:2:0 chroma tile-edge checks in av2_is_dv_valid()
+  // (mvref_common.h), including the mbmi == NULL +4-pel fallback: chroma
+  // prediction starts at the aligned chroma base (up to 4 pels above/left).
+  if (check_chroma) {
+    if (mbmi != NULL) {
+      const CHROMA_REF_INFO *chroma_ref_info = &mbmi->chroma_ref_info;
+      b->bounds.col_min = AVMMAX(
+          b->bounds.col_min,
+          (tile->mi_col_start - chroma_ref_info->mi_col_chroma_base) * MI_SIZE);
+      b->bounds.row_min = AVMMAX(
+          b->bounds.row_min,
+          (tile->mi_row_start - chroma_ref_info->mi_row_chroma_base) * MI_SIZE);
+    } else {
+      const struct macroblockd_plane *const pd = &xd->plane[1];
+      if (bw < 8 && pd->subsampling_x) {
+        b->bounds.col_min = AVMMAX(b->bounds.col_min,
+                                   (tile->mi_col_start - mi_col) * MI_SIZE + 4);
+      }
+      if (bh < 8 && pd->subsampling_y) {
+        b->bounds.row_min = AVMMAX(b->bounds.row_min,
+                                   (tile->mi_row_start - mi_row) * MI_SIZE + 4);
+      }
+    }
+  }
+
+  b->sb_size_log2 = (uint8_t)sb_size_log2;
+
+  // Matches the local IntraBC gate and chroma-base substitution in
+  // av2_is_dv_valid() (mvref_common.h).
+  int use_local = cm->features.allow_local_intrabc && (bw <= 64 || bh <= 64);
+  if (use_local) {
+    int tmp_row = mi_row;
+    int tmp_col = mi_col;
+    int tmp_bh = bh;
+    int tmp_bw = bw;
+    if (check_chroma && mbmi != NULL) {
+      const CHROMA_REF_INFO *chroma_ref_info = &mbmi->chroma_ref_info;
+      const BLOCK_SIZE bsize_base = chroma_ref_info->bsize_base;
+      tmp_row = chroma_ref_info->mi_row_chroma_base;
+      tmp_col = chroma_ref_info->mi_col_chroma_base;
+      tmp_bh = block_size_high[bsize_base];
+      tmp_bw = block_size_wide[bsize_base];
+    }
+    const int sb_root_part = (mbmi != NULL) ? mbmi->sb_root_partition_info
+                                            : INVALID_INTRABC_SB_PARTITION;
+    assert(((sb_root_part == SB_VERT_PARTITION ||
+             sb_root_part == SB_HORZ_OR_QUAD_PARTITION) &&
+            mib_size_log2 > mi_size_wide_log2[BLOCK_64X64]) ||
+           mib_size_log2 == mi_size_wide_log2[BLOCK_64X64]);
+
+    // Matches the same-SB-row and left-N-active-SB (BRU) bounds in
+    // av2_is_dv_in_local_range() (mvref_common.h), folded into one box.
+    int num_left_sb;
+    const int num_left_active_sb = av2_get_intrabc_local_num_left_sb(
+        cm, tmp_row, tmp_col, mib_size_log2, &num_left_sb);
+
+    const int act_top_y = tmp_row * MI_SIZE;
+    const int act_left_x = tmp_col * MI_SIZE;
+    const int cur_sb_y_px = (act_top_y >> sb_size_log2) << sb_size_log2;
+    const int cur_sb_x_px = (act_left_x >> sb_size_log2) << sb_size_log2;
+    b->local_act_top_y = act_top_y;
+    b->local_act_left_x = act_left_x;
+    b->local_bh = tmp_bh;
+    b->local_bw = tmp_bw;
+    b->local_bounds.row_min =
+        AVMMAX(b->bounds.row_min, cur_sb_y_px - act_top_y);
+    b->local_bounds.row_max =
+        AVMMIN(b->bounds.row_max, cur_sb_y_px + sb_size - tmp_bh - act_top_y);
+    b->local_bounds.col_min =
+        AVMMAX(b->bounds.col_min,
+               cur_sb_x_px - num_left_active_sb * sb_size - act_left_x);
+    b->local_bounds.col_max =
+        AVMMIN(b->bounds.col_max, cur_sb_x_px + sb_size - tmp_bw - act_left_x);
+    b->local_num_left_sb = (uint8_t)num_left_sb;
+    if (sb_size_log2 > (mi_size_wide_log2[BLOCK_128X128] + MI_SIZE_LOG2)) {
+      // Precomputes the 256x256 4-quadrant (Q0..Q3) lookup from
+      // av2_is_dv_in_local_range() (mvref_common.h): {col_off, row_off} =
+      // (curr_quad - prev_quad) in 128x128 units for q_idx = (qy << 1) | qx;
+      // VERT: P->Q0->Q2->Q1->Q3, HORZ/QUAD: P->Q0->Q1->Q2->Q3 (P is left SB).
+      static const int8_t k256PrevQuadOff[2][4][2] = {
+        { { 1, -1 }, { 1, -1 }, { 0, 1 }, { 0, 1 } },  // SB_VERT_PARTITION
+        { { 1, -1 },
+          { 1, 0 },
+          { -1, 1 },
+          { 1, 0 } },  // SB_HORZ_OR_QUAD_PARTITION
+      };
+      const int ref_log2 = mi_size_wide_log2[BLOCK_128X128] + MI_SIZE_LOG2;
+      const int q_idx =
+          (((act_top_y >> ref_log2) & 1) << 1) | ((act_left_x >> ref_log2) & 1);
+      if (q_idx == 0 || sb_root_part == SB_VERT_PARTITION ||
+          sb_root_part == SB_HORZ_OR_QUAD_PARTITION) {
+        const int is_hq = (sb_root_part == SB_HORZ_OR_QUAD_PARTITION);
+        b->local_256_prev_col_off = k256PrevQuadOff[is_hq][q_idx][0];
+        b->local_256_prev_row_off = k256PrevQuadOff[is_hq][q_idx][1];
+      }
+    }
+    b->local_is_mi_coded_stride = xd->is_mi_coded_stride;
+    b->local_is_mi_coded_map = xd->is_mi_coded[xd->tree_type == CHROMA_PART];
+
+    if (b->local_bounds.row_min > b->local_bounds.row_max ||
+        b->local_bounds.col_min > b->local_bounds.col_max) {
+      use_local = 0;
+    }
+  }
+
+  // Matches the global IntraBC raster-delay and wavefront checks in
+  // av2_is_dv_valid() (mvref_common.h), including 128x128 sb_64_residual.
+  int use_global = frame_is_intra_only(cm) && cm->features.allow_global_intrabc;
+  if (use_global) {
+    const int active_sb_row = mi_row >> mib_size_log2;
+    const int active_sb64_col = mi_col >> mi_size_wide_log2[BLOCK_64X64];
+    const int active_sb64_row =
+        (mi_row * MI_SIZE) >> (mi_size_high_log2[BLOCK_64X64] + MI_SIZE_LOG2);
+    const int is_bottom_left =
+        ((active_sb64_col & 0x01) == 0 && (active_sb64_row & 0x01) == 1);
+    const int sb_64_residual =
+        (sb_size == block_size_wide[BLOCK_128X128] && mbmi != NULL &&
+         mbmi->sb_root_partition_info == SB_HORZ_OR_QUAD_PARTITION)
+            ? (-1) * is_bottom_left
+            : 0;
+    const int total_sb64_per_row =
+        (((tile->mi_col_end - tile->mi_col_start - 1) >>
+          mi_size_high_log2[BLOCK_64X64]) +
+         1);
+    const int gradient = 1 + INTRABC_DELAY_SB64 +
+                         (sb_size > block_size_wide[BLOCK_64X64]) +
+                         2 * (sb_size > block_size_wide[BLOCK_128X128]);
+    // For src_sb_row <= active_sb_row, both raster delay and wavefront give
+    //   src_sb64_col < wf_base_col + col_step * (active_sb_row - src_sb_row).
+    // Since (x >> 6) < K <=> x < K * 64, this becomes in full-pel units:
+    //   dc < global_dc_limit_row0 - global_dc_limit_step * src_sb_row.
+    const int col_step = AVMMIN(total_sb64_per_row, gradient);
+    const int wf_base_col =
+        active_sb64_col - INTRABC_DELAY_SB64 - sb_64_residual;
+    const int sb64_log2 = mi_size_wide_log2[BLOCK_64X64] + MI_SIZE_LOG2;
+    const int global_dr_max =
+        ((active_sb_row + 1) << sb_size_log2) - mi_row * MI_SIZE - bh;
+
+    b->global_dr_max = global_dr_max;
+    b->global_bot_y_m1 = mi_row * MI_SIZE + bh - 1;
+    b->global_dc_limit_step = col_step << sb64_log2;
+    b->global_dc_limit_row0 =
+        (wf_base_col + col_step * active_sb_row) * (1 << sb64_log2) -
+        (mi_col * MI_SIZE + bw - 1);
+
+    if (global_dr_max < b->bounds.row_min) {
+      use_global = 0;
+    }
+  }
+
+  // Tighten outer bounds when only one IntraBC mode is active (or empty).
+  b->use_local = (uint8_t)use_local;
+  b->use_global = (uint8_t)use_global;
+  if (use_local && !use_global) {
+    b->bounds = b->local_bounds;
+  } else if (!use_local && use_global) {
+    b->bounds.row_max = AVMMIN(b->bounds.row_max, b->global_dr_max);
+  }
+  if ((!use_local && !use_global) || b->bounds.row_min > b->bounds.row_max ||
+      b->bounds.col_min > b->bounds.col_max) {
+    b->use_local = 0;
+    b->use_global = 0;
+    b->bounds.col_min = 1;
+    b->bounds.col_max = 0;
+    b->bounds.row_min = 1;
+    b->bounds.row_max = 0;
+    return;
+  }
+
+  // Matches rowmt_dv_ready() (mcomp.h) for full-pel DVs. Skipped completely
+  // when b->bounds.row_min stays in the current SB row (e.g. local-only).
+  if (x->rowmt_ibc_restrict) {
+    const int rel_top_y = (mi_row - tile->mi_row_start) * MI_SIZE;
+    const int cur_sb_row = (mi_row - tile->mi_row_start) >> mib_size_log2;
+    const int cur_sb_col = (mi_col - tile->mi_col_start) >> mib_size_log2;
+    const int dr_thresh = (cur_sb_row << sb_size_log2) - rel_top_y;
+    if (dr_thresh > b->bounds.row_min) {
+      b->rowmt_ibc_restrict = 1;
+      b->rowmt_dr_thresh = dr_thresh;
+      // Tile-relative y_bot - 1 at dr=0 (includes rowmt_dv_ready +2 chroma px).
+      b->rowmt_bot_y_m1 = rel_top_y + bh + 1;
+      b->rowmt_cur_sb_row_m1 = cur_sb_row - 1;
+      // Rearranges rel_x_right + dc <=
+      //   (cur_sb_col + cur_sb_row - src_sb_row + 1) << sb_size_log2.
+      b->rowmt_dc_max_base = ((cur_sb_col + cur_sb_row + 1) << sb_size_log2) -
+                             ((mi_col - tile->mi_col_start) * MI_SIZE + bw + 2);
+    }
+  }
 }
 
 void av2_make_default_subpel_ms_params(SUBPEL_MOTION_SEARCH_PARAMS *ms_params,
@@ -376,12 +601,10 @@ int av2_init_search_range(int size, int enable_high_motion) {
 #define SSE_LAMBDA_HDRES 1  // Used by mv_cost_err_fn
 #define SAD_LAMBDA_HDRES 8  // Used by mvsad_err_cost during full pixel search
 
-static INLINE int get_vq_col_mvd_cost(const MvCosts *mv_costs,
-                                      const MvSubpelPrecision pb_mv_precision,
-                                      const int max_coded_value, int col,
-                                      int max_trunc_unary_value,
-                                      int is_ibc_cost,
-                                      const IntraBCMvCosts *dv_costs) {
+static AVM_FORCE_INLINE int get_vq_col_mvd_cost(
+    const MvCosts *mv_costs, const MvSubpelPrecision pb_mv_precision,
+    const int max_coded_value, int col, int max_trunc_unary_value,
+    int is_ibc_cost, const IntraBCMvCosts *dv_costs) {
   int cost = 0;
   int max_idx_bits = AVMMIN(max_coded_value, max_trunc_unary_value);
   assert(max_idx_bits > 0);
@@ -428,11 +651,10 @@ static INLINE int get_vq_amvd_cost(const MV mv_diff, const MvCosts *mv_costs) {
   return total_cost;
 }
 
-static INLINE int get_vq_mvd_cost(const MV mv_diff,
-                                  const MvSubpelPrecision pb_mv_precision,
-                                  const MvCosts *mv_costs, int is_adaptive_mvd,
-                                  int is_ibc_cost,
-                                  const IntraBCMvCosts *dv_costs) {
+static AVM_FORCE_INLINE int get_vq_mvd_cost(
+    const MV mv_diff, const MvSubpelPrecision pb_mv_precision,
+    const MvCosts *mv_costs, int is_adaptive_mvd, int is_ibc_cost,
+    const IntraBCMvCosts *dv_costs) {
   if (is_adaptive_mvd) {
     return get_vq_amvd_cost(mv_diff, mv_costs);
   }
@@ -641,8 +863,8 @@ static INLINE int mv_err_cost(const MV mv,
 // Returns the cost of using the current mv during the motion search. This is
 // only used during full pixel motion search when sad is used as the error
 // metric
-static INLINE int mvsad_err_cost(const FULLPEL_MV mv,
-                                 const MV_COST_PARAMS *mv_cost_params) {
+static AVM_FORCE_INLINE int mvsad_err_cost(
+    const FULLPEL_MV mv, const MV_COST_PARAMS *mv_cost_params) {
   MV this_mv = { GET_MV_SUBPEL(mv.row), GET_MV_SUBPEL(mv.col) };
   const MvSubpelPrecision pb_mv_precision = mv_cost_params->pb_mv_precision;
 
@@ -1292,11 +1514,11 @@ static AVM_FORCE_INLINE void calc_int_sad_list(
 //   If the current sad is lower than the current best sad.
 // Returns:
 //   Whether the input sad (mv) is better than the current best.
-static int update_mvs_and_sad(const unsigned int this_sad, const FULLPEL_MV *mv,
-                              const MV_COST_PARAMS *mv_cost_params,
-                              unsigned int *best_sad,
-                              unsigned int *raw_best_sad, FULLPEL_MV *best_mv,
-                              FULLPEL_MV *second_best_mv) {
+static AVM_FORCE_INLINE int update_mvs_and_sad(
+    const unsigned int this_sad, const FULLPEL_MV *mv,
+    const MV_COST_PARAMS *mv_cost_params, unsigned int *best_sad,
+    unsigned int *raw_best_sad, FULLPEL_MV *best_mv,
+    FULLPEL_MV *second_best_mv) {
   if (this_sad >= *best_sad) return 0;
 
   // Add the motion vector cost.
@@ -1778,30 +2000,25 @@ static int diamond_search_sad(FULLPEL_MV start_mv,
   *best_mv = start_mv;
 
   // Check the starting position
-
-  if (ms_params->is_intra_mode && ms_params->cm->features.allow_local_intrabc) {
-    MV sub_mv = { (MV_COMP_DATA_TYPE)GET_MV_SUBPEL(start_mv.row),
-                  (MV_COMP_DATA_TYPE)GET_MV_SUBPEL(start_mv.col) };
-    if (av2_enc_is_dv_valid(sub_mv, ms_params->cm, ms_params->xd,
-                            ms_params->mi_row, ms_params->mi_col,
-                            ms_params->bsize, ms_params->mib_size_log2)) {
-      best_address = get_buf_from_fullmv(ref, &start_mv);
+  const IntraBcFullpelDvBounds *const ibc_bounds = ms_params->ibc_bounds;
+  // IntraBC block vectors must also pass av2_is_fullpel_dv_valid_fast().
+  const int check_dv =
+      ms_params->is_intra_mode && ms_params->cm->features.allow_local_intrabc;
+  best_address = get_buf_from_fullmv(ref, &start_mv);
+  if (check_dv) {
+    assert(ibc_bounds != NULL);
+    if (av2_is_fullpel_dv_valid_fast(ibc_bounds, start_mv)) {
       bestsad =
           get_mvpred_compound_sad(ms_params, src, best_address, ref_stride);
       bestsad += mvsad_err_cost(*best_mv, &ms_params->mv_cost_params);
     } else {
-      best_address = get_buf_from_fullmv(ref, &start_mv);
       bestsad = INT_MAX;
     }
   } else {
-    best_address = get_buf_from_fullmv(ref, &start_mv);
     bestsad = get_mvpred_compound_sad(ms_params, src, best_address, ref_stride);
     bestsad += mvsad_err_cost(*best_mv, &ms_params->mv_cost_params);
   }
 
-  // IntraBC block vectors must also pass av2_is_dv_valid().
-  const int check_dv =
-      ms_params->is_intra_mode && ms_params->cm->features.allow_local_intrabc;
   int next_step_size = tot_steps > 2 ? cfg->radius[tot_steps - 2] : 1;
   for (int step = tot_steps - 1; step >= 0; --step) {
     const search_site *site = cfg->site[step];
@@ -1823,13 +2040,9 @@ static int diamond_search_sad(FULLPEL_MV start_mv,
     // Block vector validity only matters for the sites within the limits.
     if (all_in && check_dv) {
       for (j = 0; j < 4 && all_in; j++) {
-        MV sub_mv = {
-          (MV_COMP_DATA_TYPE)GET_MV_SUBPEL(best_mv->row + site[1 + j].mv.row),
-          (MV_COMP_DATA_TYPE)GET_MV_SUBPEL(best_mv->col + site[1 + j].mv.col)
-        };
-        all_in &= av2_enc_is_dv_valid(
-            sub_mv, ms_params->cm, ms_params->xd, ms_params->mi_row,
-            ms_params->mi_col, ms_params->bsize, ms_params->mib_size_log2);
+        const FULLPEL_MV cand_mv = { best_mv->row + site[1 + j].mv.row,
+                                     best_mv->col + site[1 + j].mv.col };
+        all_in &= av2_is_fullpel_dv_valid_fast(ibc_bounds, cand_mv);
       }
     }
     // TODO(anyone): Implement 4 points search for msdf&sdaf
@@ -1844,13 +2057,9 @@ static int diamond_search_sad(FULLPEL_MV start_mv,
         int valid = 1;
         if (check_dv && idx > 1) {
           for (j = 0; j < 4 && valid; j++) {
-            MV sub_mv = { (MV_COMP_DATA_TYPE)GET_MV_SUBPEL(
-                              best_mv->row + site[idx + j].mv.row),
-                          (MV_COMP_DATA_TYPE)GET_MV_SUBPEL(
-                              best_mv->col + site[idx + j].mv.col) };
-            valid &= av2_enc_is_dv_valid(
-                sub_mv, ms_params->cm, ms_params->xd, ms_params->mi_row,
-                ms_params->mi_col, ms_params->bsize, ms_params->mib_size_log2);
+            const FULLPEL_MV cand_mv = { best_mv->row + site[idx + j].mv.row,
+                                         best_mv->col + site[idx + j].mv.col };
+            valid &= av2_is_fullpel_dv_valid_fast(ibc_bounds, cand_mv);
           }
         }
         if (!valid) continue;
@@ -1887,15 +2096,8 @@ static int diamond_search_sad(FULLPEL_MV start_mv,
 
         if (av2_is_fullmv_in_range(&ms_params->mv_limits, this_mv,
                                    ms_params->mv_cost_params.pb_mv_precision)) {
-          if (ms_params->is_intra_mode &&
-              ms_params->cm->features.allow_local_intrabc) {
-            MV sub_mv = { (MV_COMP_DATA_TYPE)GET_MV_SUBPEL(this_mv.row),
-                          (MV_COMP_DATA_TYPE)GET_MV_SUBPEL(this_mv.col) };
-            int valid = av2_enc_is_dv_valid(
-                sub_mv, ms_params->cm, ms_params->xd, ms_params->mi_row,
-                ms_params->mi_col, ms_params->bsize, ms_params->mib_size_log2);
-            if (!valid) continue;
-          }
+          if (check_dv && !av2_is_fullpel_dv_valid_fast(ibc_bounds, this_mv))
+            continue;
 
           int r = (site[idx].mv.row * prec_multiplier);
           int c = (site[idx].mv.col * prec_multiplier);
@@ -2019,14 +2221,12 @@ static int exhaustive_mesh_search(FULLPEL_MV start_mv,
 
   assert(step >= 1);
 
+  const IntraBcFullpelDvBounds *const ibc_bounds = ms_params->ibc_bounds;
   clamp_fullmv(&start_mv, &ms_params->mv_limits);
   *best_mv = start_mv;
   if (ms_params->is_intra_mode && ms_params->cm->features.allow_local_intrabc) {
-    const MV sub_mv = { (MV_COMP_DATA_TYPE)GET_MV_SUBPEL(start_mv.row),
-                        (MV_COMP_DATA_TYPE)GET_MV_SUBPEL(start_mv.col) };
-    if (av2_enc_is_dv_valid(sub_mv, ms_params->cm, ms_params->xd,
-                            ms_params->mi_row, ms_params->mi_col,
-                            ms_params->bsize, ms_params->mib_size_log2)) {
+    assert(ibc_bounds != NULL);
+    if (av2_is_fullpel_dv_valid_fast(ibc_bounds, start_mv)) {
       best_sad = get_mvpred_sad(
           ms_params, src, get_buf_from_fullmv(ref, &start_mv), ref_stride);
       best_sad += mvsad_err_cost(start_mv, mv_cost_params);
@@ -2111,11 +2311,8 @@ static int exhaustive_mesh_search(FULLPEL_MV start_mv,
         // stores the best valid mv
         if (best_valid_mv.row != best_mv->row ||
             best_valid_mv.col != best_mv->col) {
-          const MV sub_mv = { (MV_COMP_DATA_TYPE)GET_MV_SUBPEL(best_mv->row),
-                              (MV_COMP_DATA_TYPE)GET_MV_SUBPEL(best_mv->col) };
-          if (av2_enc_is_dv_valid(sub_mv, ms_params->cm, ms_params->xd,
-                                  ms_params->mi_row, ms_params->mi_col,
-                                  ms_params->bsize, ms_params->mib_size_log2)) {
+          assert(ibc_bounds != NULL);
+          if (av2_is_fullpel_dv_valid_fast(ibc_bounds, *best_mv)) {
             best_valid_mv = *best_mv;
             best_valid_sad = best_sad;
           }
@@ -2961,7 +3158,8 @@ int av2_intrabc_hash_search(const AV2_COMP *cpi, const MACROBLOCKD *xd,
   MB_MODE_INFO *mbmi = xd->mi[0];
 
   // A shared table may also hold blocks of neighboring tiles;
-  // av2_enc_is_dv_valid() skips them since IntraBC stays within a tile.
+  // av2_is_fullpel_dv_valid_fast() skips them since IntraBC stays within a
+  // tile.
   assert(intrabc_hash_info->tile_tables != NULL);
   const int table_idx = av2_intrabc_hash_table_idx(
       intrabc_hash_info, xd->tile.tile_row, xd->tile.tile_col);
@@ -2976,21 +3174,18 @@ int av2_intrabc_hash_search(const AV2_COMP *cpi, const MACROBLOCKD *xd,
     return INT_MAX;
   }
 
+  const IntraBcFullpelDvBounds *const ibc_bounds = ms_params->ibc_bounds;
+  assert(ibc_bounds != NULL);
   const block_hash *const block_hashes =
       av2_hash_get_first_block_hash(ref_frame_hash, hash_value1);
   for (int i = 0; i < count; i++) {
     const block_hash ref_block_hash = block_hashes[i];
     if (hash_value2 == ref_block_hash.hash_value2) {
       // Make sure the prediction is from valid area.
-      const MV dv = { GET_MV_SUBPEL(ref_block_hash.y - y_pos),
-                      GET_MV_SUBPEL(ref_block_hash.x - x_pos) };
-      if (!av2_enc_is_dv_valid(dv, &cpi->common, xd, mi_row, mi_col, bsize,
-                               cpi->common.mib_size_log2))
-        continue;
-
       FULLPEL_MV hash_mv;
       hash_mv.col = ref_block_hash.x - x_pos;
       hash_mv.row = ref_block_hash.y - y_pos;
+      if (!av2_is_fullpel_dv_valid_fast(ibc_bounds, hash_mv)) continue;
       if (!av2_is_fullmv_in_range(mv_limits, hash_mv,
                                   ms_params->mv_cost_params.pb_mv_precision))
         continue;

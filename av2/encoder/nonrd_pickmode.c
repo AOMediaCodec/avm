@@ -1999,15 +1999,12 @@ static bool search_palette_luma_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
 }
 
 static AVM_INLINE bool is_bv_valid_nonrd(
-    const FULLPEL_MV *full_mv, const AV2_COMMON *cm, const MACROBLOCKD *xd,
-    int mi_row, int mi_col, BLOCK_SIZE bsize,
+    const FULLPEL_MV *full_mv,
     const FULLPEL_MOTION_SEARCH_PARAMS *fullms_params) {
-  const MV dv = get_mv_from_fullmv(full_mv);
   return av2_is_fullmv_in_range(
              &fullms_params->mv_limits, *full_mv,
              fullms_params->mv_cost_params.pb_mv_precision) &&
-         av2_enc_is_dv_valid(dv, cm, xd, mi_row, mi_col, bsize,
-                             cm->mib_size_log2);
+         av2_is_fullpel_dv_valid_fast(fullms_params->ibc_bounds, *full_mv);
 }
 
 // Self-contained non-RD IntraBC search completely decoupled from rdopt.c.
@@ -2077,7 +2074,11 @@ static bool search_intrabc_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
   av2_make_default_fullpel_ms_params(
       &fullms_params, cpi, x, bsize, &dv_ref.as_mv, default_mv_precision,
       /*is_ibc_cost=*/1, lookahead_search_sites, /*fine_search_interval=*/0);
+  IntraBcFullpelDvBounds ibc_bounds;
+  av2_init_intrabc_fullpel_dv_bounds(&ibc_bounds, cm, xd, mi_row, mi_col, bsize,
+                                     cm->mib_size_log2);
   fullms_params.is_intra_mode = 1;
+  fullms_params.ibc_bounds = &ibc_bounds;
   fullms_params.xd = xd;
   fullms_params.cm = cm;
   fullms_params.mib_size_log2 = cm->mib_size_log2;
@@ -2116,23 +2117,8 @@ static bool search_intrabc_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
           region_limits.row_max = (bottom_coded_mi_edge - mi_row) * MI_SIZE - h;
         }
       } else {
-        const int num_left_sb =
-            (INTRABC_BUFFER_NUM * (1 << (2 * INTRABC_BUFFER_SIZE_LOG2)) +
-             (1 << (2 * (cm->mib_size_log2 + MI_SIZE_LOG2))) - 1) >>
-            (2 * (cm->mib_size_log2 + MI_SIZE_LOG2));
-        int num_left_active_sb = num_left_sb;
-        if (cm->mib_size_log2 == mi_size_wide_log2[BLOCK_64X64] &&
-            cm->bru.enabled) {
-          num_left_active_sb = 1;
-          while (num_left_active_sb < num_left_sb) {
-            if (!bru_is_sb_available(
-                    cm, (sb_col - num_left_active_sb - 1) * cm->mib_size,
-                    sb_row * cm->mib_size)) {
-              break;
-            }
-            num_left_active_sb++;
-          }
-        }
+        const int num_left_active_sb = av2_get_intrabc_local_num_left_sb(
+            cm, mi_row, mi_col, cm->mib_size_log2, NULL);
         const int left_coded_mi_edge = AVMMAX(
             (sb_col - num_left_active_sb) * cm->mib_size, tile->mi_col_start);
         const int right_coded_mi_edge =
@@ -2231,8 +2217,7 @@ static bool search_intrabc_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
       const int hashsme = av2_intrabc_hash_search(
           cpi, xd, &fullms_params, &x->intrabc_hash_info, &hash_mv.as_fullmv);
       if (hashsme != INT_MAX &&
-          is_bv_valid_nonrd(&hash_mv.as_fullmv, cm, xd, mi_row, mi_col, bsize,
-                            &fullms_params)) {
+          is_bv_valid_nonrd(&hash_mv.as_fullmv, &fullms_params)) {
         if (hashsme < best_cand_cost) {
           best_cand_cost = hashsme;
           best_intrabc_mode = mbmi->intrabc_mode;
@@ -2269,8 +2254,7 @@ static bool search_intrabc_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
           for (int k = 0; k < num_probes; ++k) {
             const FULLPEL_MV probe_mv = { start_mv.row + kProbeOffsets[k][0],
                                           start_mv.col + kProbeOffsets[k][1] };
-            if (!is_bv_valid_nonrd(&probe_mv, cm, xd, mi_row, mi_col, bsize,
-                                   &fullms_params)) {
+            if (!is_bv_valid_nonrd(&probe_mv, &fullms_params)) {
               continue;
             }
             const uint16_t *const ref_ptr =
@@ -2288,8 +2272,7 @@ static bool search_intrabc_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
           }
         }
         if (bestsme != INT_MAX &&
-            is_bv_valid_nonrd(&full_mv.as_fullmv, cm, xd, mi_row, mi_col, bsize,
-                              &fullms_params)) {
+            is_bv_valid_nonrd(&full_mv.as_fullmv, &fullms_params)) {
           const MV cand_dv = get_mv_from_fullmv(&full_mv.as_fullmv);
           const int dist_only =
               bestsme -
