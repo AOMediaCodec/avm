@@ -21,21 +21,6 @@
 extern "C" {
 #endif
 
-typedef struct _crc_calculator {
-  uint32_t remainder;
-  uint32_t trunc_poly;
-  uint32_t bits;
-  uint32_t table[256];
-  uint32_t final_result_mask;
-} CRC_CALCULATOR;
-
-// Initialize the crc calculator. It must be executed at least once before
-// calling av2_get_crc_value().
-void av2_crc_calculator_init(CRC_CALCULATOR *p_crc_calculator, uint32_t bits,
-                             uint32_t truncPoly);
-uint32_t av2_get_crc_value(CRC_CALCULATOR *p_crc_calculator, uint8_t *p,
-                           int length);
-
 // CRC32C: POLY = 0x82f63b78;
 typedef struct _CRC32C {
   /* Table for a quadword-at-a-time software crc. */
@@ -45,7 +30,12 @@ typedef struct _CRC32C {
 // init table for software version crc32c
 void av2_crc32c_calculator_init(CRC32C *p_crc32c);
 
-#define AVM_BUFFER_SIZE_FOR_BLOCK_HASH (1 << (2 * (MAX_SB_SIZE_LOG2 - 1)))
+// IntraBC is restricted to blocks smaller than 64x64 (see av2_allow_intrabc()),
+// so the largest square block hashed is 32x32 (16x16 = 256 2x2 sub-blocks).
+#define MAX_INTRABC_HASH_BLOCK_SIZE_LOG2 5
+#define MAX_INTRABC_HASH_BLOCK_SIZE (1 << MAX_INTRABC_HASH_BLOCK_SIZE_LOG2)
+#define AVM_BUFFER_SIZE_FOR_BLOCK_HASH \
+  (1 << (2 * (MAX_INTRABC_HASH_BLOCK_SIZE_LOG2 - 1)))
 
 #ifdef __cplusplus
 }  // extern "C"

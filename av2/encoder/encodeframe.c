@@ -14,6 +14,7 @@
 #include <float.h>
 #include <math.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 
 #include "config/avm_config.h"
@@ -518,14 +519,9 @@ static INLINE void init_encode_rd_sb(AV2_COMP *cpi, ThreadData *td,
   SB_INFO *sbi = xd->sbi;
 
   const SPEED_FEATURES *sf = &cpi->sf;
-  const int use_simple_motion_search =
-      (sf->part_sf.simple_motion_search_split ||
-       sf->part_sf.simple_motion_search_early_term_none ||
-       sf->part_sf.ml_early_term_after_part_split_level) &&
-      !frame_is_intra_only(cm);
   // Tree-level valid flags gate the motion search, so they must reset with the
-  // buffers.
-  if (use_simple_motion_search && !preserve_sms_cache) {
+  // buffers whenever any SMS pruning feature is active on this frame.
+  if (av2_use_simple_motion_search(cpi) && !preserve_sms_cache) {
     init_simple_motion_search_mvs(sms_root);
   }
   (void)sbi;
@@ -545,7 +541,9 @@ static INLINE void init_encode_rd_sb(AV2_COMP *cpi, ThreadData *td,
 
   // Reset hash state for transform/mode rd hash information
   reset_hash_records(&x->txfm_search_info);
-  av2_zero(x->picked_ref_frames_mask);
+  if (!sf->rt_sf.use_nonrd_pickmode) {
+    av2_zero(x->picked_ref_frames_mask);
+  }
   av2_invalid_rd_stats(rd_cost);
   if (sf->part_sf.partition_search_type != VAR_BASED_PARTITION &&
       sf->part_sf.partition_search_type != FIXED_PARTITION) {
@@ -714,8 +712,9 @@ static AVM_INLINE void perform_two_partition_passes(
   // The transform search result cache is updated by the first pass too, which
   // would then narrow the search of the second pass. It is too large for
   // SB_FIRST_PASS_STATS, so back it up separately here (unit test only).
-  TxCache *const tx_cache = &td->mb.txfm_search_info.tx_result_cache;
+  TxCache *const tx_cache = td->mb.txfm_search_info.tx_result_cache;
   if (cpi->sf.tx_sf.use_tx_result_cache) {
+    assert(tx_cache != NULL);
     memcpy(&backup_ctx->tx_cache, tx_cache, sizeof(backup_ctx->tx_cache));
   }
   if (use_two_pass_search) {
@@ -744,7 +743,9 @@ static AVM_INLINE void perform_two_partition_passes(
   td->intrabc_used = stored_intrabc_used;
   td->deltaq_used = stored_deltaq_used;
   td->mb.e_mbd.current_base_qindex = stored_base_qindex;
-  memcpy(tx_cache, &backup_ctx->tx_cache, sizeof(*tx_cache));
+  if (cpi->sf.tx_sf.use_tx_result_cache) {
+    memcpy(tx_cache, &backup_ctx->tx_cache, sizeof(*tx_cache));
+  }
   avm_free(backup_ctx);
   if (use_two_pass_search) {
     perform_two_pass_partition_search(cpi, td, tile_data, tp, tp_chroma, mi_row,
@@ -1876,7 +1877,9 @@ void av2_encode_sb_row(AV2_COMP *cpi, ThreadData *td, int tile_row,
   // The transform search result cache is per-thread, so it must not carry
   // results across superblock rows: which rows a given thread encodes depends
   // on the number of threads, which would make the output depend on it too.
-  av2_tx_cache_new_scope(&td->mb.txfm_search_info.tx_result_cache);
+  if (td->mb.txfm_search_info.tx_result_cache != NULL) {
+    av2_tx_cache_new_scope(td->mb.txfm_search_info.tx_result_cache);
+  }
 
   encode_sb_row(cpi, td, this_tile, mi_row, &tok, &tok_chroma);
 
@@ -1919,7 +1922,7 @@ void av2_encode_tile(AV2_COMP *cpi, ThreadData *td, int tile_row,
     av2_cfl_init(&td->mb.e_mbd.cfl, &cm->seq_params);
 
   av2_crc32c_calculator_init(
-      &td->mb.txfm_search_info.mb_rd_record.crc_calculator);
+      &td->mb.txfm_search_info.mb_rd_record->crc_calculator);
 
   for (int mi_row = tile_info->mi_row_start; mi_row < tile_info->mi_row_end;
        mi_row += cm->mib_size) {
@@ -2317,6 +2320,190 @@ void av2_enc_setup_ph_frame(AV2_COMP *cpi) {
     cm->features.allow_parity_hiding = true;
 }
 
+// Returns the distance in uint32_t values between rows of the frame hash
+// buffers. The table fill reads the buffers column by column, 2 or more rows at
+// a time. An odd multiple of 8 values ensures a 2-row step is an odd number of
+// 64-byte cache lines, avoiding cache-set thrashing on power-of-2 widths.
+static int get_intrabc_hash_stride(int width) {
+  return ALIGN_POWER_OF_TWO(width, 3) | 8;
+}
+
+static void get_intrabc_hash_region(const YV12_BUFFER_CONFIG *source,
+                                    const AV2_COMMON *cm,
+                                    const IntraBCHashInfo *intrabc_hash_info,
+                                    int table_idx, IntraBCHashRegion *region) {
+  const int tile_cols = intrabc_hash_info->tile_cols_per_table;
+  const int tile_rows = intrabc_hash_info->tile_rows_per_table;
+  const int first_row = (table_idx / intrabc_hash_info->table_cols) * tile_rows;
+  const int first_col = (table_idx % intrabc_hash_info->table_cols) * tile_cols;
+  const int last_row = AVMMIN(first_row + tile_rows, cm->tiles.rows) - 1;
+  const int last_col = AVMMIN(first_col + tile_cols, cm->tiles.cols) - 1;
+  TileInfo first_tile;
+  TileInfo last_tile;
+  av2_tile_init(&first_tile, cm, first_row, first_col);
+  av2_tile_init(&last_tile, cm, last_row, last_col);
+  region->x_start = first_tile.mi_col_start * MI_SIZE;
+  region->y_start = first_tile.mi_row_start * MI_SIZE;
+  region->x_end = AVMMIN(last_tile.mi_col_end * MI_SIZE, source->y_crop_width);
+  region->y_end = AVMMIN(last_tile.mi_row_end * MI_SIZE, source->y_crop_height);
+}
+
+static void compute_intrabc_hash_table_grid(const CommonTileParams *tiles,
+                                            int *out_table_cols,
+                                            int *out_table_rows,
+                                            int *out_tile_cols_per_table,
+                                            int *out_tile_rows_per_table) {
+  int table_cols = tiles->cols;
+  int table_rows = tiles->rows;
+  while (table_cols * table_rows > MAX_INTRABC_HASH_TABLES) {
+    if (table_cols >= table_rows) {
+      table_cols = (table_cols + 1) / 2;
+    } else {
+      table_rows = (table_rows + 1) / 2;
+    }
+  }
+  const int tile_cols_per_table = (tiles->cols + table_cols - 1) / table_cols;
+  const int tile_rows_per_table = (tiles->rows + table_rows - 1) / table_rows;
+  *out_tile_cols_per_table = tile_cols_per_table;
+  *out_tile_rows_per_table = tile_rows_per_table;
+  *out_table_cols =
+      (tiles->cols + tile_cols_per_table - 1) / tile_cols_per_table;
+  *out_table_rows =
+      (tiles->rows + tile_rows_per_table - 1) / tile_rows_per_table;
+}
+
+static int get_max_intrabc_hash_size(const AV2_COMP *cpi) {
+  const AV2_COMMON *const cm = &cpi->common;
+  const int sb_size = 1 << (cm->mib_size_log2 + MI_SIZE_LOG2);
+  if ((frame_is_intra_only(cm) && cpi->sf.rt_sf.prune_intrabc_on_keyframe) ||
+      (!frame_is_intra_only(cm) &&
+       cpi->sf.inter_sf.skip_eval_intrabc_in_inter_frame == 2)) {
+    return AVMMIN(block_size_wide[BLOCK_16X16], sb_size);
+  }
+  return AVMMIN(sb_size, MAX_INTRABC_HASH_BLOCK_SIZE);
+}
+
+static bool has_intrabc_hash_table_4x4(const AV2_COMMON *cm) {
+  return block_size_wide[cm->mi_params.mi_alloc_bsize] <= 4;
+}
+
+bool av2_build_intrabc_hash_table(AV2_COMP *cpi, int table_idx) {
+  const AV2_COMMON *const cm = &cpi->common;
+  IntraBCHashInfo *const intrabc_hash_info = &cpi->td.mb.intrabc_hash_info;
+  assert(intrabc_hash_info->tile_tables != NULL);
+  assert(table_idx >= 0 && table_idx < intrabc_hash_info->num_tile_tables);
+  uint32_t **const block_hash_values = intrabc_hash_info->frame_hash_buffer;
+  const int pic_width = cpi->source->y_crop_width;
+  const int pic_height = cpi->source->y_crop_height;
+  if (pic_width != intrabc_hash_info->frame_hash_width ||
+      pic_height != intrabc_hash_info->frame_hash_height) {
+    return false;
+  }
+  const int hash_stride = get_intrabc_hash_stride(pic_width);
+  IntraBCHashRegion region;
+  get_intrabc_hash_region(cpi->source, cm, intrabc_hash_info, table_idx,
+                          &region);
+  hash_table *const table = &intrabc_hash_info->tile_tables[table_idx];
+
+  uint32_t *const hash_4x4 =
+      has_intrabc_hash_table_4x4(cm) ? block_hash_values[1] : NULL;
+  if (!av2_generate_block_8x8_hash_value(intrabc_hash_info, cpi->source,
+                                         &region, hash_4x4,
+                                         block_hash_values[0], hash_stride)) {
+    return false;
+  }
+  if (hash_4x4 != NULL && !av2_add_to_hash_map_by_row_with_precal_data(
+                              table, hash_4x4, hash_stride, &region, 4)) {
+    return false;
+  }
+
+  const int min_alloc_size = block_size_wide[cm->mi_params.mi_alloc_bsize];
+  const int max_size = get_max_intrabc_hash_size(cpi);
+  int src_idx = 0;
+  for (int size = 8; size <= max_size; size *= 2) {
+    if (size > 8) {
+      av2_generate_block_hash_value(intrabc_hash_info, &region, size,
+                                    block_hash_values[src_idx],
+                                    block_hash_values[!src_idx], hash_stride);
+      src_idx = !src_idx;
+    }
+    if (size >= min_alloc_size &&
+        !av2_add_to_hash_map_by_row_with_precal_data(
+            table, block_hash_values[src_idx], hash_stride, &region, size)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static void build_intrabc_hash_tables(AV2_COMP *cpi) {
+  AV2_COMMON *const cm = &cpi->common;
+  MultiThreadInfo *const mt_info = &cpi->mt_info;
+  IntraBCHashInfo *const intrabc_hash_info = &cpi->td.mb.intrabc_hash_info;
+  const int pic_width = cpi->source->y_crop_width;
+  const int pic_height = cpi->source->y_crop_height;
+  const int hash_stride =
+      pic_width > 0 ? get_intrabc_hash_stride(pic_width) : 0;
+  const size_t elem_size = sizeof(*intrabc_hash_info->frame_hash_buffer[0]);
+  bool error = pic_width <= 0 || pic_height <= 0 ||
+               (size_t)hash_stride > SIZE_MAX / elem_size / (size_t)pic_height;
+  const size_t needed_elems =
+      error ? 0 : (size_t)hash_stride * (size_t)pic_height;
+  int table_cols, table_rows, tile_cols_per_table, tile_rows_per_table;
+  compute_intrabc_hash_table_grid(&cm->tiles, &table_cols, &table_rows,
+                                  &tile_cols_per_table, &tile_rows_per_table);
+  const int num_tables = table_cols * table_rows;
+
+  // The second buffer is only needed for 4x4 hashes or sizes above 8x8.
+  const bool needs_second_buffer =
+      has_intrabc_hash_table_4x4(cm) || get_max_intrabc_hash_size(cpi) > 8;
+  const int num_buffers = needs_second_buffer ? 2 : 1;
+  if (!needs_second_buffer && intrabc_hash_info->frame_hash_buffer[1] != NULL) {
+    avm_free(intrabc_hash_info->frame_hash_buffer[1]);
+    intrabc_hash_info->frame_hash_buffer[1] = NULL;
+    intrabc_hash_info->frame_hash_buffer_size[1] = 0;
+  }
+
+  for (int j = 0; j < num_buffers && !error; ++j) {
+    if (intrabc_hash_info->frame_hash_buffer_size[j] < needed_elems) {
+      avm_free(intrabc_hash_info->frame_hash_buffer[j]);
+      intrabc_hash_info->frame_hash_buffer[j] =
+          (uint32_t *)avm_malloc(elem_size * needed_elems);
+      if (intrabc_hash_info->frame_hash_buffer[j] == NULL) {
+        intrabc_hash_info->frame_hash_buffer_size[j] = 0;
+        error = true;
+        break;
+      }
+      intrabc_hash_info->frame_hash_buffer_size[j] = needed_elems;
+    }
+  }
+  if (!error) {
+    intrabc_hash_info->frame_hash_width = pic_width;
+    intrabc_hash_info->frame_hash_height = pic_height;
+  }
+
+  av2_hash_table_init(intrabc_hash_info);
+  if (error || !av2_hash_tables_create(intrabc_hash_info, num_tables)) {
+    av2_hash_tables_destroy(intrabc_hash_info);
+    avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
+                       "Error allocating intrabc_hash_table and buffers");
+  }
+  intrabc_hash_info->tile_cols_per_table = tile_cols_per_table;
+  intrabc_hash_info->tile_rows_per_table = tile_rows_per_table;
+  intrabc_hash_info->table_cols = table_cols;
+  intrabc_hash_info->table_rows = table_rows;
+
+  const int num_workers = AVMMIN(mt_info->num_workers, num_tables);
+  if (!av2_build_intrabc_hash_tables_mt(cpi, num_workers)) {
+    av2_hash_tables_destroy(intrabc_hash_info);
+    avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
+                       "Error adding data to intrabc_hash_table");
+  }
+  if (!cpi->oxcf.kf_cfg.enable_intrabc_ext) {
+    av2_hash_free_frame_buffers(intrabc_hash_info);
+  }
+}
+
 /*!\brief Encoder setup(only for the current frame), encoding, and recontruction
  * for a single frame
  *
@@ -2331,7 +2518,6 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
   MACROBLOCKD *const xd = &x->e_mbd;
   RD_COUNTS *const rdc = &cpi->td.rd_counts;
   FrameProbInfo *const frame_probs = &cpi->frame_probs;
-  IntraBCHashInfo *const intrabc_hash_info = &x->intrabc_hash_info;
   MultiThreadInfo *const mt_info = &cpi->mt_info;
   AV2EncRowMultiThreadInfo *const enc_row_mt = &mt_info->enc_row_mt;
   const AV2EncoderConfig *const oxcf = &cpi->oxcf;
@@ -2454,8 +2640,7 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
   av2_initialize_rd_consts(cpi);
   av2_set_sad_per_bit(cpi, &x->mv_costs, quant_params->base_qindex);
 
-  if (!(cpi->sf.rt_sf.use_nonrd_pickmode && cm->bru.enabled &&
-        cm->bru.frame_inactive_flag)) {
+  if (!cpi->sf.rt_sf.use_nonrd_pickmode) {
     av2_reset_txk_skip_array(cm);
   }
 
@@ -2535,68 +2720,20 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
   if (cpi->tip_first->skip_normal_encode) return;
 
   // The hash table is built only for a frame that runs its normal encode.
-  int hash_table_created = 0;
-  if (!is_stat_generation_stage(cpi) && av2_use_hash_me(cpi)) {
-    // TODO(any): move this outside of the recoding loop to avoid recalculating
-    // the hash table.
-    // add to hash table
-    const int pic_width = cpi->source->y_crop_width;
-    const int pic_height = cpi->source->y_crop_height;
-    uint32_t *block_hash_values[2][2];
-    int8_t *is_block_same[2][3];
-    int k, j;
+  if (!is_stat_generation_stage(cpi) &&
+      !(cm->bru.enabled && cm->bru.frame_inactive_flag) &&
+      !cm->bridge_frame_info.is_bridge_frame && av2_use_hash_me(cpi)) {
+    build_intrabc_hash_tables(cpi);
+  }
 
-    for (k = 0; k < 2; k++) {
-      for (j = 0; j < 2; j++) {
-        CHECK_MEM_ERROR(cm, block_hash_values[k][j],
-                        avm_malloc(sizeof(uint32_t) * pic_width * pic_height));
-      }
-
-      for (j = 0; j < 3; j++) {
-        CHECK_MEM_ERROR(cm, is_block_same[k][j],
-                        avm_malloc(sizeof(int8_t) * pic_width * pic_height));
-      }
+  if (cpi->sf.tx_sf.use_tx_result_cache) {
+    if (td->tx_result_cache == NULL) {
+      CHECK_MEM_ERROR(cm, td->tx_result_cache,
+                      avm_calloc(1, sizeof(*td->tx_result_cache)));
     }
-
-    av2_hash_table_init(intrabc_hash_info);
-    av2_hash_table_create(&intrabc_hash_info->intrabc_hash_table);
-    hash_table_created = 1;
-    av2_generate_block_2x2_hash_value(intrabc_hash_info, cpi->source,
-                                      block_hash_values[0], is_block_same[0]);
-    // Hash data generated for screen contents is used for intraBC ME.
-    // IntraBC is not allowed on 64x64 and larger blocks (av2_allow_intrabc)
-    // and the hash search looks up square blocks only, so the table needs no
-    // entries above 32x32.
-    const int min_alloc_size = block_size_wide[mi_params->mi_alloc_bsize];
-    int max_hash_size =
-        ((frame_is_intra_only(cm) && cpi->sf.rt_sf.prune_intrabc_on_keyframe) ||
-         (!frame_is_intra_only(cm) &&
-          cpi->sf.inter_sf.skip_eval_intrabc_in_inter_frame == 2))
-            ? block_size_wide[BLOCK_16X16]
-            : AVMMIN(1 << (cm->mib_size_log2 + MI_SIZE_LOG2), 32);
-    int src_idx = 0;
-    for (int size = 4; size <= max_hash_size; size *= 2, src_idx = !src_idx) {
-      const int dst_idx = !src_idx;
-      av2_generate_block_hash_value(
-          intrabc_hash_info, cpi->source, size, block_hash_values[src_idx],
-          block_hash_values[dst_idx], is_block_same[src_idx],
-          is_block_same[dst_idx]);
-      if (size >= min_alloc_size) {
-        av2_add_to_hash_map_by_row_with_precal_data(
-            &intrabc_hash_info->intrabc_hash_table, block_hash_values[dst_idx],
-            is_block_same[dst_idx][2], pic_width, pic_height, size);
-      }
-    }
-
-    for (k = 0; k < 2; k++) {
-      for (j = 0; j < 2; j++) {
-        avm_free(block_hash_values[k][j]);
-      }
-
-      for (j = 0; j < 3; j++) {
-        avm_free(is_block_same[k][j]);
-      }
-    }
+    x->txfm_search_info.tx_result_cache = td->tx_result_cache;
+  } else {
+    x->txfm_search_info.tx_result_cache = NULL;
   }
 
   enc_row_mt->sync_read_ptr = av2_row_mt_sync_read_dummy;
@@ -2698,11 +2835,6 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
     const int new_prob = sum ? 128 * cpi->td.rd_counts.warped_used[1] / sum : 0;
     frame_probs->warped_probs[update_type] =
         (frame_probs->warped_probs[update_type] + new_prob) >> 1;
-  }
-
-  if ((!is_stat_generation_stage(cpi) && av2_use_hash_me(cpi)) ||
-      hash_table_created) {
-    av2_hash_table_destroy(&intrabc_hash_info->intrabc_hash_table);
   }
 }
 

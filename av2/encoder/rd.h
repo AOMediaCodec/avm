@@ -299,7 +299,7 @@ static INLINE uint32_t get_rd_opt_coeff_thresh(
 // Used to reset the state of tx/mb rd hash information
 static INLINE void reset_hash_records(TxfmSearchInfo *const txfm_info) {
   // Reset the state for use_mb_rd_hash
-  txfm_info->mb_rd_record.num = txfm_info->mb_rd_record.index_start = 0;
+  txfm_info->mb_rd_record->num = txfm_info->mb_rd_record->index_start = 0;
 }
 
 void av2_setup_pred_block(const MACROBLOCKD *xd,
@@ -333,6 +333,12 @@ int av2_get_deltaq_offset(const struct AV2_COMP *cpi, int qindex, double beta);
 // spatially downscaled frames to match full-resolution Parseval pixel area.
 int av2_scale_resized_lpf_rdmult(const struct AV2_COMP *cpi, int rdmult,
                                  int is_uv);
+
+// Scales transform-block / trellis quantization rdmult on dynamically
+// downscaled frames at fine-to-moderate QPs (q8_base < 235) to reduce
+// over-zeroing of coefficients spanning multiple upscaled output pixels.
+int64_t av2_scale_resized_txb_rdmult(const struct AV2_COMP *cpi,
+                                     int64_t rdmult);
 
 #ifdef __cplusplus
 }  // extern "C"

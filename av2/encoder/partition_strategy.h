@@ -188,6 +188,22 @@ static INLINE void set_offsets_for_motion_search(const AV2_COMP *const cpi,
   av2_setup_src_planes(x, cpi->source, mi_row, mi_col, num_planes, NULL);
 }
 
+// Returns non-zero when any simple-motion-search pruning feature is enabled on
+// the current (non-intra-only) frame with recursive RD partition search. Both
+// the per-SB SMS tree reset in init_encode_rd_sb() and SMS consumers (e.g.
+// partition_et) must agree on this predicate so stale inter-frame SMS flags
+// never leak across superblocks or into subsequent keyframes.
+static AVM_INLINE int av2_use_simple_motion_search(const AV2_COMP *cpi) {
+  const PARTITION_SPEED_FEATURES *const part_sf = &cpi->sf.part_sf;
+  return !frame_is_intra_only(&cpi->common) &&
+         part_sf->partition_search_type == SEARCH_PARTITION &&
+         !cpi->partition_search_skippable_frame &&
+         (part_sf->simple_motion_search_split ||
+          part_sf->simple_motion_search_early_term_none ||
+          part_sf->ml_early_term_after_part_split_level ||
+          part_sf->sms_unified_prune_horz || part_sf->sms_unified_prune_vert);
+}
+
 static INLINE void init_simple_motion_search_mvs(
     SIMPLE_MOTION_DATA_TREE *sms_tree) {
   av2_zero(sms_tree->start_mvs);

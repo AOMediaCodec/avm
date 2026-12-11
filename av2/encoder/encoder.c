@@ -246,18 +246,12 @@ static void update_frame_size(AV2_COMP *cpi) {
   AV2_COMMON *const cm = &cpi->common;
   MACROBLOCKD *const xd = &cpi->td.mb.e_mbd;
 
-  // We need to reallocate the context buffers here in case we need more mis or
-  // if we need more superblocks.
-  if (av2_alloc_context_buffers(cm, cm->width, cm->height, cpi->oxcf.speed)) {
-    avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
-                       "Failed to allocate context buffers");
-  }
-  av2_init_mi_buffers(&cm->mi_params);
+  // Setup mi_params here; actual MI/SBI/mbmi_ext_info buffer allocation is
+  // deferred to the encode stage via alloc_mb_mode_info_buffers().
+  CommonModeInfoParams *const mi_params = &cm->mi_params;
+  mi_params->set_mb_mi(mi_params, cm->width, cm->height, cpi->oxcf.speed);
 
   av2_init_macroblockd(cm, xd);
-
-  if (!is_stat_generation_stage(cpi))
-    alloc_context_buffers_ext(cm, &cpi->mbmi_ext_info);
 
   const BLOCK_SIZE sb_size = av2_select_sb_size(cpi);
   if (!cpi->seq_params_locked) {
@@ -267,7 +261,7 @@ static void update_frame_size(AV2_COMP *cpi) {
   }
   cpi->td.sb_size = cm->sb_size;
 
-  av2_set_tile_info(cm, &cpi->oxcf.tile_cfg);
+  av2_set_tile_info(cm, &cpi->oxcf.tile_cfg, cpi->oxcf.resize_cfg.resize_mode);
 }
 
 static INLINE int does_level_match(int width, int height, double fps,
@@ -1125,6 +1119,7 @@ static void init_config(struct AV2_COMP *cpi, AV2EncoderConfig *oxcf) {
   cpi->resize_dyn_is_screen_content = 0;
   cpi->kf_resize_dyn_is_sc = 0;
   cpi->resize_dyn_base_qindex = 0;
+  cpi->resize_dyn_gf_mc_acr = -1.0;
   cpi->resize_dyn_causal_boost_qindex = 0;
   cpi->resize_dyn_causal_leaf_qindex = 0;
   cpi->resize_dyn_ema_p50 = 0.0;
@@ -1428,6 +1423,34 @@ void av2_change_config(struct AV2_COMP *cpi, const AV2EncoderConfig *oxcf) {
         avm_memalign(32,
                      MAX_MIB_SQUARE * sizeof(*x->resi_stat_txb_entropy_ctx)));
   }
+  if (cpi->td.nmv_joint_shell_cost == NULL) {
+    CHECK_MEM_ERROR(
+        cm, cpi->td.nmv_joint_shell_cost,
+        avm_calloc(NUM_MV_PRECISIONS, sizeof(*cpi->td.nmv_joint_shell_cost)));
+  }
+  x->mv_costs.nmv_joint_shell_cost = cpi->td.nmv_joint_shell_cost;
+  if (cpi->td.src_diff_buf == NULL) {
+    CHECK_MEM_ERROR(cm, cpi->td.src_diff_buf,
+                    avm_memalign(32, MAX_MB_PLANE * MAX_SB_SQUARE *
+                                         sizeof(*cpi->td.src_diff_buf)));
+  }
+  if (cpi->td.temp_coeff_buf == NULL) {
+    CHECK_MEM_ERROR(cm, cpi->td.temp_coeff_buf,
+                    avm_memalign(32, MAX_MB_PLANE * MAX_TX_SQUARE *
+                                         sizeof(*cpi->td.temp_coeff_buf)));
+  }
+  av2_bind_plane_scratch_bufs(&cpi->td);
+  if (cpi->td.mb_rd_record == NULL) {
+    CHECK_MEM_ERROR(cm, cpi->td.mb_rd_record,
+                    avm_calloc(1, sizeof(*cpi->td.mb_rd_record)));
+  }
+  x->txfm_search_info.mb_rd_record = cpi->td.mb_rd_record;
+  if (cpi->td.winner_mode_stats == NULL) {
+    CHECK_MEM_ERROR(
+        cm, cpi->td.winner_mode_stats,
+        avm_calloc(MAX_WINNER_MODE_COUNT, sizeof(*cpi->td.winner_mode_stats)));
+  }
+  x->winner_mode_stats = cpi->td.winner_mode_stats;
 
   av2_reset_segment_features(cm);
 
@@ -1522,7 +1545,7 @@ void av2_change_config(struct AV2_COMP *cpi, const AV2EncoderConfig *oxcf) {
 
   rc->is_src_frame_alt_ref = 0;
 
-  av2_set_tile_info(cm, &cpi->oxcf.tile_cfg);
+  av2_set_tile_info(cm, &cpi->oxcf.tile_cfg, cpi->oxcf.resize_cfg.resize_mode);
 
   cpi->ext_flags.refresh_frame.update_pending = 0;
   cpi->ext_flags.refresh_frame.all_ref_frames = 1;
@@ -1780,14 +1803,13 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
   int sb_mi_size = av2_get_sb_mi_size(cm);
 
   for (int x = 0; x < 2; x++)
-    for (int y = 0; y < 2; y++)
-      CHECK_MEM_ERROR(
-          cm, cpi->td.mb.intrabc_hash_info.hash_value_buffer[x][y],
-          (uint32_t *)avm_malloc(
-              AVM_BUFFER_SIZE_FOR_BLOCK_HASH *
-              sizeof(*cpi->td.mb.intrabc_hash_info.hash_value_buffer[0][0])));
+    CHECK_MEM_ERROR(
+        cm, cpi->td.mb.intrabc_hash_info.hash_value_buffer[x],
+        (uint32_t *)avm_malloc(
+            AVM_BUFFER_SIZE_FOR_BLOCK_HASH *
+            sizeof(*cpi->td.mb.intrabc_hash_info.hash_value_buffer[0])));
 
-  cpi->td.mb.intrabc_hash_info.g_crc_initialized = 0;
+  cpi->td.mb.intrabc_hash_info.crc_initialized = 0;
 
   CHECK_MEM_ERROR(cm, cpi->td.mb.mbmi_ext,
                   avm_calloc(sb_mi_size, sizeof(*cpi->td.mb.mbmi_ext)));
@@ -1917,12 +1939,24 @@ static AVM_INLINE void free_thread_data(AV2_COMP *cpi) {
     thread_data->td->resi_stat_bobs = NULL;
     avm_free(thread_data->td->resi_stat_txb_entropy_ctx);
     thread_data->td->resi_stat_txb_entropy_ctx = NULL;
+    avm_free(thread_data->td->nmv_joint_shell_cost);
+    thread_data->td->nmv_joint_shell_cost = NULL;
+    avm_free(thread_data->td->dv_joint_shell_cost);
+    thread_data->td->dv_joint_shell_cost = NULL;
+    avm_free(thread_data->td->tx_result_cache);
+    thread_data->td->tx_result_cache = NULL;
+    avm_free(thread_data->td->mb_rd_record);
+    thread_data->td->mb_rd_record = NULL;
+    avm_free(thread_data->td->winner_mode_stats);
+    thread_data->td->winner_mode_stats = NULL;
+    avm_free(thread_data->td->src_diff_buf);
+    thread_data->td->src_diff_buf = NULL;
+    avm_free(thread_data->td->temp_coeff_buf);
+    thread_data->td->temp_coeff_buf = NULL;
     avm_free(thread_data->td->mb.inter_modes_info);
     for (int x = 0; x < 2; x++) {
-      for (int y = 0; y < 2; y++) {
-        avm_free(thread_data->td->hash_value_buffer[x][y]);
-        thread_data->td->hash_value_buffer[x][y] = NULL;
-      }
+      avm_free(thread_data->td->hash_value_buffer[x]);
+      thread_data->td->hash_value_buffer[x] = NULL;
     }
     avm_free(thread_data->td->counts);
     avm_free(thread_data->td->mbmi_ext);
@@ -2506,7 +2540,7 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
     features->allow_screen_content_tools = features->allow_intrabc = 0;
     cpi->is_screen_content_type = SCC_FRAME_NONE;
     cpi->resize_dyn_is_screen_content =
-        (cpi->oxcf.resize_cfg.resize_mode == RESIZE_DYNAMIC)
+        is_dynamic_resize_mode(cpi->oxcf.resize_cfg.resize_mode)
             ? av2_is_unfiltered_source_resize_dyn_sc(cpi)
             : (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN);
     return GOP_SCC_NONE;
@@ -2876,6 +2910,7 @@ int av2_set_size_literal(AV2_COMP *cpi, int width, int height) {
     }
   }
   update_frame_size(cpi);
+  alloc_mb_mode_info_buffers(cpi);
 
   return 0;
 }
@@ -5830,7 +5865,8 @@ static int encode_frame_to_data_rate(AV2_COMP *cpi, size_t *size, uint8_t *dest,
   // default and reset the tile info
   if (cm->bru.enabled && cm->bru.frame_inactive_flag) {
     cm->bru.frame_inactive_flag = 0;
-    av2_set_tile_info(cm, &cpi->oxcf.tile_cfg);
+    av2_set_tile_info(cm, &cpi->oxcf.tile_cfg,
+                      cpi->oxcf.resize_cfg.resize_mode);
   }
 
   return AVM_CODEC_OK;

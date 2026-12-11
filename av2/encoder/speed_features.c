@@ -842,6 +842,9 @@ static void set_good_speed_features_framesize_independent(
     sf->inter_sf.prune_inter_modes_if_skippable = 1;
     sf->inter_sf.prune_ref_setup_and_warpmv = true;
     sf->inter_sf.prune_subblock_ref_frames = 2;
+    sf->inter_sf.wedge_error_bound_thresh = 80;
+    sf->inter_sf.wedge_mask_thresh = 25;
+    sf->inter_sf.wedge_num_candidates = 6;
 
     sf->inter_sf.prune_inter_modes_based_on_tpl = boosted ? 0 : 3;
     // TODO(any): prune_comp_using_best_single_mode_ref introduces a large
@@ -999,6 +1002,9 @@ static void set_good_speed_features_framesize_independent(
         cm->current_frame.pyramid_level >= 4 ? 2 : 0;
     // Off for screen content, where it costs more than it saves.
     sf->inter_sf.prune_drl_candidates = !is_scc_strong;
+
+    sf->inter_sf.skip_near_new_mv_modes = 1;
+    sf->inter_sf.reuse_mv_for_warp_newmv = 1;
 
     sf->hl_sf.disable_unequal_scale_refs = true;
 
@@ -1205,7 +1211,9 @@ static void sync_rt_bru_seq_params(AV2_COMP *cpi) {
       seq_params->tile_params.allow_tile_info_change =
           !(oxcf->resize_cfg.resize_mode == RESIZE_NONE ||
             oxcf->tile_cfg.tile_width_count == 0 ||
-            oxcf->tile_cfg.tile_height_count == 0);
+            oxcf->tile_cfg.tile_height_count == 0) ||
+          (is_dynamic_resize_mode(oxcf->resize_cfg.resize_mode) &&
+           oxcf->tile_cfg.tile_columns > 0);
     }
   }
 }
@@ -1217,6 +1225,7 @@ static void set_rt_speed_features_framesize_independent(
   sf->part_sf.intra_two_pass_partition_search = TWO_PASS_PART_OFF;
   if (speed >= 6) {
     sf->inter_sf.prune_ref_frames = 3;
+    sf->inter_sf.limit_max_ref_mv_idx_lvl = 0;
     sf->intra_sf.intra_pruning_with_mlp = 0;
     sf->intra_sf.prune_palette_search_level = 2;
     sf->hl_sf.frame_parameter_update = 0;
@@ -1226,6 +1235,15 @@ static void set_rt_speed_features_framesize_independent(
     sf->mv_sf.search_method = DIAMOND;
     sf->part_sf.partition_pruning_with_mlp = 0;
     sf->part_sf.partition_search_type = VAR_BASED_PARTITION;
+    // Clear all SMS partition-pruning flags (including those inherited from
+    // set_good_speed_features_framesize_independent()). VAR_BASED_PARTITION
+    // never runs recursive RD partition search, so clearing them is bit-exact.
+    sf->part_sf.simple_motion_search_split = 0;
+    sf->part_sf.simple_motion_search_early_term_none = 0;
+    sf->part_sf.ml_early_term_after_part_split_level = 0;
+    sf->part_sf.dry_pass_simple_motion_search_split = 0;
+    sf->part_sf.sms_unified_prune_horz = 0;
+    sf->part_sf.sms_unified_prune_vert = 0;
     sf->rd_sf.disable_tcq = true;
     sf->rd_sf.tx_domain_dist_thres_level = 1;
     sf->rt_sf.use_nonrd_partition = 1;
@@ -1293,6 +1311,7 @@ static void set_rt_speed_features_framesize_independent(
     }
     sf->intra_sf.skip_intra_dip_search = true;
     sf->intra_sf.intra_mode_prune_top = TOP_INTRA_MODEL_COUNT;
+    sf->part_sf.default_min_partition_size = BLOCK_8X8;
     sf->tx_sf.tx_type_search.use_reduced_intra_txset = 1;
     sf->rt_sf.use_nonrd_pickmode = 1;
     sf->rt_sf.hybrid_intra_pickmode_nonrd = true;
@@ -1347,14 +1366,15 @@ static void set_rt_speed_features_framesize_dependent(AV2_COMP *const cpi,
       const bool is_scr =
           is_screen_content || cm->features.allow_screen_content_tools;
       const bool is_cam = !is_scr;
-      const bool cam_le_720p = is_cam && is_le_720p;
       if (!frame_is_intra_only(cm)) {
         sf->mv_sf.subpel_force_stop = is_cam ? EIGHTH_PEL : QUARTER_PEL;
       }
-      // Evaluate chroma uniformly across candidates on <= 720p camera to avoid
-      // asymmetric uv_dist (0 vs. > 0) biasing reference and mode selection.
+      // Keep uniform chroma evaluation on < 360p camera (where small-block UV
+      // evaluation is cheap), and use block-uniform chroma sensitivity (mode 3)
+      // on 360p..720p camera so every inter candidate evaluates the same chroma
+      // planes without asymmetric uv_dist biasing reference or mode selection.
       sf->rt_sf.use_color_sensitivity_nonrd =
-          cam_le_720p ? 0 : (is_cam ? 2 : 1);
+          is_cam ? (is_lowres ? 0 : (is_le_720p ? 3 : 2)) : 1;
       sf->rt_sf.nonrd_preserve_sec_ref_zeromv = is_cam ? 1 : 0;
     }
     set_speed_feature_params(cpi);
@@ -1527,6 +1547,9 @@ static AVM_INLINE void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
   inter_sf->disable_wedge_search_var_thresh = 0;
   inter_sf->fast_wedge_sign_estimate = 0;
   inter_sf->prune_wedge_pred_diff_based = 0;
+  inter_sf->wedge_error_bound_thresh = 0;
+  inter_sf->wedge_mask_thresh = 0;
+  inter_sf->wedge_num_candidates = 0;
   inter_sf->reuse_inter_intra_mode = 0;
   inter_sf->disable_sb_level_coeff_cost_upd = 0;
   inter_sf->disable_sb_level_mv_cost_upd = 0;
@@ -1539,6 +1562,7 @@ static AVM_INLINE void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
   inter_sf->inter_mode_rd_model_estimation = 0;
   inter_sf->prune_compound_using_single_ref = 0;
   inter_sf->skip_amvd_new_near_near_new_modes = 0;
+  inter_sf->skip_near_new_mv_modes = 0;
   inter_sf->skip_compound_prune_top_refs_num_ref0 = 0;
   inter_sf->skip_compound_prune_top_refs_num_ref1 = 0;
   inter_sf->prune_refinemv_by_ref_idx = 0;
@@ -1580,6 +1604,7 @@ static AVM_INLINE void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
   inter_sf->limit_max_ref_mv_idx_lvl = 0;
   inter_sf->prune_drl_candidates = 0;
   inter_sf->limit_single_ref_mv_idx = 0;
+  inter_sf->reuse_mv_for_warp_newmv = 0;
   inter_sf->skip_amvd_search_in_dry_pass = false;
   inter_sf->inter_cand_gate_level = 0;
 }

@@ -22,6 +22,8 @@
 
 #include "av2/common/reconinter.h"
 
+#include "av2/encoder/compound_type.h"
+
 #define MAX_MASK_VALUE (1 << WEDGE_WEIGHT_BITS)
 
 /**
@@ -147,4 +149,139 @@ int64_t av2_wedge_init_delta_squares_c(int16_t *ds, const int16_t *r1,
     ds_sum += v;
   }
   return ds_sum;
+}
+
+/**
+ * Compute wedge block pixel's weight.
+ *
+ * residual1 = src - p1.
+ * diff10 = p1 - p0.
+ * implies, residual0 = src - p0 = residual1 + diff10.
+ * en = residual1^2 - residual0^2.
+ *
+ * The weight is |en| >> shift, with shift scaling it to 8-bit samples, limited
+ * to INT16_MAX. s_buf = w if p0 is the better predictor (en >= 0) and -w
+ * otherwise. Returns the sum of the weights and sets sum_p0 to the sum of the
+ * weights of the pixels where p0 is the better predictor.
+ *
+ * residual1, diff10, s_buf are contiguous.
+ */
+int64_t av2_wedge_pixel_weights_c(const int16_t *residual1,
+                                  const int16_t *diff10, int pels, int shift,
+                                  int16_t *s_buf, int64_t *sum_p0) {
+  assert(pels % 16 == 0);
+  int64_t sum_w = 0;
+  int64_t sum_w0 = 0;
+  for (int i = 0; i < pels; ++i) {
+    const int e1 = residual1[i];
+    const int e0 = e1 + diff10[i];
+    const int en = e1 * e1 - e0 * e0;
+    int w = abs(en) >> shift;
+    if (w > INT16_MAX) w = INT16_MAX;
+    s_buf[i] = (int16_t)(en < 0 ? -w : w);
+    sum_w += w;
+    if (en >= 0) sum_w0 += w;
+  }
+  *sum_p0 = sum_w0;
+  return sum_w;
+}
+
+// For a given block, wedge candidate and pixel index i, if,
+//   mask[i] > (1 << (WEDGE_WEIGHT_BITS - 1))
+// is true then the pixel is classified as p0 and p1 otherwise.
+// This function returns sum of the pixel weights s_buf over the p0 side of a
+// wedge mask. Operates on 4 masks at once.
+void av2_wedge_mask_dot_c(const int16_t *s_buf, const uint8_t *const *masks,
+                          int pels, int64_t *sum_p0_masks) {
+  for (int k = 0; k < 4; ++k) {
+    int64_t sum = 0;
+    for (int i = 0; i < pels; ++i) {
+      if (masks[k][i] > (1 << (WEDGE_WEIGHT_BITS - 1))) sum += s_buf[i];
+    }
+    sum_p0_masks[k] = sum;
+  }
+}
+
+/**
+ * Function to estimate lowest possible wedge prediction mode error.
+ *
+ * residual1 = src - p1.
+ * diff10 = p1 - p0.
+ * implies, residual0 = src - p0 = residual1 + diff10.
+ *
+ * Computes,
+ *  sse[0] = sum residual0^2
+ *  sse[1] = sum residual1^2
+ *  sse[2] = sum min(|residual0|, |residual1|)^2
+ *
+ *  residual1, diff10 are contiguous.
+ */
+void av2_wedge_headroom_sse_c(const int16_t *residual1, const int16_t *diff10,
+                              int pels, int64_t *sse) {
+  av2_zero_array(sse, 3);
+  for (int i = 0; i < pels; ++i) {
+    const int res1 = residual1[i];
+    const int res0 = res1 + diff10[i];
+    const int res1_abs = abs(res1);
+    const int res0_abs = abs(res0);
+    const int res_min = AVMMIN(res0_abs, res1_abs);
+    sse[0] += (int64_t)res0 * res0;
+    sse[1] += (int64_t)res1 * res1;
+    sse[2] += (int64_t)res_min * res_min;
+  }
+}
+
+int av2_wedge_select_candidates(const int16_t *s_buf, int64_t sum_w,
+                                int64_t sum_p0, BLOCK_SIZE bsize, int num_cand,
+                                uint8_t *cand, int *mask_err) {
+  const int wedge_types = get_wedge_types_lookup(bsize);
+  const int pels = block_size_wide[bsize] * block_size_high[bsize];
+  const int8_t boundary = get_wedge_boundary_type(bsize);
+  assert(sum_w > 0);
+  assert(wedge_types > 0);
+
+  if (num_cand > 2 * wedge_types) num_cand = 2 * wedge_types;
+  uint64_t best[2 * MAX_WEDGE_TYPES];
+  int n = 0;
+  for (int base = 0; base < wedge_types; base += 4) {
+    const int num_masks = AVMMIN(4, wedge_types - base);
+    const uint8_t *masks[4];
+    int64_t sum_p0_masks[4];
+    // Pad with the first mask when fewer than 4 are left.
+    for (int k = 0; k < 4; ++k) {
+      masks[k] = av2_get_all_contiguous_soft_mask(
+          (int8_t)(base + (k < num_masks ? k : 0)), 0, bsize, boundary);
+    }
+    av2_wedge_mask_dot(s_buf, masks, pels, sum_p0_masks);
+    for (int k = 0; k < num_masks; ++k) {
+      const int idx = base + k;
+      for (int sign = 0; sign < 2; ++sign) {
+        // m is 1 where the mask takes p0 (mask > 32) and 0 where it takes p1.
+        // err0, err1 are the squared errors of p0 and p1 and s_buf = err1 -
+        // err0 (scaled down and clamped), positive where p0 is better.
+        // sse1      = sum(err1)
+        // sse(mask) = sum(m * err0 + (1 - m) * err1)
+        //           = sse1 - sum(m * s_buf)
+        // sse_ideal = sse1 - sum_p0          // p0 wherever s_buf > 0
+        // err = sse(mask) - sse_ideal = sum_p0 - sum(m * s_buf)
+        // sign 1: mask side takes p1, so err = (sum_w - sum_p0) +
+        //         sum_p0_masks[k]
+        const int64_t err = sign ? (sum_w - sum_p0) + sum_p0_masks[k]
+                                 : sum_p0 - sum_p0_masks[k];
+        assert(err >= 0);
+        const uint64_t key = ((uint64_t)err << 8) | (uint64_t)(2 * idx + sign);
+        if (n < num_cand || key < best[n - 1]) {
+          int j = (n < num_cand) ? n++ : n - 1;
+          while (j > 0 && best[j - 1] > key) {
+            best[j] = best[j - 1];
+            --j;
+          }
+          best[j] = key;
+        }
+      }
+    }
+  }
+  for (int i = 0; i < n; ++i) cand[i] = (uint8_t)best[i];
+  *mask_err = (int)(((best[0] >> 8) * 100 + sum_w - 1) / sum_w);
+  return n;
 }

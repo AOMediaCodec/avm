@@ -4076,20 +4076,14 @@ void set_precision_set(const AV2_COMMON *const cm, MACROBLOCKD *const xd,
   (void)bsize;
   (void)cm;
   (void)xd;
-  mbmi->mb_precision_set =
-      (mbmi->max_mv_precision < MV_PRECISION_HALF_PEL)
-          ? 0
-          : MV_PRECISION_ONE_EIGHTH_PEL - mbmi->max_mv_precision;
+  mbmi->mb_precision_set = av2_get_mv_precision_set(mbmi->max_mv_precision);
 }
 void set_default_precision_set(const AV2_COMMON *const cm, MB_MODE_INFO *mbmi,
                                const BLOCK_SIZE bsize) {
   (void)bsize;
   (void)cm;
 
-  mbmi->mb_precision_set =
-      (mbmi->max_mv_precision < MV_PRECISION_HALF_PEL)
-          ? 0
-          : MV_PRECISION_ONE_EIGHTH_PEL - mbmi->max_mv_precision;
+  mbmi->mb_precision_set = av2_get_mv_precision_set(mbmi->max_mv_precision);
 }
 void set_default_max_mv_precision(MB_MODE_INFO *mbmi,
                                   MvSubpelPrecision precision) {

@@ -218,6 +218,7 @@ if(NOT BUILD_SHARED_LIBS)
     "${AVM_ROOT}/test/av2_k_means_test.cc"
     "${AVM_ROOT}/test/intra_mode_mlp_test.cc"
     "${AVM_ROOT}/test/partition_mlp_test.cc"
+    "${AVM_ROOT}/test/mi_alloc_test.cc"
     "${AVM_ROOT}/test/sms_lazy_reset_test.cc"
     "${AVM_ROOT}/test/av2_wedge_utils_test.cc"
     "${AVM_ROOT}/test/av2_wienerns_test.cc"
@@ -238,6 +239,7 @@ if(NOT BUILD_SHARED_LIBS)
     "${AVM_ROOT}/test/model_rd_test.cc"
     "${AVM_ROOT}/test/motion_vector_test.cc"
     "${AVM_ROOT}/test/noise_model_test.cc"
+    "${AVM_ROOT}/test/nonrd_opt_test.cc"
     "${AVM_ROOT}/test/quantize_func_test.cc"
     "${AVM_ROOT}/test/sad_test.cc"
     "${AVM_ROOT}/test/stream_iter_test.cc"
@@ -272,9 +274,7 @@ if(NOT BUILD_SHARED_LIBS)
          "${AVM_ROOT}/test/intra_edge_test.cc")
   endif()
 
-  if(HAVE_SSE4_2 OR HAVE_NEON)
-    list(APPEND AVM_UNIT_TEST_ENCODER_SOURCES "${AVM_ROOT}/test/hash_test.cc")
-  endif()
+  list(APPEND AVM_UNIT_TEST_ENCODER_SOURCES "${AVM_ROOT}/test/hash_test.cc")
 
   list(APPEND AVM_UNIT_TEST_ENCODER_SOURCES "${AVM_ROOT}/test/trellis_test.cc")
   list(

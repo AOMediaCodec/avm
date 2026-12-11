@@ -495,7 +495,7 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
 
     av2_cfl_init(&td->mb.e_mbd.cfl, &cm->seq_params);
     av2_crc32c_calculator_init(
-        &td->mb.txfm_search_info.mb_rd_record.crc_calculator);
+        &td->mb.txfm_search_info.mb_rd_record->crc_calculator);
     av2_zero(td->mb.e_mbd.ref_mv_bank);
 
     av2_zero(td->mb.e_mbd.warp_param_bank);
@@ -607,12 +607,10 @@ static AVM_INLINE void create_enc_workers(AV2_COMP *cpi, int num_workers) {
       av2_setup_sms_bufs(cm, thread_data->td);
 
       for (int x = 0; x < 2; x++)
-        for (int y = 0; y < 2; y++)
-          CHECK_MEM_ERROR(
-              cm, thread_data->td->hash_value_buffer[x][y],
-              (uint32_t *)avm_malloc(
-                  AVM_BUFFER_SIZE_FOR_BLOCK_HASH *
-                  sizeof(*thread_data->td->hash_value_buffer[0][0])));
+        CHECK_MEM_ERROR(cm, thread_data->td->hash_value_buffer[x],
+                        (uint32_t *)avm_malloc(
+                            AVM_BUFFER_SIZE_FOR_BLOCK_HASH *
+                            sizeof(*thread_data->td->hash_value_buffer[0])));
 
       // Allocate frame counters in thread data.
       CHECK_MEM_ERROR(cm, thread_data->td->counts,
@@ -698,6 +696,11 @@ static AVM_INLINE void create_enc_workers(AV2_COMP *cpi, int num_workers) {
       CHECK_MEM_ERROR(
           cm, thread_data->td->mbmi_ext,
           avm_calloc(sb_mi_size, sizeof(*thread_data->td->mbmi_ext)));
+      CHECK_MEM_ERROR(cm, thread_data->td->mb_rd_record,
+                      avm_calloc(1, sizeof(*thread_data->td->mb_rd_record)));
+      CHECK_MEM_ERROR(cm, thread_data->td->winner_mode_stats,
+                      avm_calloc(MAX_WINNER_MODE_COUNT,
+                                 sizeof(*thread_data->td->winner_mode_stats)));
 
       // The thread was started in av2_create_workers().
 #if CONFIG_MULTITHREAD
@@ -770,6 +773,14 @@ void av2_create_workers(AV2_COMP *cpi, int num_workers) {
 
       // Set up shared coeff buffers.
       av2_setup_shared_coeff_buffer(cm, &thread_data->td->shared_coeff_buf);
+      CHECK_MEM_ERROR(
+          cm, thread_data->td->src_diff_buf,
+          avm_memalign(32, MAX_MB_PLANE * MAX_SB_SQUARE *
+                               sizeof(*thread_data->td->src_diff_buf)));
+      CHECK_MEM_ERROR(
+          cm, thread_data->td->temp_coeff_buf,
+          avm_memalign(32, MAX_MB_PLANE * MAX_TX_SQUARE *
+                               sizeof(*thread_data->td->temp_coeff_buf)));
     }
     ++mt_info->num_workers;
   }
@@ -906,6 +917,7 @@ static AVM_INLINE void accumulate_counters_enc_workers(AV2_COMP *cpi,
 
 static AVM_INLINE void prepare_enc_workers(AV2_COMP *cpi, AVxWorkerHook hook,
                                            int num_workers) {
+  AV2_COMMON *const cm = &cpi->common;
   MultiThreadInfo *const mt_info = &cpi->mt_info;
   for (int i = num_workers - 1; i >= 0; i--) {
     AVxWorker *const worker = &mt_info->workers[i];
@@ -929,16 +941,54 @@ static AVM_INLINE void prepare_enc_workers(AV2_COMP *cpi, AVxWorkerHook hook,
       thread_data->td->rd_counts = cpi->td.rd_counts;
 
       for (int x = 0; x < 2; x++) {
-        for (int y = 0; y < 2; y++) {
-          memcpy(thread_data->td->hash_value_buffer[x][y],
-                 cpi->td.mb.intrabc_hash_info.hash_value_buffer[x][y],
-                 AVM_BUFFER_SIZE_FOR_BLOCK_HASH *
-                     sizeof(*thread_data->td->hash_value_buffer[0][0]));
-          thread_data->td->mb.intrabc_hash_info.hash_value_buffer[x][y] =
-              thread_data->td->hash_value_buffer[x][y];
-        }
+        thread_data->td->mb.intrabc_hash_info.hash_value_buffer[x] =
+            thread_data->td->hash_value_buffer[x];
       }
       thread_data->td->mb.mbmi_ext = thread_data->td->mbmi_ext;
+
+      // When MV cost updates are enabled during tile/row encoding, workers
+      // mutate their own shell cost tables in av2_set_cost_upd_freq(). When
+      // COST_UPD_OFF (e.g., default realtime mode), workers safely share
+      // cpi->td's tables read-only with zero copying.
+      if (cpi->oxcf.cost_upd_freq.mv != COST_UPD_OFF) {
+        if (thread_data->td->nmv_joint_shell_cost == NULL) {
+          CHECK_MEM_ERROR(
+              cm, thread_data->td->nmv_joint_shell_cost,
+              avm_calloc(NUM_MV_PRECISIONS,
+                         sizeof(*thread_data->td->nmv_joint_shell_cost)));
+        }
+        thread_data->td->mb.mv_costs.nmv_joint_shell_cost =
+            thread_data->td->nmv_joint_shell_cost;
+        if (cpi->oxcf.cost_upd_freq.mv == COST_UPD_TILE) {
+          const int mb_precision_set =
+              av2_get_mv_precision_set(cm->features.fr_mv_precision);
+          const PRECISION_SET *const precision_def =
+              &av2_mv_precision_sets[mb_precision_set];
+          for (int p = 0; p < precision_def->num_precisions; ++p) {
+            const MvSubpelPrecision prec = precision_def->precision[p];
+            memcpy(thread_data->td->nmv_joint_shell_cost[prec],
+                   cpi->td.nmv_joint_shell_cost[prec],
+                   sizeof(*thread_data->td->nmv_joint_shell_cost));
+          }
+        }
+        av2_zero(thread_data->td->mb.mv_costs.dv_joint_shell_cost);
+        if (cm->features.allow_intrabc) {
+          av2_alloc_dv_joint_shell_cost(cm, thread_data->td);
+          for (int p = 0; p < av2_intraBc_precision_sets.num_precisions; ++p) {
+            const MvSubpelPrecision prec =
+                av2_intraBc_precision_sets.precision[p];
+            thread_data->td->mb.mv_costs.dv_joint_shell_cost[prec] =
+                &thread_data->td->dv_joint_shell_cost[prec][0];
+            if (cpi->oxcf.cost_upd_freq.mv == COST_UPD_TILE) {
+              memcpy(thread_data->td->dv_joint_shell_cost[prec],
+                     cpi->td.dv_joint_shell_cost[prec],
+                     sizeof(*thread_data->td->dv_joint_shell_cost));
+            }
+          }
+        } else {
+          thread_data->td->mb.dv_costs.dv_joint_shell_cost = NULL;
+        }
+      }
     }
     thread_data->td->mb.palette_pixels = 0;
     if (cpi->oxcf.q_cfg.aq_mode == CYCLIC_REFRESH_AQ) {
@@ -956,6 +1006,22 @@ static AVM_INLINE void prepare_enc_workers(AV2_COMP *cpi, AVxWorkerHook hook,
     }
 
     if (i > 0) {
+      av2_bind_plane_scratch_bufs(thread_data->td);
+      thread_data->td->mb.winner_mode_stats =
+          thread_data->td->winner_mode_stats;
+      thread_data->td->mb.txfm_search_info.mb_rd_record =
+          thread_data->td->mb_rd_record;
+      if (cpi->sf.tx_sf.use_tx_result_cache) {
+        if (thread_data->td->tx_result_cache == NULL) {
+          CHECK_MEM_ERROR(
+              cm, thread_data->td->tx_result_cache,
+              avm_calloc(1, sizeof(*thread_data->td->tx_result_cache)));
+        }
+        thread_data->td->mb.txfm_search_info.tx_result_cache =
+            thread_data->td->tx_result_cache;
+      } else {
+        thread_data->td->mb.txfm_search_info.tx_result_cache = NULL;
+      }
       thread_data->td->mb.palette_buffer = thread_data->td->palette_buffer;
       thread_data->td->mb.comp_rd_buffer = thread_data->td->comp_rd_buffer;
       thread_data->td->mb.tmp_conv_dst = thread_data->td->tmp_conv_dst;
@@ -1018,6 +1084,10 @@ static AVM_INLINE void fp_prepare_enc_workers(AV2_COMP *cpi, AVxWorkerHook hook,
     }
 
     if (i > 0) {
+      av2_bind_plane_scratch_bufs(thread_data->td);
+      thread_data->td->mb.winner_mode_stats = NULL;
+      thread_data->td->mb.txfm_search_info.mb_rd_record = NULL;
+      thread_data->td->mb.txfm_search_info.tx_result_cache = NULL;
       thread_data->td->mb.upsample_pred = thread_data->td->upsample_pred;
       thread_data->td->mb.cctx_scratch = thread_data->td->cctx_scratch;
       thread_data->td->mb.cctx_recon = thread_data->td->cctx_recon;
@@ -1468,6 +1538,10 @@ static AVM_INLINE void prepare_tpl_workers(AV2_COMP *cpi, AVxWorkerHook hook,
     }
 
     if (i > 0) {
+      av2_bind_plane_scratch_bufs(thread_data->td);
+      thread_data->td->mb.winner_mode_stats = NULL;
+      thread_data->td->mb.txfm_search_info.mb_rd_record = NULL;
+      thread_data->td->mb.txfm_search_info.tx_result_cache = NULL;
       thread_data->td->mb.upsample_pred = thread_data->td->upsample_pred;
       thread_data->td->mb.cctx_scratch = thread_data->td->cctx_scratch;
       thread_data->td->mb.cctx_recon = thread_data->td->cctx_recon;
@@ -2017,4 +2091,43 @@ int64_t av2_enc_tip_sse(AV2_COMP *cpi, const YV12_BUFFER_CONFIG *src,
   int64_t sse = 0;
   for (int i = 0; i < num_workers; ++i) sse += job.sse_part[i];
   return sse;
+}
+
+typedef struct {
+  int start;
+  int num_workers;
+} IntraBCHashWorkerData;
+
+// Builds the IntraBC hash tables with index start, start + num_workers, ...
+static int intrabc_hash_worker_hook(void *arg1, void *arg2) {
+  AV2_COMP *const cpi = (AV2_COMP *)arg1;
+  const IntraBCHashWorkerData *const data = (const IntraBCHashWorkerData *)arg2;
+  const int num_tables = cpi->td.mb.intrabc_hash_info.num_tile_tables;
+  for (int i = data->start; i < num_tables; i += data->num_workers) {
+    if (!av2_build_intrabc_hash_table(cpi, i)) return 0;
+  }
+  return 1;
+}
+
+bool av2_build_intrabc_hash_tables_mt(AV2_COMP *cpi, int num_workers) {
+  MultiThreadInfo *const mt_info = &cpi->mt_info;
+#if CONFIG_MULTITHREAD
+  if (mt_info->workers == NULL || mt_info->num_workers <= 1) {
+    num_workers = 1;
+  } else {
+    num_workers = AVMMIN(num_workers, mt_info->num_workers);
+    num_workers = AVMMIN(num_workers, MAX_INTRABC_HASH_TABLES);
+    num_workers = AVMMAX(num_workers, 1);
+  }
+#else
+  num_workers = 1;
+#endif  // CONFIG_MULTITHREAD
+  IntraBCHashWorkerData worker_data[MAX_INTRABC_HASH_TABLES];
+  for (int i = 0; i < num_workers; ++i) {
+    worker_data[i].start = i;
+    worker_data[i].num_workers = num_workers;
+  }
+  return av2_run_workers(mt_info->workers, num_workers,
+                         intrabc_hash_worker_hook, cpi, worker_data,
+                         sizeof(worker_data[0])) != 0;
 }

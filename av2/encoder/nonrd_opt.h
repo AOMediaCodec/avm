@@ -13,6 +13,8 @@
 #ifndef AVM_AV2_ENCODER_NONRD_OPT_H_
 #define AVM_AV2_ENCODER_NONRD_OPT_H_
 
+#include <assert.h>
+
 #include "av2/common/blockd.h"
 #include "av2/common/enums.h"
 #include "av2/common/mvref_common.h"
@@ -34,6 +36,15 @@ static AVM_INLINE void clamp_mv_for_nonrd(MV *mv, const MACROBLOCKD *xd) {
                                      xd->mb_to_bottom_edge +
                                          right_bottom_margin };
   clamp_mv(mv, &mv_limits);
+}
+
+// Caps square transform sizes for av2_block_yrd() while preserving rectangular
+// transform sizes (which have enum values >= TX_SIZES) so they fall back to
+// model RD instead of being mapped to a square transform size.
+static AVM_INLINE TX_SIZE av2_clamp_yrd_tx_size_nonrd(TX_SIZE tx_size,
+                                                      TX_SIZE max_sq_tx_size) {
+  assert(max_sq_tx_size < TX_SIZES);
+  return tx_size < TX_SIZES ? AVMMIN(max_sq_tx_size, tx_size) : tx_size;
 }
 
 // Computes exact full-bit-depth sum of squared errors over the visible samples
@@ -61,6 +72,55 @@ static AVM_INLINE int64_t av2_exact_plane_sse_nonrd(const MACROBLOCK *x,
     }
   }
   return sse;
+}
+
+// Returns true when mbmi is a single-reference translational inter block with
+// an integer-pel MV on the given plane (so all interpolation filters produce
+// identical output).
+static AVM_INLINE bool av2_is_single_ref_int_mv_nonrd(const MACROBLOCKD *xd,
+                                                      const MB_MODE_INFO *mbmi,
+                                                      int plane) {
+  if (has_second_ref(mbmi) || mbmi->motion_mode != SIMPLE_TRANSLATION ||
+      mbmi->ref_frame[0] < 0 || is_tip_ref_frame(mbmi->ref_frame[0]) ||
+      av2_is_scaled(xd->block_ref_scale_factors[0]) ||
+      is_global_mv_block(mbmi, xd->global_motion[mbmi->ref_frame[0]].wmtype) ||
+      mbmi->bawp_flag[0] || mbmi->refinemv_flag ||
+      (plane > 0 && mbmi->chroma_ref_info.offset_started)) {
+    return false;
+  }
+  const struct macroblockd_plane *const pd = &xd->plane[plane];
+  return (mbmi->mv[0].as_mv.row & ((1 << (3 + pd->subsampling_y)) - 1)) == 0 &&
+         (mbmi->mv[0].as_mv.col & ((1 << (3 + pd->subsampling_x)) - 1)) == 0;
+}
+
+// Returns true and points *pred_buf/*pred_stride directly into the reference
+// plane when an integer-pel single-ref inter prediction matches the reference
+// buffer verbatim over width x height samples without interpolation.
+static AVM_INLINE bool av2_get_direct_int_mv_pred_nonrd(
+    const AV2_COMMON *cm, const MACROBLOCKD *xd, const MB_MODE_INFO *mbmi,
+    int plane, int width, int height, uint16_t **pred_buf, int *pred_stride) {
+  if (!av2_is_single_ref_int_mv_nonrd(xd, mbmi, plane)) {
+    return false;
+  }
+  const struct macroblockd_plane *const pd = &xd->plane[plane];
+  const int sx = pd->subsampling_x;
+  const int sy = pd->subsampling_y;
+  const YV12_BUFFER_CONFIG *const ref_buf =
+      get_ref_frame_yv12_buf(cm, mbmi->ref_frame[0]);
+  if (ref_buf == NULL) return false;
+  const int mv_r = mbmi->mv[0].as_mv.row >> (3 + sy);
+  const int mv_c = mbmi->mv[0].as_mv.col >> (3 + sx);
+  const int ref_y = ((xd->mi_row * MI_SIZE) >> sy) + mv_r;
+  const int ref_x = ((xd->mi_col * MI_SIZE) >> sx) + mv_c;
+  const int crop_h = plane ? ref_buf->uv_crop_height : ref_buf->y_crop_height;
+  const int crop_w = plane ? ref_buf->uv_crop_width : ref_buf->y_crop_width;
+  if (ref_y < 0 || ref_y + height > crop_h || ref_x < 0 ||
+      ref_x + width > crop_w) {
+    return false;
+  }
+  *pred_buf = pd->pre[0].buf + mv_r * pd->pre[0].stride + mv_c;
+  *pred_stride = pd->pre[0].stride;
+  return true;
 }
 
 typedef struct {
@@ -95,6 +155,9 @@ void av2_find_best_ref_mvs_from_stack(
     struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE], BLOCK_SIZE bsize);
 
 /*!\brief Fast Hadamard / model-RD luma transform block RD estimation.
+ *
+ * Populates x->txfm_search_info.blk_skip[AVM_PLANE_Y] only when
+ * primary_tx_type == IDTX; blk_skip is left untouched for DCT_DCT.
  *
  * \ingroup nonrd_mode_search
  */

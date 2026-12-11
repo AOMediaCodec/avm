@@ -2938,7 +2938,8 @@ int av2_intrabc_hash_search(const AV2_COMP *cpi, const MACROBLOCKD *xd,
   const int block_width = block_size_wide[bsize];
   const int block_height = block_size_high[bsize];
 
-  if (block_width != block_height) return INT_MAX;
+  if (block_width != block_height || block_width > MAX_INTRABC_HASH_BLOCK_SIZE)
+    return INT_MAX;
 
   const FullMvLimits *mv_limits = &ms_params->mv_limits;
   const MSBuffers *ms_buffer = &ms_params->ms_buffers;
@@ -2959,8 +2960,13 @@ int av2_intrabc_hash_search(const AV2_COMP *cpi, const MACROBLOCKD *xd,
   best_ref_bv.as_mv = *ms_params->mv_cost_params.ref_mv;
   MB_MODE_INFO *mbmi = xd->mi[0];
 
-  // for the hashMap
-  hash_table *ref_frame_hash = &intrabc_hash_info->intrabc_hash_table;
+  // A shared table may also hold blocks of neighboring tiles;
+  // av2_enc_is_dv_valid() skips them since IntraBC stays within a tile.
+  assert(intrabc_hash_info->tile_tables != NULL);
+  const int table_idx = av2_intrabc_hash_table_idx(
+      intrabc_hash_info, xd->tile.tile_row, xd->tile.tile_col);
+  assert(table_idx >= 0 && table_idx < intrabc_hash_info->num_tile_tables);
+  const hash_table *ref_frame_hash = &intrabc_hash_info->tile_tables[table_idx];
 
   av2_get_block_hash_value(intrabc_hash_info, src, src_stride, block_width,
                            &hash_value1, &hash_value2);
@@ -2970,9 +2976,10 @@ int av2_intrabc_hash_search(const AV2_COMP *cpi, const MACROBLOCKD *xd,
     return INT_MAX;
   }
 
-  Iterator iterator = av2_hash_get_first_iterator(ref_frame_hash, hash_value1);
-  for (int i = 0; i < count; i++, avm_iterator_increment(&iterator)) {
-    block_hash ref_block_hash = *(block_hash *)(avm_iterator_get(&iterator));
+  const block_hash *const block_hashes =
+      av2_hash_get_first_block_hash(ref_frame_hash, hash_value1);
+  for (int i = 0; i < count; i++) {
+    const block_hash ref_block_hash = block_hashes[i];
     if (hash_value2 == ref_block_hash.hash_value2) {
       // Make sure the prediction is from valid area.
       const MV dv = { GET_MV_SUBPEL(ref_block_hash.y - y_pos),

@@ -18,6 +18,7 @@
 #include "config/av2_rtcd.h"
 
 #include "avm_dsp/avm_dsp_common.h"
+#include "avm_ports/avm_timer.h"
 
 #include "av2/common/enums.h"
 
@@ -407,6 +408,340 @@ INSTANTIATE_TEST_SUITE_P(AVX2, WedgeUtilsInitDeltaSquaresTest,
                          ::testing::Values(libavm_test::FuncParam<FInitDS>(
                              av2_wedge_init_delta_squares_c,
                              av2_wedge_init_delta_squares_avx2)));
+#endif  // HAVE_AVX2
+
+//////////////////////////////////////////////////////////////////////////////
+// av2_wedge_pixel_weights
+//////////////////////////////////////////////////////////////////////////////
+
+typedef int64_t (*FPixelWeights)(const int16_t *r1, const int16_t *d, int N,
+                                 int shift, int16_t *s, int64_t *sum_p0);
+typedef libavm_test::FuncParam<FPixelWeights> TestFuncsFPixelWeights;
+
+static const int kFdaSizes[][2] = {
+  { 8, 8 },   { 8, 16 },  { 16, 8 },  { 16, 16 }, { 16, 32 },
+  { 32, 16 }, { 32, 32 }, { 32, 64 }, { 64, 32 }, { 64, 64 },
+  { 8, 32 },  { 32, 8 },  { 16, 64 }, { 64, 16 },
+};
+static const int kNumFdaSizes =
+    static_cast<int>(sizeof(kFdaSizes) / sizeof(kFdaSizes[0]));
+static const int kFdaBitDepths[] = { 8, 10, 12 };
+static const int kNumFdaBitDepths =
+    static_cast<int>(sizeof(kFdaBitDepths) / sizeof(kFdaBitDepths[0]));
+static int FdaShift(int bd) { return 2 * (bd - 8); }
+static int FdaMaxRes(int bd) { return (1 << bd) - 1; }
+
+class WedgeUtilsPixelWeightsOptTest
+    : public FunctionEquivalenceTest<FPixelWeights> {
+ protected:
+  static const int kIterations = 10000;
+
+  void CheckEquivalent(const int16_t *r1, const int16_t *d, int N, int shift) {
+    DECLARE_ALIGNED(32, int16_t, s_ref[MAX_SB_SQUARE]);
+    DECLARE_ALIGNED(32, int16_t, s_tst[MAX_SB_SQUARE]);
+
+    memset(s_ref, 0x55, sizeof(s_ref));
+    memset(s_tst, 0x55, sizeof(s_tst));
+    int64_t p0_ref, p0_tst;
+    const int64_t sum_ref = params_.ref_func(r1, d, N, shift, s_ref, &p0_ref);
+    int64_t sum_tst;
+    ASM_REGISTER_STATE_CHECK(
+        sum_tst = params_.tst_func(r1, d, N, shift, s_tst, &p0_tst));
+
+    ASSERT_EQ(sum_ref, sum_tst) << "N " << N << " shift " << shift;
+    ASSERT_EQ(p0_ref, p0_tst) << "N " << N << " shift " << shift;
+    int64_t sum_pos = 0, sum_abs = 0;
+    for (int i = 0; i < N; ++i) {
+      ASSERT_EQ(s_ref[i], s_tst[i]) << "pixel " << i << " shift " << shift;
+      sum_pos += AVMMAX(s_ref[i], 0);
+      sum_abs += abs(s_ref[i]);
+    }
+    ASSERT_EQ(sum_ref, sum_abs) << "N " << N << " shift " << shift;
+    ASSERT_EQ(p0_ref, sum_pos) << "N " << N << " shift " << shift;
+  }
+};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WedgeUtilsPixelWeightsOptTest);
+
+TEST_P(WedgeUtilsPixelWeightsOptTest, RandomValues) {
+  DECLARE_ALIGNED(32, int16_t, r1[MAX_SB_SQUARE]);
+  DECLARE_ALIGNED(32, int16_t, d[MAX_SB_SQUARE]);
+
+  for (int iter = 0; iter < kIterations && !HasFatalFailure(); ++iter) {
+    const int *sz = kFdaSizes[rng_(kNumFdaSizes)];
+    const int bd = kFdaBitDepths[rng_(kNumFdaBitDepths)];
+    const int shift = FdaShift(bd);
+    const int range = (iter & 1) ? FdaMaxRes(bd) : AVMMIN(40, FdaMaxRes(bd));
+    for (int i = 0; i < sz[0] * sz[1]; ++i) {
+      r1[i] = rng_(2 * range + 1) - range;
+      d[i] = rng_(2 * range + 1) - range;
+    }
+    CheckEquivalent(r1, d, sz[0] * sz[1], shift);
+  }
+}
+
+TEST_P(WedgeUtilsPixelWeightsOptTest, ExtremeValues) {
+  DECLARE_ALIGNED(32, int16_t, r1[MAX_SB_SQUARE]);
+  DECLARE_ALIGNED(32, int16_t, d[MAX_SB_SQUARE]);
+
+  for (int k = 0; k < kNumFdaSizes && !HasFatalFailure(); ++k) {
+    const int N = kFdaSizes[k][0] * kFdaSizes[k][1];
+    for (int b = 0; b < kNumFdaBitDepths; ++b) {
+      const int bd = kFdaBitDepths[b];
+      const int shift = FdaShift(bd);
+      const int mx = FdaMaxRes(bd);
+      for (int sign = 0; sign < 2; ++sign) {
+        for (int i = 0; i < N; ++i) {
+          r1[i] = sign ? -mx : mx;
+          d[i] = -r1[i];
+        }
+        CheckEquivalent(r1, d, N, shift);
+        for (int i = 0; i < N; ++i) {
+          r1[i] = 0;
+          d[i] = sign ? -mx : mx;
+        }
+        CheckEquivalent(r1, d, N, shift);
+        for (int i = 0; i < N; ++i) {
+          r1[i] = sign ? -mx : mx;
+          d[i] = r1[i];
+        }
+        CheckEquivalent(r1, d, N, shift);
+      }
+    }
+  }
+}
+
+#if HAVE_AVX2
+INSTANTIATE_TEST_SUITE_P(
+    AVX2, WedgeUtilsPixelWeightsOptTest,
+    ::testing::Values(TestFuncsFPixelWeights(av2_wedge_pixel_weights_c,
+                                             av2_wedge_pixel_weights_avx2)));
+#endif  // HAVE_AVX2
+
+//////////////////////////////////////////////////////////////////////////////
+// av2_wedge_mask_dot
+//////////////////////////////////////////////////////////////////////////////
+
+typedef void (*FMaskDot)(const int16_t *s, const uint8_t *const *m, int pels,
+                         int64_t *sum_p0_masks);
+typedef libavm_test::FuncParam<FMaskDot> TestFuncsFMaskDot;
+
+class WedgeUtilsMaskDotOptTest : public FunctionEquivalenceTest<FMaskDot> {
+ protected:
+  static const int kIterations = 20000;
+};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WedgeUtilsMaskDotOptTest);
+
+TEST_P(WedgeUtilsMaskDotOptTest, RandomValues) {
+  DECLARE_ALIGNED(32, int16_t, s[MAX_SB_SQUARE]);
+  DECLARE_ALIGNED(32, uint8_t, m[4][MAX_SB_SQUARE]);
+  const uint8_t *masks[4] = { m[0], m[1], m[2], m[3] };
+  for (int iter = 0; iter < kIterations && !HasFatalFailure(); ++iter) {
+    const int *sz = kFdaSizes[rng_(kNumFdaSizes)];
+    const int pels = sz[0] * sz[1];
+    // Weights of different spread, from a few large values to all small.
+    const int mode = rng_(3);
+    const int range = mode == 0 ? 3 : mode == 1 ? 200 : INT16_MAX;
+    for (int i = 0; i < pels; ++i) {
+      s[i] = rng_(2 * range + 1) - range;
+      for (int k = 0; k < 4; ++k) {
+        // Mask values from 0 to 64, often next to the p0 threshold of 32.
+        m[k][i] = rng_(4) == 0 ? 32 + rng_(2) : rng_(65);
+      }
+    }
+    int64_t ref[4], tst[4];
+    params_.ref_func(s, masks, pels, ref);
+    ASM_REGISTER_STATE_CHECK(params_.tst_func(s, masks, pels, tst));
+    for (int k = 0; k < 4; ++k) {
+      ASSERT_EQ(ref[k], tst[k]) << "pels " << pels << " mask " << k;
+    }
+  }
+}
+
+TEST_P(WedgeUtilsMaskDotOptTest, ExtremeValues) {
+  DECLARE_ALIGNED(32, int16_t, s[MAX_SB_SQUARE]);
+  DECLARE_ALIGNED(32, uint8_t, m[4][MAX_SB_SQUARE]);
+  const uint8_t *masks[4] = { m[0], m[1], m[2], m[3] };
+  const int kMaskValues[] = { 0, 32, 33, 64 };
+  for (int k = 0; k < kNumFdaSizes && !HasFatalFailure(); ++k) {
+    const int pels = kFdaSizes[k][0] * kFdaSizes[k][1];
+    for (int sign = 0; sign < 2; ++sign) {
+      const int sv = sign ? -INT16_MAX : INT16_MAX;
+      for (int i = 0; i < pels; ++i) {
+        s[i] = sv;
+        // Each of the 4 masks has a different constant value.
+        for (int q = 0; q < 4; ++q) m[q][i] = kMaskValues[q];
+      }
+      int64_t ref[4], tst[4];
+      params_.ref_func(s, masks, pels, ref);
+      ASM_REGISTER_STATE_CHECK(params_.tst_func(s, masks, pels, tst));
+      for (int q = 0; q < 4; ++q) {
+        // Only mask values above 32 are on the p0 side.
+        const int64_t expected = kMaskValues[q] > 32 ? (int64_t)sv * pels : 0;
+        ASSERT_EQ(expected, ref[q]) << "pels " << pels << " mask " << q;
+        ASSERT_EQ(expected, tst[q]) << "pels " << pels << " mask " << q;
+      }
+    }
+  }
+}
+
+TEST_P(WedgeUtilsMaskDotOptTest, DISABLED_Speed) {
+  DECLARE_ALIGNED(32, int16_t, s[MAX_SB_SQUARE]);
+  DECLARE_ALIGNED(32, uint8_t, m[4][MAX_SB_SQUARE]);
+  const uint8_t *masks[4] = { m[0], m[1], m[2], m[3] };
+  constexpr int64_t kPixelsPerRun = 200000000;
+  constexpr int kMasks = 4;  // Masks per call.
+
+  for (int k = 0; k < kNumFdaSizes; ++k) {
+    const int pels = kFdaSizes[k][0] * kFdaSizes[k][1];
+    for (int i = 0; i < pels; ++i) {
+      s[i] = rng_(401) - 200;
+      for (int q = 0; q < 4; ++q) m[q][i] = rng_(65);
+    }
+    const int num_iters = static_cast<int>(kPixelsPerRun / pels / kMasks);
+    int64_t sink = 0;
+    int64_t sum_p0_masks[4];
+
+    avm_usec_timer ref_timer, test_timer;
+    avm_usec_timer_start(&ref_timer);
+    for (int iter = 0; iter < num_iters; ++iter) {
+      params_.ref_func(s, masks, pels, sum_p0_masks);
+      sink += sum_p0_masks[0];
+    }
+    avm_usec_timer_mark(&ref_timer);
+    const int64_t elapsed_c = avm_usec_timer_elapsed(&ref_timer);
+
+    avm_usec_timer_start(&test_timer);
+    for (int iter = 0; iter < num_iters; ++iter) {
+      params_.tst_func(s, masks, pels, sum_p0_masks);
+      sink += sum_p0_masks[0];
+    }
+    avm_usec_timer_mark(&test_timer);
+    const int64_t elapsed_simd = avm_usec_timer_elapsed(&test_timer);
+
+    printf("%4d pels  c=%7.1f ns/mask  simd=%7.1f ns/mask  Scaling=%.2f\n",
+           pels, 1000.0 * elapsed_c / num_iters / kMasks,
+           1000.0 * elapsed_simd / num_iters / kMasks,
+           static_cast<double>(elapsed_c) / elapsed_simd);
+    ASSERT_NE(sink, 1);  // Keeps the calls from being optimised away.
+  }
+}
+
+#if HAVE_AVX2
+INSTANTIATE_TEST_SUITE_P(AVX2, WedgeUtilsMaskDotOptTest,
+                         ::testing::Values(TestFuncsFMaskDot(
+                             av2_wedge_mask_dot_c, av2_wedge_mask_dot_avx2)));
+#endif  // HAVE_AVX2
+
+//////////////////////////////////////////////////////////////////////////////
+// av2_wedge_headroom_sse
+//////////////////////////////////////////////////////////////////////////////
+
+typedef void (*FHeadroomSse)(const int16_t *r1, const int16_t *d, int pels,
+                             int64_t *sse);
+typedef libavm_test::FuncParam<FHeadroomSse> TestFuncsFHeadroomSse;
+
+static int HeadroomPels(int k) { return kFdaSizes[k][0] * kFdaSizes[k][1]; }
+
+class WedgeUtilsHeadroomSseOptTest
+    : public FunctionEquivalenceTest<FHeadroomSse> {
+ protected:
+  static const int kIterations = 10000;
+
+  void CheckEquivalent(const int16_t *r1, const int16_t *d, int pels) {
+    int64_t sse_ref[3], sse_tst[3];
+    memset(sse_ref, 0x55, sizeof(sse_ref));
+    memset(sse_tst, 0x55, sizeof(sse_tst));
+    params_.ref_func(r1, d, pels, sse_ref);
+    ASM_REGISTER_STATE_CHECK(params_.tst_func(r1, d, pels, sse_tst));
+    for (int i = 0; i < 3; ++i) {
+      ASSERT_EQ(sse_ref[i], sse_tst[i]) << "sse " << i << " pels " << pels;
+    }
+  }
+};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WedgeUtilsHeadroomSseOptTest);
+
+TEST_P(WedgeUtilsHeadroomSseOptTest, RandomValues) {
+  DECLARE_ALIGNED(32, int16_t, r1[MAX_SB_SQUARE]);
+  DECLARE_ALIGNED(32, int16_t, d[MAX_SB_SQUARE]);
+
+  for (int iter = 0; iter < kIterations && !HasFatalFailure(); ++iter) {
+    const int pels = HeadroomPels(rng_(kNumFdaSizes));
+    const int bd = kFdaBitDepths[rng_(kNumFdaBitDepths)];
+    const int range = (iter & 1) ? FdaMaxRes(bd) : AVMMIN(40, FdaMaxRes(bd));
+    for (int i = 0; i < pels; ++i) {
+      const int e1 = rng_(2 * range + 1) - range;
+      const int e0 = rng_(2 * range + 1) - range;
+      r1[i] = e1;
+      d[i] = e0 - e1;
+    }
+    CheckEquivalent(r1, d, pels);
+  }
+}
+
+TEST_P(WedgeUtilsHeadroomSseOptTest, ExtremeValues) {
+  DECLARE_ALIGNED(32, int16_t, r1[MAX_SB_SQUARE]);
+  DECLARE_ALIGNED(32, int16_t, d[MAX_SB_SQUARE]);
+
+  for (int k = 0; k < kNumFdaSizes && !HasFatalFailure(); ++k) {
+    const int pels = HeadroomPels(k);
+    for (int b = 0; b < kNumFdaBitDepths; ++b) {
+      const int mx = FdaMaxRes(kFdaBitDepths[b]);
+      for (int s1 = 0; s1 < 2; ++s1) {
+        for (int s0 = 0; s0 < 2; ++s0) {
+          const int e1 = s1 ? -mx : mx;
+          const int e0 = s0 ? -mx : mx;
+          for (int i = 0; i < pels; ++i) {
+            r1[i] = e1;
+            d[i] = e0 - e1;
+          }
+          CheckEquivalent(r1, d, pels);
+        }
+      }
+    }
+  }
+}
+
+TEST_P(WedgeUtilsHeadroomSseOptTest, DISABLED_Speed) {
+  DECLARE_ALIGNED(32, int16_t, r1[MAX_SB_SQUARE]);
+  DECLARE_ALIGNED(32, int16_t, d[MAX_SB_SQUARE]);
+  int64_t sse[3];
+  constexpr int64_t kPixelsPerRun = 200000000;
+
+  for (int k = 0; k < kNumFdaSizes; ++k) {
+    const int pels = HeadroomPels(k);
+    for (int i = 0; i < pels; ++i) {
+      r1[i] = rng_(81) - 40;
+      d[i] = rng_(81) - 40;
+    }
+    const int num_iters = static_cast<int>(kPixelsPerRun / pels);
+
+    avm_usec_timer ref_timer, test_timer;
+    avm_usec_timer_start(&ref_timer);
+    for (int iter = 0; iter < num_iters; ++iter) {
+      params_.ref_func(r1, d, pels, sse);
+    }
+    avm_usec_timer_mark(&ref_timer);
+    const int64_t elapsed_c = avm_usec_timer_elapsed(&ref_timer);
+
+    avm_usec_timer_start(&test_timer);
+    for (int iter = 0; iter < num_iters; ++iter) {
+      params_.tst_func(r1, d, pels, sse);
+    }
+    avm_usec_timer_mark(&test_timer);
+    const int64_t elapsed_simd = avm_usec_timer_elapsed(&test_timer);
+
+    printf("%4d pels  c=%7.1f ns/call  simd=%7.1f ns/call  Scaling=%.2f\n",
+           pels, 1000.0 * elapsed_c / num_iters,
+           1000.0 * elapsed_simd / num_iters,
+           static_cast<double>(elapsed_c) / elapsed_simd);
+  }
+}
+
+#if HAVE_AVX2
+INSTANTIATE_TEST_SUITE_P(
+    AVX2, WedgeUtilsHeadroomSseOptTest,
+    ::testing::Values(TestFuncsFHeadroomSse(av2_wedge_headroom_sse_c,
+                                            av2_wedge_headroom_sse_avx2)));
 #endif  // HAVE_AVX2
 
 #if HAVE_NEON

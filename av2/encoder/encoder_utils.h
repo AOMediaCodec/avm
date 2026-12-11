@@ -88,6 +88,7 @@ static AVM_INLINE void enc_free_mi(CommonModeInfoParams *mi_params) {
   avm_free(mi_params->submi_grid_base);
   mi_params->submi_grid_base = NULL;
   mi_params->mi_alloc_size = 0;
+  mi_params->mi_grid_size = 0;
   avm_free(mi_params->tx_type_map);
   mi_params->tx_type_map = NULL;
   avm_free(mi_params->cctx_type_map);
@@ -137,10 +138,13 @@ static AVM_INLINE void stat_stage_set_mb_mi(CommonModeInfoParams *mi_params,
 }
 
 static AVM_INLINE void enc_setup_mi(CommonModeInfoParams *mi_params) {
-  const int mi_grid_size =
-      mi_params->mi_stride * calc_mi_size(mi_params->mi_rows);
-  memset(mi_params->mi_alloc, 0,
-         mi_params->mi_alloc_size * sizeof(*mi_params->mi_alloc));
+  const int aligned_mi_rows = calc_mi_size(mi_params->mi_rows);
+  const int mi_grid_size = mi_params->mi_stride * aligned_mi_rows;
+  const int alloc_size_1d = mi_size_wide[mi_params->mi_alloc_bsize];
+  const int alloc_mi_size =
+      mi_params->mi_alloc_stride * (aligned_mi_rows / alloc_size_1d);
+  assert(alloc_mi_size <= mi_params->mi_alloc_size);
+  memset(mi_params->mi_alloc, 0, alloc_mi_size * sizeof(*mi_params->mi_alloc));
   memset(mi_params->mi_grid_base, 0,
          mi_grid_size * sizeof(*mi_params->mi_grid_base));
   memset(mi_params->tx_type_map, 0,
@@ -1029,15 +1033,18 @@ static AVM_INLINE void av2_set_seq_tile_info(SequenceHeader *const seq_params,
   TileInfoSyntax *tile_params = &seq_params->tile_params;
   CommonTileParams *tiles = &seq_params->tile_params.tile_info;
   // For uniform tile spacing or if resize is disabled we currently do not
-  // need to change tiling config per frame. This is an encoder side choice
-  // and can be changed later.
+  // need to change tiling config per frame, except for dynamic RPR modes where
+  // uniform tile columns are scaled down proportionally with frame width. This
+  // is an encoder side choice and can be changed later.
   // For BRU, tile info can change from frame-to-frame, so encoder allows tile
   // info to change.
   tile_params->allow_tile_info_change =
       !(oxcf->resize_cfg.resize_mode == RESIZE_NONE ||
         oxcf->tile_cfg.tile_width_count == 0 ||
         oxcf->tile_cfg.tile_height_count == 0) ||
-      (oxcf->tool_cfg.enable_bru > 0);
+      (oxcf->tool_cfg.enable_bru > 0) ||
+      (is_dynamic_resize_mode(oxcf->resize_cfg.resize_mode) &&
+       oxcf->tile_cfg.tile_columns > 0);
   int i, start_sb;
   av2_get_seq_tile_limits(tile_params, seq_params->max_frame_height,
                           seq_params->max_frame_width,
@@ -1085,7 +1092,8 @@ static AVM_INLINE void av2_set_seq_tile_info(SequenceHeader *const seq_params,
 }
 
 static AVM_INLINE void av2_set_tile_info(AV2_COMMON *const cm,
-                                         const TileConfig *const tile_cfg) {
+                                         const TileConfig *const tile_cfg,
+                                         RESIZE_MODE resize_mode) {
   const CommonModeInfoParams *const mi_params = &cm->mi_params;
   CommonTileParams *const tiles = &cm->tiles;
   int i, start_sb;
@@ -1114,7 +1122,20 @@ static AVM_INLINE void av2_set_tile_info(AV2_COMMON *const cm,
   } else if (tile_cfg->tile_width_count == 0 ||
              tile_cfg->tile_height_count == 0) {
     tiles->uniform_spacing = 1;
-    tiles->log2_cols = AVMMAX(tile_cfg->tile_columns, tiles->min_log2_cols);
+    int req_log2_cols = tile_cfg->tile_columns;
+    if (is_dynamic_resize_mode(resize_mode) && req_log2_cols > 0 &&
+        (!cm->seq_params.seq_tile_info_present_flag ||
+         cm->seq_params.tile_params.allow_tile_info_change) &&
+        cm->width > 0 && cm->seq_params.max_frame_width > 0) {
+      // Scale uniform tile columns down proportionally with frame width so
+      // downscaled frames maintain comparable tile width.
+      int w_eff = cm->width;
+      while (req_log2_cols > 0 && w_eff * 2 <= cm->seq_params.max_frame_width) {
+        req_log2_cols--;
+        w_eff *= 2;
+      }
+    }
+    tiles->log2_cols = AVMMAX(req_log2_cols, tiles->min_log2_cols);
     tiles->log2_cols = AVMMIN(tiles->log2_cols, tiles->max_log2_cols);
   } else {
     int sb_cols = tiles->sb_cols;

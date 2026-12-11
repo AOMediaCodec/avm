@@ -928,6 +928,9 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // and opfl modes by tid
   int skip_amvd_new_near_near_new_modes;
 
+  // Skip the NEW_NEARMV and NEAR_NEWMV modes in the inter-mode search.
+  int skip_near_new_mv_modes;
+
   // Top-ref0 / top-ref1 cutoffs used inside the prune_compound_using_single_ref
   // pruning. Compound pairs with refs[0] <
   // skip_compound_prune_top_refs_num_ref0 AND refs[1] <
@@ -1026,6 +1029,23 @@ typedef struct INTER_MODE_SPEED_FEATURES {
 
   // Whether to prune wedge search based on predictor difference
   int prune_wedge_pred_diff_based;
+
+  // Skip wedge search when the lowest possible wedge prediction mode error is
+  // comparable to the best single prediction error. 0 disables the gate.
+  // Estimate of upper bound on wedge gain: (sse_better - sse_ideal) /
+  // sse_better, where sse_better = min(sse(e0), sse(e1)) is the error of the
+  // best single predictor and sse_ideal = sse(min(|e0|, |e1|)) is the error of
+  // the best per-pixel choice. If sse_ideal is already near sse_better then
+  // further improvement may not be possible from wedge mode.
+  int wedge_error_bound_thresh;
+
+  // Skip the interinter wedge search when even the best wedge mask is distant
+  // from sse_ideal. 0 disables the gate.
+  int wedge_mask_thresh;
+
+  // The number of candidates to be evaluated in interinter wedge compound mode.
+  // 0 evaluates every mask.
+  int wedge_num_candidates;
 
   // Enable/disable ME for interinter wedge search.
   int disable_interinter_wedge_newmv_search;
@@ -1152,6 +1172,10 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // Maximum number of ref_mv_idx candidates searched for single-reference
   // modes (excluding WARPMV) in the full (non-dry) pass. 0: no cap.
   int limit_single_ref_mv_idx;
+
+  // Skip WARP_NEWMV when no single_newmv candidate is available instead of
+  // running a full motion search.
+  int reuse_mv_for_warp_newmv;
 
   // Skip the AMVD (use_amvd = 1) loop iteration in the partition-search dry
   // pass. Evaluated only when apply_dry_pass_shortcuts is also true.
@@ -1642,6 +1666,9 @@ typedef struct REALTIME_SPEED_FEATURES {
   // 2: Apply 4:2:0 luma-to-chroma SAD scaling across all camera variance/motion
   //    regimes and populate unchecked U/V RD stats on non-skipped winning inter
   //    modes before intra comparison
+  // 3: Same as 2, but aggregates superblock sensitivity across all active
+  //    references into a single block-uniform decision so every inter candidate
+  //    evaluates the same chroma planes
   int use_color_sensitivity_nonrd;
 
   // Skip NEWMV motion search on stationary or spatially flat screen-content

@@ -25,7 +25,7 @@ typedef int64_t (*pick_interinter_mask_type)(
     const AV2_COMP *const cpi, MACROBLOCK *x, const BLOCK_SIZE bsize,
     const uint16_t *const p0, const uint16_t *const p1,
     const int16_t *const residual1, const int16_t *const diff10,
-    uint64_t *best_sse);
+    const WedgeCandidates *const cands, uint64_t *best_sse);
 
 static AVM_INLINE bool enable_wedge_search(MACROBLOCK *const x,
                                            const AV2_COMP *const cpi) {
@@ -72,11 +72,14 @@ enum {
 };
 
 // Choose the best wedge index and sign.
-// sign_mode controls whether both signs, a fixed caller sign,
-// or per-mask SIMD delta-squares sign selection are evaluated.
+// - sign_mode controls whether both signs, a fixed caller sign, or per-mask
+// SIMD delta-squares sign selection are evaluated.
+// - With candidates (cands->num > 0) and no fixed sign, only cand->cand masks
+// are evaluated.
 static int64_t pick_wedge(const AV2_COMP *const cpi, const MACROBLOCK *const x,
                           BLOCK_SIZE bsize, const int16_t *const residual1,
                           const int16_t *const diff10, int sign_mode,
+                          const WedgeCandidates *const cands,
                           int8_t *const best_wedge_sign,
                           int8_t *const best_wedge_index,
                           int8_t *const best_boundary_index,
@@ -94,6 +97,10 @@ static int64_t pick_wedge(const AV2_COMP *const cpi, const MACROBLOCK *const x,
   const int bd_round = (xd->bd - 8) * 2;
   const int k = get_wedge_boundary_type(bsize);
   int best_wedge_cost = 0;
+  const int use_cand =
+      cands != NULL && cands->num > 0 && sign_mode != WEDGE_SIGN_FIXED;
+  const uint8_t *const cand = use_cand ? cands->cand : NULL;
+  const int num_iter = use_cand ? cands->num : wedge_types;
 
   // Both mask polarities (m vs 64 - m) carry the same signaling rate, so the
   // lower-SSE sign always wins. Comparing their blended SSEs cancels symmetric
@@ -104,19 +111,22 @@ static int64_t pick_wedge(const AV2_COMP *const cpi, const MACROBLOCK *const x,
   // running a single blended SSE and model-RD evaluation.
   DECLARE_ALIGNED(32, int16_t, ds[MAX_SB_SQUARE]);
   int64_t ds_limit = 0;
-  if (sign_mode == WEDGE_SIGN_DELTA_SQUARES) {
+  if (!use_cand && sign_mode == WEDGE_SIGN_DELTA_SQUARES) {
     const int64_t ds_sum =
         av2_wedge_init_delta_squares(ds, residual1, diff10, N, xd->bd);
     ds_limit = ds_sum * (1 << (WEDGE_WEIGHT_BITS - 1));
   }
 
-  for (int8_t wedge_index = 0; wedge_index < wedge_types; ++wedge_index) {
+  for (int c = 0; c < num_iter; ++c) {
+    const int8_t wedge_index = use_cand ? (cand[c] >> 1) : c;
     const int wedge_cost = get_wedge_cost(wedge_index, x);
     int8_t sign_start = 0;
     int8_t sign_end = 1;
     const uint8_t *mask0 = NULL;
 
-    if (sign_mode == WEDGE_SIGN_FIXED) {
+    if (use_cand) {
+      sign_start = sign_end = (cand[c] & 1);
+    } else if (sign_mode == WEDGE_SIGN_FIXED) {
       sign_start = sign_end = *best_wedge_sign;
     } else if (sign_mode == WEDGE_SIGN_DELTA_SQUARES) {
       mask0 = av2_get_all_contiguous_soft_mask(wedge_index, 0, bsize, k);
@@ -156,7 +166,7 @@ static int64_t pick_interinter_wedge(
     const AV2_COMP *const cpi, MACROBLOCK *const x, const BLOCK_SIZE bsize,
     const uint16_t *const p0, const uint16_t *const p1,
     const int16_t *const residual1, const int16_t *const diff10,
-    uint64_t *best_sse) {
+    const WedgeCandidates *const cands, uint64_t *best_sse) {
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *const mbmi = xd->mi[0];
   (void)p0;
@@ -174,8 +184,8 @@ static int64_t pick_interinter_wedge(
                             : WEDGE_SIGN_SEARCH_BOTH;
 
   const int64_t rd =
-      pick_wedge(cpi, x, bsize, residual1, diff10, sign_mode, &wedge_sign,
-                 &wedge_index, &boundary_index, best_sse);
+      pick_wedge(cpi, x, bsize, residual1, diff10, sign_mode, cands,
+                 &wedge_sign, &wedge_index, &boundary_index, best_sse);
 
   mbmi->interinter_comp.wedge_sign = wedge_sign;
   mbmi->interinter_comp.wedge_index = wedge_index;
@@ -183,13 +193,12 @@ static int64_t pick_interinter_wedge(
   return rd;
 }
 
-static int64_t pick_interinter_seg(const AV2_COMP *const cpi,
-                                   MACROBLOCK *const x, const BLOCK_SIZE bsize,
-                                   const uint16_t *const p0,
-                                   const uint16_t *const p1,
-                                   const int16_t *const residual1,
-                                   const int16_t *const diff10,
-                                   uint64_t *best_sse) {
+static int64_t pick_interinter_seg(
+    const AV2_COMP *const cpi, MACROBLOCK *const x, const BLOCK_SIZE bsize,
+    const uint16_t *const p0, const uint16_t *const p1,
+    const int16_t *const residual1, const int16_t *const diff10,
+    const WedgeCandidates *const cands, uint64_t *best_sse) {
+  (void)cands;
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *const mbmi = xd->mi[0];
   const int bw = block_size_wide[bsize];
@@ -248,12 +257,22 @@ static int64_t pick_interintra_wedge(const AV2_COMP *const cpi,
 
   avm_highbd_subtract_block(bh, bw, diff10, bw, p1, bw, p0, bw, xd->bd);
 
+  if (cpi->sf.inter_sf.wedge_error_bound_thresh) {
+    int64_t sse[3];
+    av2_wedge_headroom_sse(residual1, diff10, 1 << num_pels_log2_lookup[bsize],
+                           sse);
+    const int64_t sse_better = AVMMIN(sse[0], sse[1]);
+    if (100 * sse[2] > cpi->sf.inter_sf.wedge_error_bound_thresh * sse_better) {
+      return INT64_MAX;
+    }
+  }
+
   int8_t wedge_index = -1;
   int8_t wedge_sign = 0;
   int8_t boundary_index = -1;
   uint64_t sse;
   const int64_t rd =
-      pick_wedge(cpi, x, bsize, residual1, diff10, WEDGE_SIGN_FIXED,
+      pick_wedge(cpi, x, bsize, residual1, diff10, WEDGE_SIGN_FIXED, NULL,
                  &wedge_sign, &wedge_index, &boundary_index, &sse);
 
   mbmi->interintra_wedge_index = wedge_index;
@@ -371,6 +390,7 @@ static AVM_INLINE int64_t compute_best_wedge_interintra(
                                               bw);
     int64_t rd =
         pick_interintra_wedge(cpi, x, bsize, intrapred, tmp_buf_, residual1);
+    if (rd == INT64_MAX) continue;
     const int rate_overhead = interintra_mode_cost[mode] +
                               get_wedge_cost(mbmi->interintra_wedge_index, x);
     const int64_t total_rd = rd + RDCOST(x->rdmult, rate_overhead, 0);
@@ -480,6 +500,7 @@ static int handle_wedge_inter_intra_mode(
   *best_rd = compute_best_wedge_interintra(
       cpi, mbmi, xd, x, interintra_mode_cost, orig_dst, intrapred, tmp_buf,
       &best_mode, &best_wedge_index, &best_boundary_index, bsize);
+  if (*best_rd == INT64_MAX) return 0;
   mbmi->interintra_mode = best_mode;
   mbmi->interintra_wedge_index = best_wedge_index;
   mbmi->wedge_boundary_index = best_boundary_index;
@@ -827,12 +848,47 @@ static int64_t masked_compound_type_rd(
       return INT64_MAX;
     }
   }
+  if (cpi->sf.inter_sf.wedge_error_bound_thresh &&
+      compound_type == COMPOUND_WEDGE) {
+    int64_t sse[3];
+    av2_wedge_headroom_sse(residual1, diff10, 1 << num_pels_log2_lookup[bsize],
+                           sse);
+    const int64_t sse_better = AVMMIN(sse[0], sse[1]);
+    if (100 * sse[2] > cpi->sf.inter_sf.wedge_error_bound_thresh * sse_better) {
+      *comp_model_rd_cur = INT64_MAX;
+      return INT64_MAX;
+    }
+  }
+  WedgeCandidates cands;
+  cands.num = 0;
+  if ((cpi->sf.inter_sf.wedge_mask_thresh ||
+       cpi->sf.inter_sf.wedge_num_candidates) &&
+      compound_type == COMPOUND_WEDGE) {
+    const int num_cand = cpi->sf.inter_sf.wedge_num_candidates;
+    int16_t s_buf[64 * 64];
+    int64_t sum_p0;
+    const int64_t sum_w = av2_wedge_pixel_weights(
+        residual1, diff10, block_size_wide[bsize] * block_size_high[bsize],
+        2 * (xd->bd - 8), s_buf, &sum_p0);
+    int mask_err = 0;
+    if (sum_w > 0) {
+      const int n = av2_wedge_select_candidates(
+          s_buf, sum_w, sum_p0, bsize,
+          num_cand > 0 ? num_cand : 2 * MAX_WEDGE_TYPES, cands.cand, &mask_err);
+      cands.num = num_cand > 0 ? n : 0;
+    }
+    if (sum_w == 0 || (cpi->sf.inter_sf.wedge_mask_thresh &&
+                       mask_err > cpi->sf.inter_sf.wedge_mask_thresh)) {
+      *comp_model_rd_cur = INT64_MAX;
+      return INT64_MAX;
+    }
+  }
   // Function pointer to pick the appropriate mask.
   // compound_type == COMPOUND_WEDGE, calls pick_interinter_wedge()
   // compound_type == COMPOUND_DIFFWTD, calls pick_interinter_seg()
   uint64_t cur_sse = UINT64_MAX;
   best_rd_cur = pick_interinter_mask[compound_type - COMPOUND_WEDGE](
-      cpi, x, bsize, pred0, pred1, residual1, diff10, &cur_sse);
+      cpi, x, bsize, pred0, pred1, residual1, diff10, &cands, &cur_sse);
   *comp_type_rate += get_interinter_compound_mask_rate(mbmi, x);
   best_rd_cur += RDCOST(x->rdmult, *comp_type_rate + rate_mv, 0);
   assert(cur_sse != UINT64_MAX);

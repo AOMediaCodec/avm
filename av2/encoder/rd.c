@@ -527,7 +527,7 @@ void av2_fill_mode_rates(AV2_COMMON *const cm, ModeCosts *mode_costs,
     av2_cost_tokens_from_cdf(mode_costs->wedge_dist_cost, fc->wedge_dist_cdf,
                              NUM_WEDGE_DIST, NULL);
     av2_cost_tokens_from_cdf(mode_costs->wedge_dist_cost2, fc->wedge_dist_cdf2,
-                             NUM_WEDGE_DIST, NULL);
+                             NUM_WEDGE_DIST - 1, NULL);
 
     for (i = 0; i < BLOCK_SIZE_GROUPS; ++i) {
       av2_cost_tokens_from_cdf(mode_costs->interintra_cost[i],
@@ -696,11 +696,11 @@ int av2_compute_rd_mult_based_on_qindex(const AV2_COMP *cpi, int qindex) {
        cpi->common.height != cpi->oxcf.frm_dim_cfg.height)) {
     int scale_q12 = av2_get_resize_rdmult_q12_hv(cpi->resize_scale_denom,
                                                  cpi->resize_scale_denom_v);
-    // In RESIZE_DYNAMIC_SUBGOP at fine-to-moderate QPs (q8 < 210), apply full
+    // In dynamic resize modes at fine-to-moderate QPs (q8 < 210), apply full
     // Parseval 1/sqrt(area_ratio) scaling (scale_q12^2 >> 12) for q8 <= 185 and
     // taper linearly back to scale_q12 by q8 = 210, preserving downscaled
     // detail without overspending syntax bits at coarse QPs.
-    if (cpi->oxcf.resize_cfg.resize_mode == RESIZE_DYNAMIC_SUBGOP &&
+    if (is_dynamic_resize_mode(cpi->oxcf.resize_cfg.resize_mode) &&
         cpi->resize_dyn_base_qindex > 0) {
       const int q8_base =
           cpi->resize_dyn_base_qindex -
@@ -776,6 +776,27 @@ int av2_scale_resized_lpf_rdmult(const AV2_COMP *cpi, int rdmult, int is_uv) {
     scaled = ROUND_POWER_OF_TWO_64(scaled * s_q12, 12);
   }
   return (int)AVMMAX(scaled, 1);
+}
+
+int64_t av2_scale_resized_txb_rdmult(const AV2_COMP *cpi, int64_t rdmult) {
+  if (rdmult <= 1 || cpi->resize_dyn_base_qindex <= 0 ||
+      !is_dynamic_resize_mode(cpi->oxcf.resize_cfg.resize_mode) ||
+      (cpi->resize_scale_denom <= SCALE_NUMERATOR &&
+       cpi->resize_scale_denom_v <= SCALE_NUMERATOR)) {
+    return rdmult;
+  }
+  const int q8_base =
+      cpi->resize_dyn_base_qindex -
+      ((int)cpi->common.seq_params.bit_depth - AVM_BITS_8) * MAXQ_OFFSET;
+  if (q8_base >= 235) return rdmult;
+  // 0.90 in Q12 (3686/4096) for q8_base <= 210, linearly ramped back to 1.0
+  // over [210, 235] so ultra-coarse QPs keep full coefficient rate discipline.
+  int scale_q12 = 3686;
+  if (q8_base > 210) {
+    scale_q12 += ((q8_base - 210) * (4096 - 3686)) / 25;
+  }
+  return clamp64(ROUND_POWER_OF_TWO_64(rdmult * scale_q12, 12), 1,
+                 (1LL << 32) - 1);
 }
 
 int av2_get_deltaq_offset(const AV2_COMP *cpi, int qindex, double beta) {
@@ -1295,6 +1316,7 @@ void av2_fill_coeff_costs(CoeffCosts *coeff_costs, FRAME_CONTEXT *fc,
 
 void fill_dv_costs(IntraBCMvCosts *dv_costs, const FRAME_CONTEXT *fc,
                    MvCosts *mv_costs) {
+  assert(dv_costs->dv_joint_shell_cost != NULL);
   // IntraBC only uses the precisions in av2_intraBc_precision_sets, so only
   // build the DV cost tables for those.
   for (int prec_idx = 0; prec_idx < av2_intraBc_precision_sets.num_precisions;
@@ -1330,9 +1352,7 @@ void fill_dv_costs(IntraBCMvCosts *dv_costs, const FRAME_CONTEXT *fc,
 
 void av2_fill_mv_costs(const FRAME_CONTEXT *fc, int integer_mv,
                        MvSubpelPrecision fr_mv_precision, MvCosts *mv_costs) {
-  int mb_precision_set = fr_mv_precision < MV_PRECISION_HALF_PEL
-                             ? 0
-                             : MV_PRECISION_ONE_EIGHTH_PEL - fr_mv_precision;
+  const int mb_precision_set = av2_get_mv_precision_set(fr_mv_precision);
   const PRECISION_SET *precision_def = &av2_mv_precision_sets[mb_precision_set];
   for (int precision_dx = precision_def->num_precisions - 1; precision_dx >= 0;
        precision_dx--) {
@@ -1366,6 +1386,7 @@ void av2_initialize_rd_consts(AV2_COMP *cpi) {
                       cm->features.fr_mv_precision, mv_costs);
 
   if (cm->features.allow_intrabc && !is_stat_generation_stage(cpi)) {
+    av2_alloc_dv_joint_shell_cost(cm, &cpi->td);
     fill_dv_costs(&x->dv_costs, cm->fc, mv_costs);
   }
 }

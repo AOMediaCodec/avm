@@ -11,12 +11,14 @@
  */
 
 #include <assert.h>
+#include <nmmintrin.h>
 #include <stdint.h>
 #include <string.h>
-#include <smmintrin.h>
+
+#include "config/avm_config.h"
+#include "config/av2_rtcd.h"
 
 #include "avm/avm_integer.h"
-#include "config/av2_rtcd.h"
 
 // Byte-boundary alignment issues
 #define ALIGN_SIZE 8
@@ -54,6 +56,84 @@ uint32_t av2_get_crc32c_value_sse4_2(void *crc_calculator, uint8_t *p,
   CALC_CRC(_mm_crc32_u16, crc, uint16_t, buf, len);
   CALC_CRC(_mm_crc32_u8, crc, uint8_t, buf, len);
   return (crc ^ 0xFFFFFFFF);
+}
+
+void av2_combine_block_hashes_sse4_2(void *crc_calculator, const uint32_t *top,
+                                     const uint32_t *bottom, uint32_t *dst,
+                                     int width, int sub_size) {
+  (void)crc_calculator;
+  assert(width >= 0);
+  if (width <= 0) return;
+  assert(sub_size > 0);
+  assert(top != NULL && bottom != NULL && dst != NULL);
+  assert(dst != top && dst != bottom);
+  assert(dst != top + sub_size && dst != bottom + sub_size);
+
+  const uint32_t *const top_right = top + sub_size;
+  const uint32_t *const bottom_right = bottom + sub_size;
+  int x = 0;
+#if ARCH_X86_64 && (defined(__x86_64__) || defined(_M_X64))
+  // Process 4 positions per iteration so independent 3-cycle CRC32 chains
+  // overlap and saturate the 1/cycle execution throughput.
+  for (; x + 4 <= width; x += 4) {
+    uint64_t c0 =
+        _mm_crc32_u64(0xFFFFFFFFu, top[x] | ((uint64_t)top_right[x] << 32));
+    uint64_t c1 = _mm_crc32_u64(
+        0xFFFFFFFFu, top[x + 1] | ((uint64_t)top_right[x + 1] << 32));
+    uint64_t c2 = _mm_crc32_u64(
+        0xFFFFFFFFu, top[x + 2] | ((uint64_t)top_right[x + 2] << 32));
+    uint64_t c3 = _mm_crc32_u64(
+        0xFFFFFFFFu, top[x + 3] | ((uint64_t)top_right[x + 3] << 32));
+    c0 = _mm_crc32_u64(c0, bottom[x] | ((uint64_t)bottom_right[x] << 32));
+    c1 = _mm_crc32_u64(c1,
+                       bottom[x + 1] | ((uint64_t)bottom_right[x + 1] << 32));
+    c2 = _mm_crc32_u64(c2,
+                       bottom[x + 2] | ((uint64_t)bottom_right[x + 2] << 32));
+    c3 = _mm_crc32_u64(c3,
+                       bottom[x + 3] | ((uint64_t)bottom_right[x + 3] << 32));
+    dst[x] = (uint32_t)c0 ^ 0xFFFFFFFFu;
+    dst[x + 1] = (uint32_t)c1 ^ 0xFFFFFFFFu;
+    dst[x + 2] = (uint32_t)c2 ^ 0xFFFFFFFFu;
+    dst[x + 3] = (uint32_t)c3 ^ 0xFFFFFFFFu;
+  }
+  for (; x < width; ++x) {
+    uint64_t crc =
+        _mm_crc32_u64(0xFFFFFFFFu, top[x] | ((uint64_t)top_right[x] << 32));
+    crc = _mm_crc32_u64(crc, bottom[x] | ((uint64_t)bottom_right[x] << 32));
+    dst[x] = (uint32_t)crc ^ 0xFFFFFFFFu;
+  }
+#else
+  for (; x + 4 <= width; x += 4) {
+    uint32_t c0 = _mm_crc32_u32(0xFFFFFFFFu, top[x]);
+    uint32_t c1 = _mm_crc32_u32(0xFFFFFFFFu, top[x + 1]);
+    uint32_t c2 = _mm_crc32_u32(0xFFFFFFFFu, top[x + 2]);
+    uint32_t c3 = _mm_crc32_u32(0xFFFFFFFFu, top[x + 3]);
+    c0 = _mm_crc32_u32(c0, top_right[x]);
+    c1 = _mm_crc32_u32(c1, top_right[x + 1]);
+    c2 = _mm_crc32_u32(c2, top_right[x + 2]);
+    c3 = _mm_crc32_u32(c3, top_right[x + 3]);
+    c0 = _mm_crc32_u32(c0, bottom[x]);
+    c1 = _mm_crc32_u32(c1, bottom[x + 1]);
+    c2 = _mm_crc32_u32(c2, bottom[x + 2]);
+    c3 = _mm_crc32_u32(c3, bottom[x + 3]);
+    c0 = _mm_crc32_u32(c0, bottom_right[x]);
+    c1 = _mm_crc32_u32(c1, bottom_right[x + 1]);
+    c2 = _mm_crc32_u32(c2, bottom_right[x + 2]);
+    c3 = _mm_crc32_u32(c3, bottom_right[x + 3]);
+    dst[x] = c0 ^ 0xFFFFFFFFu;
+    dst[x + 1] = c1 ^ 0xFFFFFFFFu;
+    dst[x + 2] = c2 ^ 0xFFFFFFFFu;
+    dst[x + 3] = c3 ^ 0xFFFFFFFFu;
+  }
+  for (; x < width; ++x) {
+    uint32_t crc = 0xFFFFFFFFu;
+    crc = _mm_crc32_u32(crc, top[x]);
+    crc = _mm_crc32_u32(crc, top_right[x]);
+    crc = _mm_crc32_u32(crc, bottom[x]);
+    crc = _mm_crc32_u32(crc, bottom_right[x]);
+    dst[x] = crc ^ 0xFFFFFFFFu;
+  }
+#endif
 }
 
 static AVM_INLINE uint32_t crc32c_u64_sse42(uint32_t crc, uint64_t v) {

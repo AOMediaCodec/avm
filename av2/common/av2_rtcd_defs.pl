@@ -312,10 +312,18 @@ if (avm_config("CONFIG_AV2_ENCODER") eq "yes") {
   specialize qw/av2_wedge_compute_delta_squares sse2 avx2/;
   add_proto qw/int64_t av2_wedge_init_delta_squares/, "int16_t *ds, const int16_t *r1, const int16_t *d, int N, int bd";
   specialize qw/av2_wedge_init_delta_squares avx2/;
+  add_proto qw/void av2_wedge_headroom_sse/, "const int16_t *residual1, const int16_t *diff10, int pels, int64_t *sse";
+  specialize qw/av2_wedge_headroom_sse avx2/;
+  add_proto qw/int64_t av2_wedge_pixel_weights/, "const int16_t *residual1, const int16_t *diff10, int pels, int shift, int16_t *s_buf, int64_t *sum_p0";
+  specialize qw/av2_wedge_pixel_weights avx2/;
+  add_proto qw/void av2_wedge_mask_dot/, "const int16_t *s_buf, const uint8_t *const *masks, int pels, int64_t *sum_p0_masks";
+  specialize qw/av2_wedge_mask_dot avx2/;
 
   # hash
   add_proto qw/uint32_t av2_get_crc32c_value/, "void *crc_calculator, uint8_t *p, size_t length";
   specialize qw/av2_get_crc32c_value sse4_2/;
+  add_proto qw/void av2_combine_block_hashes/, "void *crc_calculator, const uint32_t *top, const uint32_t *bottom, uint32_t *dst, int width, int sub_size";
+  specialize qw/av2_combine_block_hashes sse4_2 neon/;
   add_proto qw/uint64_t av2_tx_cache_hash/, "const int16_t *residual, int stride, int tx_w, int tx_h, int qindex, int txb_skip_ctx, int dc_sign_ctx";
   specialize qw/av2_tx_cache_hash sse4_2 neon/;
 

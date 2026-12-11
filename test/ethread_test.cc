@@ -473,6 +473,196 @@ AV2_INSTANTIATE_TEST_SUITE(AVxEncoderLrGdfThreadTest,
                            ::testing::Values(4, 5, 6), ::testing::Values(1),
                            ::testing::Values(1), ::testing::Values(0));
 
+// Checks that COST_UPD_TILE MV/IntraBC cost table copying in
+// prepare_enc_workers() gives bit-exact output across thread counts for both
+// tile-MT (1 vs 2 vs 4 threads) and row-MT (2 vs 4 threads).
+class AVxEncoderMvCostUpdTileThreadTest : public AVxEncoderLrGdfThreadTest {
+ protected:
+  void PreEncodeFrameHook(::libavm_test::VideoSource *video,
+                          ::libavm_test::Encoder *encoder) override {
+    if (!encoder_initialized_) {
+      encoder->Control(AV2E_SET_MV_COST_UPD_FREQ,
+                       static_cast<unsigned int>(COST_UPD_TILE));
+      encoder->Control(AV2E_SET_SUPERBLOCK_SIZE,
+                       static_cast<unsigned int>(AVM_SUPERBLOCK_SIZE_64X64));
+    }
+    AVxEncoderLrGdfThreadTest::PreEncodeFrameHook(video, encoder);
+  }
+
+  void DoMvCostUpdTileTest() {
+    ::libavm_test::YUVVideoSource video(
+        "desktop1.320_180.yuv", AVM_IMG_FMT_I420, 320, 180, 30, 1, 0, 4);
+    std::vector<size_t> ref_size_enc, size_enc_n;
+    std::vector<std::string> ref_md5_enc, md5_enc_n;
+    std::vector<std::string> ref_md5_dec, md5_dec_n;
+    const int ref_threads = row_mt_ ? 2 : 1;
+    ASSERT_NO_FATAL_FAILURE(EncodeWithThreads(
+        &video, ref_threads, &ref_size_enc, &ref_md5_enc, &ref_md5_dec));
+    ASSERT_FALSE(ref_md5_enc.empty());
+    for (int threads : { 2, 4 }) {
+      if (threads == ref_threads) continue;
+      ASSERT_NO_FATAL_FAILURE(EncodeWithThreads(&video, threads, &size_enc_n,
+                                                &md5_enc_n, &md5_dec_n));
+      ASSERT_EQ(ref_size_enc, size_enc_n) << "threads " << threads;
+      ASSERT_EQ(ref_md5_enc, md5_enc_n) << "threads " << threads;
+      ASSERT_EQ(ref_md5_dec, md5_dec_n) << "threads " << threads;
+    }
+  }
+};
+
+TEST_P(AVxEncoderMvCostUpdTileThreadTest, EncoderResultTest) {
+  DoMvCostUpdTileTest();
+}
+
+AV2_INSTANTIATE_TEST_SUITE(AVxEncoderMvCostUpdTileThreadTest,
+                           ::testing::Values(::libavm_test::kOnePassGood),
+                           ::testing::Values(6), ::testing::Values(1),
+                           ::testing::Values(0), ::testing::Values(0, 1));
+
+// Exercises the COST_UPD_TILE IntraBC dv_joint_shell_cost copy path in
+// prepare_enc_workers() in real-time screen-content mode.
+class AVxEncoderMvCostUpdTileRtThreadTest
+    : public AVxEncoderMvCostUpdTileThreadTest {
+ protected:
+  void SetUp() override {
+    ASSERT_EQ(AVM_CODEC_OK,
+              codec_->DefaultEncoderConfig(&cfg_, AVM_USAGE_REALTIME));
+    SetMode(encoding_mode_);
+    cfg_.g_usage = AVM_USAGE_REALTIME;
+    cfg_.g_lag_in_frames = 0;
+    cfg_.rc_end_usage = AVM_Q;
+    cfg_.enable_tcq = 0;
+  }
+
+  void PreEncodeFrameHook(::libavm_test::VideoSource * /*video*/,
+                          ::libavm_test::Encoder *encoder) override {
+    if (!encoder_initialized_) {
+      SetTileSize(encoder);
+      encoder->Control(AVME_SET_CPUUSED, set_cpu_used_);
+      encoder->Control(AV2E_SET_ROW_MT, row_mt_);
+      encoder->Control(AVME_SET_QP, 210);
+      encoder->Control(AV2E_SET_MV_COST_UPD_FREQ,
+                       static_cast<unsigned int>(COST_UPD_TILE));
+      encoder->Control(AV2E_SET_SUPERBLOCK_SIZE,
+                       static_cast<unsigned int>(AVM_SUPERBLOCK_SIZE_64X64));
+      encoder->Control(AV2E_SET_TUNE_CONTENT, AVM_CONTENT_SCREEN);
+      encoder->Control(AV2E_SET_ENABLE_INTRABC, 1);
+      encoder_initialized_ = true;
+    }
+  }
+};
+
+TEST_P(AVxEncoderMvCostUpdTileRtThreadTest, EncoderResultTest) {
+  DoMvCostUpdTileTest();
+}
+
+AV2_INSTANTIATE_TEST_SUITE(AVxEncoderMvCostUpdTileRtThreadTest,
+                           ::testing::Values(::libavm_test::kOnePassGood),
+                           ::testing::Values(7), ::testing::Values(1),
+                           ::testing::Values(0), ::testing::Values(0));
+
+// Synthetic 1088x1088 natural-like moving pattern for testing
+// SIMPLE_MOTION_DATA_TREE state isolation across superblocks and into
+// subsequent keyframes at speed >= 4 without external test vectors.
+class Synthetic1080pSmsVideoSource : public ::libavm_test::DummyVideoSource {
+ public:
+  static constexpr unsigned int kWidth = 1088;
+  static constexpr unsigned int kHeight = 1088;
+  static constexpr unsigned int kFrames = 4;
+
+  Synthetic1080pSmsVideoSource() {
+    SetSize(kWidth, kHeight);
+    set_limit(kFrames);
+  }
+
+  ~Synthetic1080pSmsVideoSource() override {}
+
+ protected:
+  void FillFrame() override {
+    if (img_ == nullptr) return;
+    uint8_t *const y_plane = img_->planes[AVM_PLANE_Y];
+    const int y_stride = img_->stride[AVM_PLANE_Y];
+    // Vary spatial complexity across tiles so different worker threads leave
+    // distinct SMS probabilities in their per-thread trees if not reset.
+    for (unsigned int r = 0; r < height_; ++r) {
+      for (unsigned int c = 0; c < width_; ++c) {
+        const unsigned int x = c + frame_ * 11u;
+        const unsigned int y = r + frame_ * 7u;
+        unsigned int v;
+        if (c < width_ / 2) {
+          // Smooth slowly-varying gradient on the left tiles.
+          v = 96u + ((x + y) >> 4) % 48u;
+        } else {
+          // High-contrast moving geometric edges on the right tiles so inter
+          // frames populate SMS and keyframes split into rectangular blocks.
+          const unsigned int band_h = ((y / 24u) & 1u) ? 180u : 52u;
+          const unsigned int band_v = ((x / 32u) & 1u) ? 28u : 0u;
+          const unsigned int noise = ((x * 37u + y * 53u) >> 3) & 31u;
+          v = band_h + band_v + noise;
+        }
+        y_plane[r * y_stride + c] = static_cast<uint8_t>(v & 0xffu);
+      }
+    }
+    for (int plane = AVM_PLANE_U; plane <= AVM_PLANE_V; ++plane) {
+      uint8_t *const p = img_->planes[plane];
+      const int stride = img_->stride[plane];
+      const unsigned int ch = (height_ + 1) >> 1;
+      const unsigned int cw = (width_ + 1) >> 1;
+      for (unsigned int r = 0; r < ch; ++r) {
+        memset(p + r * stride, 128, cw);
+      }
+    }
+  }
+};
+
+// Verifies thread-count invariance (1 vs 4 threads) at speed >= 4 on >= 1080p
+// frames spanning an inter-to-keyframe transition, where stale per-thread
+// SIMPLE_MOTION_DATA_TREE valid flags would otherwise leak across superblocks
+// and into the second keyframe.
+class AVxEncoderSmsResetThreadTest : public AVxEncoderLrGdfThreadTest {
+ protected:
+  void SetUp() override {
+    AVxEncoderLrGdfThreadTest::SetUp();
+    cfg_.g_lag_in_frames = 0;
+    cfg_.kf_mode = AVM_KF_AUTO;
+    cfg_.kf_min_dist = 3;
+    cfg_.kf_max_dist = 3;
+  }
+
+  void PreEncodeFrameHook(::libavm_test::VideoSource *video,
+                          ::libavm_test::Encoder *encoder) override {
+    const bool first = !encoder_initialized_;
+    AVxEncoderLrGdfThreadTest::PreEncodeFrameHook(video, encoder);
+    if (first) {
+      encoder->Control(AV2E_SET_TUNE_CONTENT, AVM_CONTENT_DEFAULT);
+      encoder->Control(AV2E_SET_FORCE_VIDEO_MODE, 1);
+      encoder->Control(AVME_SET_QP, 150);
+    }
+  }
+
+  void DoSmsResetTest() {
+    Synthetic1080pSmsVideoSource video;
+    std::vector<size_t> size_enc_1, size_enc_4;
+    std::vector<std::string> md5_enc_1, md5_enc_4;
+    std::vector<std::string> md5_dec_1, md5_dec_4;
+    ASSERT_NO_FATAL_FAILURE(
+        EncodeWithThreads(&video, 1, &size_enc_1, &md5_enc_1, &md5_dec_1));
+    ASSERT_EQ(size_enc_1.size(), Synthetic1080pSmsVideoSource::kFrames);
+    ASSERT_NO_FATAL_FAILURE(
+        EncodeWithThreads(&video, 4, &size_enc_4, &md5_enc_4, &md5_dec_4));
+    ASSERT_EQ(size_enc_1, size_enc_4);
+    ASSERT_EQ(md5_enc_1, md5_enc_4);
+    ASSERT_EQ(md5_dec_1, md5_dec_4);
+  }
+};
+
+TEST_P(AVxEncoderSmsResetThreadTest, EncoderResultTest) { DoSmsResetTest(); }
+
+AV2_INSTANTIATE_TEST_SUITE(AVxEncoderSmsResetThreadTest,
+                           ::testing::Values(::libavm_test::kOnePassGood),
+                           ::testing::Values(5), ::testing::Values(2),
+                           ::testing::Values(0), ::testing::Values(0));
+
 // Test cpu_used 0, 1, 3 and 5.
 AV2_INSTANTIATE_TEST_SUITE(AVxEncoderThreadTestLarge,
                            ::testing::Values(::libavm_test::kTwoPassGood,

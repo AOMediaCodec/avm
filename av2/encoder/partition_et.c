@@ -200,9 +200,10 @@ static void compute_partition_et_features(
            parent_partition == PARTITION_VERT_4B;
   // Simple-motion-search results when the speed preset computed them.
   {
-    const int sms_none = sms_tree && sms_tree->sms_none_valid;
-    const int sms_rect = sms_tree && sms_tree->sms_rect_valid;
-    const int sms_uni = sms_tree && sms_tree->sms_unified_valid;
+    const int use_sms = av2_use_simple_motion_search(cpi);
+    const int sms_none = use_sms && sms_tree && sms_tree->sms_none_valid;
+    const int sms_rect = use_sms && sms_tree && sms_tree->sms_rect_valid;
+    const int sms_uni = use_sms && sms_tree && sms_tree->sms_unified_valid;
     f[k++] = (float)sms_none;
     f[k++] = sms_none ? log1pf((float)sms_tree->sms_none_feat[0] / area) : 0.0f;
     f[k++] = sms_none ? log1pf((float)sms_tree->sms_none_feat[1] / area) : 0.0f;
