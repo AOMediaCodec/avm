@@ -118,13 +118,20 @@ class NonRdOptTest : public ::testing::Test {
         EXPECT_GT(rd_stats.sse, 0);
       }
       EXPECT_EQ(skippable, expect_skip ? 1 : 0);
-      for (int i = 0; i < num_4x4_blk; ++i) {
-        EXPECT_EQ(is_blk_skip(blk_skip, i), expect_skip ? 1 : 0);
-      }
-      for (int i = num_4x4_blk; i < MAX_MIB_SIZE * MAX_MIB_SIZE; ++i) {
-        ASSERT_EQ(blk_skip[i], blk_skip_sentinel)
-            << "blk_skip overwritten past num_4x4_blk=" << num_4x4_blk
-            << " at index " << i;
+      if (tx_type == IDTX) {
+        for (int i = 0; i < num_4x4_blk; ++i) {
+          EXPECT_EQ(is_blk_skip(blk_skip, i), expect_skip ? 1 : 0);
+        }
+        for (int i = num_4x4_blk; i < MAX_MIB_SIZE * MAX_MIB_SIZE; ++i) {
+          ASSERT_EQ(blk_skip[i], blk_skip_sentinel)
+              << "blk_skip overwritten past num_4x4_blk=" << num_4x4_blk
+              << " at index " << i;
+        }
+      } else {
+        for (int i = 0; i < MAX_MIB_SIZE * MAX_MIB_SIZE; ++i) {
+          ASSERT_EQ(blk_skip[i], blk_skip_sentinel)
+              << "blk_skip modified for DCT_DCT at index " << i;
+        }
       }
     }
   }
@@ -153,8 +160,8 @@ TEST(NonRdOptClampTest, ClampYrdTxSizePreservesRectangularTransforms) {
 
 // Verify av2_block_yrd() across all block sizes up to 64x64 with Hadamard
 // square transforms (both aligned and oversized/unaligned) and rectangular
-// transforms: never read stale src_diff past bw * bh or write blk_skip past
-// num_4x4_blk.
+// transforms: never read stale src_diff past bw * bh, leave blk_skip untouched
+// for DCT_DCT, and never write blk_skip past num_4x4_blk for IDTX.
 TEST_F(NonRdOptTest, BlockYrdBoundsAndFallback) {
   for (int bs = 0; bs < BLOCK_SIZES_ALL; ++bs) {
     const auto bsize = static_cast<BLOCK_SIZE>(bs);
