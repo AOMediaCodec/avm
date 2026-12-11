@@ -746,7 +746,7 @@ int av2_compute_rd_mult(const AV2_COMP *cpi, int qindex) {
     const GF_GROUP *const gf_group = &cpi->gf_group;
     const int boost_index = AVMMIN(15, (cpi->rc.gfu_boost / 100));
     const int layer_depth = AVMMIN(gf_group->layer_depth[gf_group->index],
-                                   cpi->oxcf.rc_cfg.mode == AVM_Q ? 5 : 6);
+                                   AVMMIN(gf_group->max_layer_depth, 6));
 
     rdmult = (rdmult * rd_layer_depth_factor[layer_depth]) >> 7;
     const int rbf = get_rd_boost_factor(cpi, boost_index);
@@ -829,8 +829,7 @@ int av2_get_deltaq_offset(const AV2_COMP *cpi, int qindex, double beta) {
   int orig_qindex = qindex;
   const int max_qindex =
       MAXQ_FOR_GIVEN_BIT_DEPTH(cpi->common.seq_params.bit_depth);
-  const int min_qindex =
-      (cpi->oxcf.rc_cfg.mode != AVM_Q && orig_qindex > 0) ? 1 : 0;
+  const int min_qindex = (orig_qindex > 0) ? 1 : 0;
   if (newq < q && qindex > min_qindex) {
     do {
       qindex--;
@@ -890,7 +889,7 @@ int av2_get_adaptive_rdmult(const AV2_COMP *cpi, double beta) {
     const int boost_index = AVMMIN(15, (cpi->rc.gfu_boost / 100));
 
     const int layer_depth = AVMMIN(gf_group->layer_depth[gf_group->index],
-                                   cpi->oxcf.rc_cfg.mode == AVM_Q ? 5 : 6);
+                                   AVMMIN(gf_group->max_layer_depth, 6));
     rdmult = (rdmult * rd_layer_depth_factor[layer_depth]) >> 7;
     const int rbf = get_rd_boost_factor(cpi, boost_index);
     rdmult += ((rdmult * rbf) >> 7);
