@@ -10,10 +10,11 @@
  * aomedia.org/license/patent-license/.
  */
 
-#include <string.h>
 #include <limits.h>
 #include <stdio.h>
+#include <string.h>
 #include <tuple>
+#include <vector>
 
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
 
@@ -2921,6 +2922,79 @@ const SadMxNx4Param x4d_avx2_tests[] = {
   make_tuple(32, 4, &avm_highbd_sad32x4x4d_avx2, 12),
 };
 INSTANTIATE_TEST_SUITE_P(AVX2, SADx4Test, ::testing::ValuesIn(x4d_avx2_tests));
+
+#if CONFIG_AV2_ENCODER
+TEST(AVMHighbdSadHorizTest, MatchesRefAndZeroOOB) {
+  ACMRandom rnd(ACMRandom::DeterministicSeed());
+  const int widths[] = { 4, 8, 16, 32, 64, 128, 256 };
+  const int heights[] = { 2, 4, 8, 16, 32, 64, 128, 256 };
+  const int bds[] = { 8, 10, 12 };
+
+  for (int bd : bds) {
+    const uint16_t max_val = static_cast<uint16_t>((1 << bd) - 1);
+    for (int w : widths) {
+      for (int h : heights) {
+        if ((w >= 128 || h >= 128) && h != w && h != 64 && w != 64) continue;
+        for (int stride_mult : { 1, 2 }) {
+          const int src_stride = w * stride_mult;
+          const int ref_stride_x8 = (w + 7) * stride_mult;
+          const int ref_stride_x4 = (w + 3) * stride_mult;
+          // Exact allocation size (no extra right padding on final row).
+          std::vector<uint16_t> src((h - 1) * src_stride + w);
+          std::vector<uint16_t> ref_x8((h - 1) * ref_stride_x8 + w + 7);
+          std::vector<uint16_t> ref_x4((h - 1) * ref_stride_x4 + w + 3);
+
+          for (int pattern = 0; pattern < 3; ++pattern) {
+            if (pattern == 0) {
+              std::fill(src.begin(), src.end(), 0);
+              std::fill(ref_x8.begin(), ref_x8.end(), max_val);
+              std::fill(ref_x4.begin(), ref_x4.end(), max_val);
+            } else if (pattern == 1) {
+              std::fill(src.begin(), src.end(), max_val);
+              std::fill(ref_x8.begin(), ref_x8.end(), 0);
+              std::fill(ref_x4.begin(), ref_x4.end(), 0);
+            } else {
+              for (auto &v : src) v = rnd.Rand16() & max_val;
+              for (auto &v : ref_x8) v = rnd.Rand16() & max_val;
+              for (auto &v : ref_x4) v = rnd.Rand16() & max_val;
+            }
+
+            uint32_t sads_ref8[8] = {}, sads_avx8[8] = {};
+            const uint32_t min_ref8 =
+                avm_highbd_sad_horiz_x8_c(src.data(), src_stride, ref_x8.data(),
+                                          ref_stride_x8, w, h, sads_ref8);
+            uint32_t min_avx8 = 0;
+            ASM_REGISTER_STATE_CHECK(min_avx8 = avm_highbd_sad_horiz_x8_avx2(
+                                         src.data(), src_stride, ref_x8.data(),
+                                         ref_stride_x8, w, h, sads_avx8));
+            EXPECT_EQ(min_avx8, min_ref8)
+                << "x8 bd=" << bd << " " << w << "x" << h;
+            for (int d = 0; d < 8; ++d) {
+              EXPECT_EQ(sads_avx8[d], sads_ref8[d])
+                  << "x8 d=" << d << " bd=" << bd << " " << w << "x" << h;
+            }
+
+            uint32_t sads_ref4[4] = {}, sads_avx4[4] = {};
+            const uint32_t min_ref4 =
+                avm_highbd_sad_horiz_x4_c(src.data(), src_stride, ref_x4.data(),
+                                          ref_stride_x4, w, h, sads_ref4);
+            uint32_t min_avx4 = 0;
+            ASM_REGISTER_STATE_CHECK(min_avx4 = avm_highbd_sad_horiz_x4_avx2(
+                                         src.data(), src_stride, ref_x4.data(),
+                                         ref_stride_x4, w, h, sads_avx4));
+            EXPECT_EQ(min_avx4, min_ref4)
+                << "x4 bd=" << bd << " " << w << "x" << h;
+            for (int d = 0; d < 4; ++d) {
+              EXPECT_EQ(sads_avx4[d], sads_ref4[d])
+                  << "x4 d=" << d << " bd=" << bd << " " << w << "x" << h;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+#endif  // CONFIG_AV2_ENCODER
 #endif  // HAVE_AVX2
 
 #if HAVE_NEON
