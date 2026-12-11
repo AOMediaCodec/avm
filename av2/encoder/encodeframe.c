@@ -468,9 +468,7 @@ static AVM_INLINE void adjust_rdmult_tpl_model(AV2_COMP *cpi, MACROBLOCK *x,
     const int dr =
         av2_get_rdmult_delta(cpi, sb_size, mi_row, mi_col, orig_rdmult);
     x->rdmult = dr;
-    if (cpi->oxcf.rc_cfg.mode != AVM_Q) {
-      av2_set_error_per_bit(&x->mv_costs, dr);
-    }
+    av2_set_error_per_bit(&x->mv_costs, dr);
   }
 }
 

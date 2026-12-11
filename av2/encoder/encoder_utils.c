@@ -362,7 +362,7 @@ static void process_tpl_stats_frame(AV2_COMP *cpi) {
         // receives its true R-D share. Avoid lowering allocations downward
         // because AV2's 200.0 / r0 constant under-estimates high-motion priors.
         const FRAME_UPDATE_TYPE ut = gf_group->update_type[gf_group->index];
-        if (is_stat_consumption_stage(cpi) && cpi->oxcf.rc_cfg.mode != AVM_Q &&
+        if (is_stat_consumption_stage(cpi) &&
             (ut == ARF_UPDATE || ut == GF_UPDATE) &&
             cpi->rc.gf_group_bits > 0 && cpi->rc.gfu_boost > prior_gfu_boost) {
           const int is_kf_gop = (gf_group->update_type[0] == KF_UPDATE ||
@@ -391,8 +391,7 @@ void av2_set_size_dependent_vars(AV2_COMP *cpi, int *q, int *bottom_index,
       is_frame_tpl_eligible(gf_group, gf_group->index)) {
     process_tpl_stats_frame(cpi);
     av2_tpl_rdmult_setup(cpi);
-  } else if (cpi->oxcf.rc_cfg.mode != AVM_Q &&
-             cpi->oxcf.algo_cfg.enable_tpl_model &&
+  } else if (cpi->oxcf.algo_cfg.enable_tpl_model &&
              cpi->oxcf.q_cfg.deltaq_mode == DELTA_Q_OBJECTIVE &&
              cpi->oxcf.q_cfg.aq_mode == NO_AQ &&
              gf_group->index < MAX_TPL_FRAME_IDX &&

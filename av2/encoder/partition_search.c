@@ -445,8 +445,7 @@ void setup_block_rdmult(const AV2_COMP *const cpi, MACROBLOCK *const x,
   if (cm->delta_q_info.delta_q_present_flag) {
     x->rdmult =
         av2_get_hier_tpl_rdmult(cpi, x, bsize, mi_row, mi_col, x->rdmult);
-  } else if (cpi->oxcf.rc_cfg.mode != AVM_Q &&
-             cpi->oxcf.algo_cfg.enable_tpl_model &&
+  } else if (cpi->oxcf.algo_cfg.enable_tpl_model &&
              cpi->oxcf.q_cfg.deltaq_mode == DELTA_Q_OBJECTIVE &&
              cpi->oxcf.q_cfg.aq_mode == NO_AQ &&
              cpi->gf_group.index < MAX_TPL_FRAME_IDX &&

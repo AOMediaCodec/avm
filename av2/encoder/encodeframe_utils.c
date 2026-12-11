@@ -94,8 +94,7 @@ int av2_get_hier_tpl_rdmult(const AV2_COMP *const cpi, MACROBLOCK *const x,
   if (tpl_idx >= MAX_TPL_FRAME_IDX) return deltaq_rdmult;
   const TplDepFrame *tpl_frame = &cpi->tpl_data.tpl_frame[tpl_idx];
   if (tpl_frame->is_valid == 0) return deltaq_rdmult;
-  const int is_intl_arf = (cpi->oxcf.rc_cfg.mode != AVM_Q &&
-                           !cm->delta_q_info.delta_q_present_flag &&
+  const int is_intl_arf = (!cm->delta_q_info.delta_q_present_flag &&
                            gf_group->update_type[tpl_idx] == INTNL_ARF_UPDATE);
   if (!is_frame_tpl_eligible(gf_group, tpl_idx) && !is_intl_arf)
     return deltaq_rdmult;
@@ -1143,8 +1142,7 @@ int av2_get_q_for_deltaq_objective(AV2_COMP *const cpi, BLOCK_SIZE bsize,
   int qindex = cm->quant_params.base_qindex + offset;
 
   qindex = AVMMIN(qindex, MAXQ_FOR_GIVEN_BIT_DEPTH(cm->seq_params.bit_depth));
-  qindex = AVMMAX(
-      qindex, (cpi->oxcf.rc_cfg.mode != AVM_Q && base_qindex > 0) ? 1 : MINQ);
+  qindex = AVMMAX(qindex, base_qindex > 0 ? 1 : MINQ);
 
   return qindex;
 }
