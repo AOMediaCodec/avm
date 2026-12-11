@@ -11,11 +11,15 @@
  */
 
 #include <cstdint>
+#include <cstring>
+#include <memory>
 
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
 
 #include "av2/common/enums.h"
+#include "av2/encoder/encoder.h"
 #include "av2/encoder/partition_strategy.h"
+#include "av2/encoder/speed_features.h"
 #include "avm_mem/avm_mem.h"
 
 // The simple motion search buffers are reset lazily: a reset only bumps a
@@ -169,6 +173,105 @@ TEST_F(SmsLazyResetTest, CountersAdvanceIndependently) {
   av2_reset_sms_cross_pass_state(bufs_);
   EXPECT_EQ(bufs_->cur_gen, gen + 1);
   EXPECT_EQ(bufs_->cur_xgen, xgen + 1);
+}
+
+struct AvmFreeDeleter {
+  void operator()(AV2_COMP *ptr) const { avm_free(ptr); }
+};
+
+std::unique_ptr<AV2_COMP, AvmFreeDeleter> MakeZeroedCpi() {
+  void *const mem = avm_memalign(alignof(AV2_COMP), sizeof(AV2_COMP));
+  if (mem != nullptr) {
+    std::memset(mem, 0, sizeof(AV2_COMP));
+  }
+  return std::unique_ptr<AV2_COMP, AvmFreeDeleter>(
+      static_cast<AV2_COMP *>(mem));
+}
+
+TEST(UseSimpleMotionSearchTest, RequiresSearchPartitionAndNonSkippableInter) {
+  auto cpi = MakeZeroedCpi();
+  ASSERT_NE(cpi, nullptr);
+  PARTITION_SPEED_FEATURES *const part_sf = &cpi->sf.part_sf;
+
+  cpi->common.current_frame.frame_type = INTER_FRAME;
+  part_sf->partition_search_type = SEARCH_PARTITION;
+  cpi->partition_search_skippable_frame = 0;
+  EXPECT_EQ(av2_use_simple_motion_search(cpi.get()), 0);
+
+  int *const sms_flags[] = {
+    &part_sf->simple_motion_search_split,
+    &part_sf->simple_motion_search_early_term_none,
+    &part_sf->ml_early_term_after_part_split_level,
+    &part_sf->sms_unified_prune_horz,
+    &part_sf->sms_unified_prune_vert,
+  };
+
+  for (int *flag : sms_flags) {
+    *flag = 1;
+
+    cpi->common.current_frame.frame_type = INTER_FRAME;
+    part_sf->partition_search_type = SEARCH_PARTITION;
+    cpi->partition_search_skippable_frame = 0;
+    EXPECT_NE(av2_use_simple_motion_search(cpi.get()), 0);
+
+    part_sf->partition_search_type = VAR_BASED_PARTITION;
+    EXPECT_EQ(av2_use_simple_motion_search(cpi.get()), 0);
+
+    part_sf->partition_search_type = FIXED_PARTITION;
+    EXPECT_EQ(av2_use_simple_motion_search(cpi.get()), 0);
+
+    part_sf->partition_search_type = SEARCH_PARTITION;
+    cpi->partition_search_skippable_frame = 1;
+    EXPECT_EQ(av2_use_simple_motion_search(cpi.get()), 0);
+
+    cpi->partition_search_skippable_frame = 0;
+    cpi->common.current_frame.frame_type = KEY_FRAME;
+    EXPECT_EQ(av2_use_simple_motion_search(cpi.get()), 0);
+
+    cpi->common.current_frame.frame_type = INTRA_ONLY_FRAME;
+    EXPECT_EQ(av2_use_simple_motion_search(cpi.get()), 0);
+
+    *flag = 0;
+  }
+}
+
+TEST(UseSimpleMotionSearchTest, RealtimeSpeedsDisableSimpleMotionSearch) {
+  auto cpi = MakeZeroedCpi();
+  ASSERT_NE(cpi, nullptr);
+
+  cpi->oxcf.mode = REALTIME;
+  cpi->common.current_frame.frame_type = INTER_FRAME;
+  cpi->common.width = 3840;
+  cpi->common.height = 2160;
+  cpi->common.seq_params.bit_depth = AVM_BITS_8;
+  cpi->common.quant_params.base_qindex = 128;
+  cpi->seq_params_locked = 1;
+
+  for (int speed : { 6, 7, 8, 9 }) {
+    cpi->speed = speed;
+    cpi->oxcf.speed = speed;
+    av2_set_speed_features_framesize_independent(cpi.get(), speed);
+    av2_set_speed_features_framesize_dependent(cpi.get(), speed);
+    av2_set_speed_features_qindex_dependent(cpi.get(), speed);
+    EXPECT_EQ(cpi->sf.part_sf.partition_search_type, VAR_BASED_PARTITION);
+    EXPECT_EQ(cpi->sf.part_sf.simple_motion_search_split, 0);
+    EXPECT_EQ(cpi->sf.part_sf.simple_motion_search_early_term_none, 0);
+    EXPECT_EQ(cpi->sf.part_sf.ml_early_term_after_part_split_level, 0);
+    EXPECT_EQ(cpi->sf.part_sf.dry_pass_simple_motion_search_split, 0);
+    EXPECT_EQ(cpi->sf.part_sf.sms_unified_prune_horz, 0);
+    EXPECT_EQ(cpi->sf.part_sf.sms_unified_prune_vert, 0);
+    EXPECT_EQ(av2_use_simple_motion_search(cpi.get()), 0);
+  }
+
+  // GOOD mode uses SEARCH_PARTITION and keeps SMS enabled on inter frames.
+  cpi->oxcf.mode = GOOD;
+  cpi->speed = 5;
+  cpi->oxcf.speed = 5;
+  av2_set_speed_features_framesize_independent(cpi.get(), 5);
+  av2_set_speed_features_framesize_dependent(cpi.get(), 5);
+  av2_set_speed_features_qindex_dependent(cpi.get(), 5);
+  EXPECT_EQ(cpi->sf.part_sf.partition_search_type, SEARCH_PARTITION);
+  EXPECT_NE(av2_use_simple_motion_search(cpi.get()), 0);
 }
 
 }  // namespace

@@ -1235,6 +1235,15 @@ static void set_rt_speed_features_framesize_independent(
     sf->mv_sf.search_method = DIAMOND;
     sf->part_sf.partition_pruning_with_mlp = 0;
     sf->part_sf.partition_search_type = VAR_BASED_PARTITION;
+    // Clear all SMS partition-pruning flags (including those inherited from
+    // set_good_speed_features_framesize_independent()). VAR_BASED_PARTITION
+    // never runs recursive RD partition search, so clearing them is bit-exact.
+    sf->part_sf.simple_motion_search_split = 0;
+    sf->part_sf.simple_motion_search_early_term_none = 0;
+    sf->part_sf.ml_early_term_after_part_split_level = 0;
+    sf->part_sf.dry_pass_simple_motion_search_split = 0;
+    sf->part_sf.sms_unified_prune_horz = 0;
+    sf->part_sf.sms_unified_prune_vert = 0;
     sf->rd_sf.disable_tcq = true;
     sf->rd_sf.tx_domain_dist_thres_level = 1;
     sf->rt_sf.use_nonrd_partition = 1;
