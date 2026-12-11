@@ -11,6 +11,7 @@
  */
 
 #include <assert.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -28,24 +29,162 @@
 #include "av2/encoder/rdopt.h"
 #include "av2/encoder/tokenize.h"
 
-// Chooses a palette token index for each pixel in the block, and determines
-// whether or not to use line flags. Optionally can return the estimated cost
-// for decisions or update the CDF for final encoding..
-static int cost_and_tokenize_map(Av2ColorMapParam *param, TokenExtra **t,
-                                 int plane, int calc_rate, int allow_update_cdf,
-                                 FRAME_COUNTS *counts, int direction) {
+// Fast rate-only palette color map costing for horizontal (direction == 0)
+// or vertical (direction == 1) scan with early exit at max_rate.
+// Early exit relies on all symbol costs in identity_row_cost and color_cost
+// being non-negative (true for av2_cost_tokens_from_cdf(), which is > 0).
+static int cost_color_map_fast(const Av2ColorMapParam *param, int direction,
+                               int max_rate) {
+  const uint8_t *const color_map = param->color_map;
+  const int(*const row_cost)[3] = *param->identity_row_cost;
+  const int num_colors = param->n_colors;
+  assert(num_colors >= PALETTE_MIN_SIZE && num_colors <= PALETTE_MAX_SIZE);
+  const int palette_size_idx = num_colors - PALETTE_MIN_SIZE;
+  const int(*const c_cost)[PALETTE_COLORS] =
+      (*param->color_cost)[palette_size_idx];
+  const int stride = param->plane_width;
+  const int rows = param->rows;
+  const int cols = param->cols;
+  assert(rows > 0 && cols > 0);
+  assert(stride >= cols && param->plane_height >= rows);
+  int this_rate = 0;
+
+  if (param->plane_width < 64 && param->plane_height < 64) {
+    this_rate += av2_cost_literal(1);  // direction_cost
+  }
+
+  int prev_identity_row_flag = 0;
+  if (!direction) {
+    for (int y = 0; y < rows; ++y) {
+      const uint8_t *const cur_row = color_map + y * stride;
+      const uint8_t *const prev_row = (y > 0) ? cur_row - stride : NULL;
+      int identity_row_flag;
+      if (y > 0 && memcmp(prev_row, cur_row, cols) == 0) {
+        identity_row_flag = 2;
+      } else {
+        identity_row_flag = 1;
+        const uint8_t first = cur_row[0];
+        for (int x = 1; x < cols; ++x) {
+          if (cur_row[x] != first) {
+            identity_row_flag = 0;
+            break;
+          }
+        }
+      }
+      const int ctx = (y == 0) ? 3 : prev_identity_row_flag;
+      this_rate += row_cost[ctx][identity_row_flag];
+      if (identity_row_flag == 1) {
+        if (y > 0) {
+          const int idx =
+              av2_get_palette_color_idx_border(prev_row[0], cur_row[0]);
+          assert(idx >= 0 && idx < num_colors);
+          this_rate += c_cost[0][idx];
+        }
+      } else if (identity_row_flag == 0) {
+        if (y == 0) {
+          int left = cur_row[0];
+          for (int x = 1; x < cols; ++x) {
+            const int cur = cur_row[x];
+            const int idx = av2_get_palette_color_idx_border(left, cur);
+            assert(idx >= 0 && idx < num_colors);
+            this_rate += c_cost[0][idx];
+            left = cur;
+          }
+        } else {
+          int n0 = cur_row[0];
+          int n1 = prev_row[0];
+          const int first_idx = av2_get_palette_color_idx_border(n1, n0);
+          assert(first_idx >= 0 && first_idx < num_colors);
+          this_rate += c_cost[0][first_idx];
+          for (int x = 1; x < cols; ++x) {
+            const int cur = cur_row[x];
+            const int n2 = prev_row[x];
+            int color_new_idx;
+            const int color_ctx = av2_get_palette_color_ctx_interior(
+                n0, n1, n2, cur, &color_new_idx);
+            assert(color_new_idx >= 0 && color_new_idx < num_colors);
+            this_rate += c_cost[color_ctx][color_new_idx];
+            n0 = cur;
+            n1 = n2;
+          }
+        }
+      }
+      if (this_rate >= max_rate) return this_rate;
+      prev_identity_row_flag = identity_row_flag;
+    }
+  } else {
+    for (int x = 0; x < cols; ++x) {
+      int is_copy = (x > 0);
+      int is_const = 1;
+      const uint8_t first = color_map[x];
+      const uint8_t *row = color_map;
+      for (int y = 0; y < rows; ++y, row += stride) {
+        const uint8_t val = row[x];
+        if (is_copy && row[x - 1] != val) is_copy = 0;
+        if (is_const && val != first) is_const = 0;
+        if (!is_copy && !is_const) break;
+      }
+      const int identity_row_flag = is_copy ? 2 : is_const;
+      const int ctx = (x == 0) ? 3 : prev_identity_row_flag;
+      this_rate += row_cost[ctx][identity_row_flag];
+      if (identity_row_flag == 1) {
+        if (x > 0) {
+          const int idx =
+              av2_get_palette_color_idx_border(color_map[x - 1], color_map[x]);
+          assert(idx >= 0 && idx < num_colors);
+          this_rate += c_cost[0][idx];
+        }
+      } else if (identity_row_flag == 0) {
+        if (x == 0) {
+          int top = color_map[0];
+          const uint8_t *rptr = color_map + stride;
+          for (int y = 1; y < rows; ++y, rptr += stride) {
+            const int cur = rptr[0];
+            const int idx = av2_get_palette_color_idx_border(top, cur);
+            assert(idx >= 0 && idx < num_colors);
+            this_rate += c_cost[0][idx];
+            top = cur;
+          }
+        } else {
+          int n1 = color_map[x - 1];
+          int n2 = color_map[x];
+          const int first_idx = av2_get_palette_color_idx_border(n1, n2);
+          assert(first_idx >= 0 && first_idx < num_colors);
+          this_rate += c_cost[0][first_idx];
+          const uint8_t *rptr = color_map + stride;
+          for (int y = 1; y < rows; ++y, rptr += stride) {
+            const int n0 = rptr[x - 1];
+            const int cur = rptr[x];
+            int color_new_idx;
+            const int color_ctx = av2_get_palette_color_ctx_interior(
+                n0, n1, n2, cur, &color_new_idx);
+            assert(color_new_idx >= 0 && color_new_idx < num_colors);
+            this_rate += c_cost[color_ctx][color_new_idx];
+            n1 = n0;
+            n2 = cur;
+          }
+        }
+      }
+      if (this_rate >= max_rate) return this_rate;
+      prev_identity_row_flag = identity_row_flag;
+    }
+  }
+  return this_rate;
+}
+
+// Tokenizes a palette color map for the chosen scan direction, updating CDFs
+// and entropy stats when requested.
+static void tokenize_color_map(const Av2ColorMapParam *param, TokenExtra **t,
+                               int plane, int allow_update_cdf,
+                               FRAME_COUNTS *counts, int direction) {
   const uint8_t *const color_map = param->color_map;
   MapCdf map_cdf = param->map_cdf;
-  ColorCost color_cost = param->color_cost;
   IdentityRowCdf identity_row_cdf = param->identity_row_cdf;
-  IdentityRowCost identity_row_cost = param->identity_row_cost;
   const int plane_block_width = param->plane_width;
-  const int plane_block_height = param->plane_height;
   const int rows = param->rows;
   const int cols = param->cols;
   const int num_colors = param->n_colors;
   const int palette_size_idx = num_colors - PALETTE_MIN_SIZE;
-  int this_rate = 0;
 
   (void)plane;
   (void)counts;
@@ -53,9 +192,6 @@ static int cost_and_tokenize_map(Av2ColorMapParam *param, TokenExtra **t,
   int identity_row_flag = 0;
   const int axis1_limit = direction ? rows : cols;
   const int axis2_limit = direction ? cols : rows;
-  if (calc_rate && plane_block_width < 64 && plane_block_height < 64) {
-    this_rate += av2_cost_literal(1);  // direction_cost
-  }
   for (int ax2 = 0; ax2 < axis2_limit; ax2++) {
     int line_copy_flag = 0;
     if (ax2 > 0) {
@@ -66,13 +202,17 @@ static int cost_and_tokenize_map(Av2ColorMapParam *param, TokenExtra **t,
         if (direction) {
           // Vertical
           if (color_map[y * plane_block_width + (x - 1)] !=
-              color_map[y * plane_block_width + x])
+              color_map[y * plane_block_width + x]) {
             line_copy_flag = 0;
+            break;
+          }
         } else {
           // Horizontal
           if (color_map[(y - 1) * plane_block_width + x] !=
-              color_map[y * plane_block_width + x])
+              color_map[y * plane_block_width + x]) {
             line_copy_flag = 0;
+            break;
+          }
         }
       }
     }
@@ -85,81 +225,62 @@ static int cost_and_tokenize_map(Av2ColorMapParam *param, TokenExtra **t,
         const int x = direction ? ax2 : ax1;
         if (direction) {
           if (color_map[(y - 1) * plane_block_width + x] !=
-              color_map[y * plane_block_width + x])
+              color_map[y * plane_block_width + x]) {
             identity_row_flag = 0;
+            break;
+          }
           // Vertical
         } else {
           // Horizontal
           if (color_map[y * plane_block_width + x - 1] !=
-              color_map[y * plane_block_width + x])
+              color_map[y * plane_block_width + x]) {
             identity_row_flag = 0;
+            break;
+          }
         }
       }
     }
     const int ctx = ax2 == 0 ? 3 : prev_identity_row_flag;
     for (int ax1 = 0; ax1 < axis1_limit; ax1++) {
       if (ax1 == 0 && ax2 == 0) {
-        if (!calc_rate) {
-          (*t)->token = param->color_map[0];
-          // These are used to derive colour map cdf during the bitstream
-          // preparation. Therefore, they are initialized to -1 as an indication
-          // of invalidity when not required.
-          (*t)->color_map_palette_size_idx = -1;
-          (*t)->color_map_ctx_idx = -1;
-          (*t)->identity_row_flag = identity_row_flag;
-          (*t)->identity_row_ctx = ctx;
-          (*t)->direction = direction;
-          (*t)++;
-          if (allow_update_cdf) {
-            update_cdf(identity_row_cdf[ctx], identity_row_flag, 3);
-          }
-        } else {
-          // This was missing when the identity_row was added
-          this_rate += (*identity_row_cost)[ctx][identity_row_flag];
+        (*t)->token = param->color_map[0];
+        // These are used to derive colour map cdf during the bitstream
+        // preparation. Therefore, they are initialized to -1 as an indication
+        // of invalidity when not required.
+        (*t)->color_map_palette_size_idx = -1;
+        (*t)->color_map_ctx_idx = -1;
+        (*t)->identity_row_flag = identity_row_flag;
+        (*t)->identity_row_ctx = ctx;
+        (*t)->direction = direction;
+        (*t)++;
+        if (allow_update_cdf) {
+          update_cdf(identity_row_cdf[ctx], identity_row_flag, 3);
         }
       } else {
-        const int code_color_idx =
-            !line_copy_flag && (!(identity_row_flag == 1) || ax1 == 0);
-        if (calc_rate && !code_color_idx) {
-          // The color index is not coded, so its context is not needed.
-          if (ax1 == 0) {
-            this_rate += (*identity_row_cost)[ctx][identity_row_flag];
-          }
-          continue;
-        }
         int color_new_idx;
         const int y = direction ? ax1 : ax2;
         const int x = direction ? ax2 : ax1;
-        uint8_t color_order[PALETTE_MAX_SIZE];
-        const int color_ctx = av2_get_palette_color_index_context(
-            color_map, plane_block_width, y, x, color_order, &color_new_idx);
+        const int color_ctx = av2_get_palette_color_ctx_enc(
+            color_map, plane_block_width, y, x, &color_new_idx);
         assert(color_new_idx >= 0 && color_new_idx < num_colors);
-        if (calc_rate) {
-          if (ax1 == 0) {
-            this_rate += (*identity_row_cost)[ctx][identity_row_flag];
-          }
-          assert(code_color_idx);
-          this_rate +=
-              (*color_cost)[palette_size_idx][color_ctx][color_new_idx];
-        } else {
-          (*t)->token = color_new_idx;
-          (*t)->color_map_palette_size_idx = palette_size_idx;
-          (*t)->color_map_ctx_idx = color_ctx;
-          (*t)->identity_row_flag = identity_row_flag;
-          (*t)->identity_row_ctx = ctx;
-          (*t)->direction = direction;
-          (*t)++;
+        (*t)->token = color_new_idx;
+        (*t)->color_map_palette_size_idx = palette_size_idx;
+        (*t)->color_map_ctx_idx = color_ctx;
+        (*t)->identity_row_flag = identity_row_flag;
+        (*t)->identity_row_ctx = ctx;
+        (*t)->direction = direction;
+        (*t)++;
 
-          if (allow_update_cdf) {
-            if (ax1 == 0)
-              update_cdf(identity_row_cdf[ctx], identity_row_flag, 3);
+        if (allow_update_cdf) {
+          if (ax1 == 0) update_cdf(identity_row_cdf[ctx], identity_row_flag, 3);
 
-            if (!line_copy_flag && (!identity_row_flag || ax1 == 0)) {
-              update_cdf(map_cdf[palette_size_idx][color_ctx], color_new_idx,
-                         num_colors);
-            }
+          if (!line_copy_flag && (!identity_row_flag || ax1 == 0)) {
+            update_cdf(map_cdf[palette_size_idx][color_ctx], color_new_idx,
+                       num_colors);
           }
+        }
 #if CONFIG_ENTROPY_STATS
+        if (counts != NULL) {
           if (plane) {
             ++counts->palette_uv_color_index[palette_size_idx][color_ctx]
                                             [color_new_idx];
@@ -167,14 +288,12 @@ static int cost_and_tokenize_map(Av2ColorMapParam *param, TokenExtra **t,
             ++counts->palette_y_color_index[palette_size_idx][color_ctx]
                                            [color_new_idx];
           }
-#endif
         }
+#endif
       }
     }
     prev_identity_row_flag = identity_row_flag;
   }
-  if (calc_rate) return this_rate;
-  return 0;
 }
 
 static void get_palette_params(const MACROBLOCK *const x, int plane,
@@ -214,15 +333,13 @@ int av2_cost_color_map(const MACROBLOCK *const x, int plane, BLOCK_SIZE bsize,
   Av2ColorMapParam color_map_params;
   get_color_map_params(x, plane, bsize, tx_size, type, &color_map_params);
 
-  const int dir0 =
-      cost_and_tokenize_map(&color_map_params, NULL, plane, 1, 0, NULL, 0);
+  const int dir0 = cost_color_map_fast(&color_map_params, 0, INT_MAX);
   // Direction 1 is only allowed for blocks smaller than 64 in both dimensions.
   if (color_map_params.plane_width >= 64 ||
       color_map_params.plane_height >= 64) {
     return dir0;
   }
-  const int dir1 =
-      cost_and_tokenize_map(&color_map_params, NULL, plane, 1, 0, NULL, 1);
+  const int dir1 = cost_color_map_fast(&color_map_params, 1, dir0);
   return AVMMIN(dir0, dir1);
 }
 
@@ -237,14 +354,13 @@ void av2_tokenize_color_map(const MACROBLOCK *const x, int plane,
   // Direction 1 is only allowed for blocks smaller than 64 in both dimensions,
   // so the costs are only needed to choose the direction in that case.
   if (color_map_params.plane_width < 64 && color_map_params.plane_height < 64) {
-    const int cost_dir0 =
-        cost_and_tokenize_map(&color_map_params, NULL, plane, 1, 0, NULL, 0);
-    const int cost_dir1 =
-        cost_and_tokenize_map(&color_map_params, NULL, plane, 1, 0, NULL, 1);
+    const int cost_dir0 = cost_color_map_fast(&color_map_params, 0, INT_MAX);
+    const int cost_dir1 = cost_color_map_fast(
+        &color_map_params, 1, (cost_dir0 < INT_MAX) ? cost_dir0 + 1 : INT_MAX);
     direction = (cost_dir0 < cost_dir1) ? 0 : 1;
   }
-  cost_and_tokenize_map(&color_map_params, t, plane, 0, allow_update_cdf,
-                        counts, direction);
+  tokenize_color_map(&color_map_params, t, plane, allow_update_cdf, counts,
+                     direction);
 }
 
 static void tokenize_vartx(ThreadData *td, TX_SIZE tx_size,
