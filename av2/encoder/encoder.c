@@ -2685,14 +2685,14 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
     strict_sc = true;
   }
 
-  // On non-Q frames dominated by solid-color background (> 50% 1-color blocks,
+  // On frames dominated by solid-color background (> 50% 1-color blocks,
   // e.g. lyrics/slides/letterboxed text), evaluate text/graphics density over
   // active non-solid blocks with the photo-block penalty so small sharp text on
   // solid backgrounds is not diluted below threshold.
   const int total_blks = (width / blk_w) * (height / blk_h);
   const bool letterbox_scc =
-      cpi->oxcf.rc_cfg.mode != AVM_Q && total_blks > 0 &&
-      num_nonsolid_blks > 0 && num_nonsolid_blks * 2 < total_blks &&
+      total_blks > 0 && num_nonsolid_blks > 0 &&
+      num_nonsolid_blks * 2 < total_blks &&
       (num_low_color_blks + num_antialiased_text_blks) >= 4 &&
       (num_low_color_blks + num_antialiased_text_blks -
        num_textured_photo_blks / 16) *
