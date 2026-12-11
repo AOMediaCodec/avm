@@ -3294,7 +3294,7 @@ static AVM_INLINE void init_allowed_partitions(
       is_bsize_geq(get_partition_subsize(bsize, PARTITION_VERT),
                    rect_min_partition_size);
   const bool allow_ext_3way = !cpi->sf.part_sf.disable_ext_partitions &&
-                              (cpi->speed <= 1 || bsize <= BLOCK_32X32);
+                              (cpi->speed <= 2 || bsize <= BLOCK_32X32);
   part_search_state->partition_allowed[PARTITION_HORZ_3] =
       partition_allowed[PARTITION_HORZ_3] && allow_ext_3way &&
       is_bsize_geq(get_partition_subsize(bsize, PARTITION_HORZ_3),
@@ -5077,11 +5077,11 @@ static AVM_INLINE void prune_ext_partitions_3way(
 
   const int min_prune_level = frame_is_intra_only(cm) ? 2 : 1;
 
-  // On screen content at speed >= 2, prune 3-way partitions when PARTITION_NONE
+  // On screen content at speed >= 3, prune 3-way partitions when PARTITION_NONE
   // is already a zero-residual skip block, or prune based on source profile
   // variance dominance (only evaluate the dominant direction; prune both on
   // isotropic content).
-  if (cpi->is_screen_content_type && cpi->speed >= 2 &&
+  if (cpi->is_screen_content_type && cpi->speed >= 3 &&
       part_search_state->forced_partition == PARTITION_INVALID &&
       !x->must_find_valid_partition &&
       (part_search_state->partition_allowed[PARTITION_HORZ_3] ||

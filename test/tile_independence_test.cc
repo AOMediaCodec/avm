@@ -63,7 +63,7 @@ class TileIndependenceTest
   }
 
   virtual void SetCpuUsed(libavm_test::Encoder *encoder) {
-    encoder->Control(AVME_SET_CPUUSED, 5);
+    encoder->Control(AVME_SET_CPUUSED, 6);
   }
 
   void UpdateMD5(::libavm_test::Decoder *dec, const avm_codec_cx_pkt_t *pkt,
@@ -123,7 +123,7 @@ TEST_P(TileIndependenceTest, MD5Match) { DoTest(); }
 
 class TileIndependenceTestLarge : public TileIndependenceTest {
   virtual void SetCpuUsed(libavm_test::Encoder *encoder) {
-    encoder->Control(AVME_SET_CPUUSED, 1);
+    encoder->Control(AVME_SET_CPUUSED, 2);
   }
 };
 

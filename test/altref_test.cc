@@ -81,7 +81,7 @@ class AltRefFramePresenceTestLarge
   virtual void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                                   ::libavm_test::Encoder *encoder) {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 5);
+      encoder->Control(AVME_SET_CPUUSED, 6);
       if (rc_end_usage_ == AVM_Q || rc_end_usage_ == AVM_CQ) {
         encoder->Control(AVME_SET_QP, 210);
       }
@@ -184,7 +184,7 @@ class GoldenFrameIntervalTestLarge
   virtual void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                                   ::libavm_test::Encoder *encoder) {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 5);
+      encoder->Control(AVME_SET_CPUUSED, 6);
       if (rc_end_usage_ == AVM_Q || rc_end_usage_ == AVM_CQ) {
         encoder->Control(AVME_SET_QP, 210);
       }

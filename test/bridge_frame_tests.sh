@@ -34,7 +34,7 @@ bridge_frame_tests() {
   local resizemode=5
   local qp=160
 
-  eval "${encoder}" "${Y4M_720P_INPUT}" --cpu-used=5 \
+  eval "${encoder}" "${Y4M_720P_INPUT}" --cpu-used=6 \
     --passes=1 --lag-in-frames=0 \
     --min-gf-interval=16 --max-gf-interval=16 \
     --gf-min-pyr-height=4 --gf-max-pyr-height=4 \

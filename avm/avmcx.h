@@ -169,11 +169,11 @@ enum avme_enc_control_id {
    * encoding process, values greater than 0 will increase encoder speed at
    * the expense of quality.
    *
-   * Valid range: 0..9. 0 runs the slowest, and 9 runs the fastest;
+   * Valid range: 0..10. 0 runs the slowest, and 10 runs the fastest;
    * quality improves as speed decreases (since more compression
    * possibilities are explored).
    *
-   * Note: AVM_USAGE_GOOD_QUALITY treats 7..9 the same as 6.
+   * Note: AVM_USAGE_GOOD_QUALITY treats 8..10 the same as 7.
    */
   AVME_SET_CPUUSED = 13,
 

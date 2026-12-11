@@ -175,14 +175,14 @@ void av2_nonrd_pick_inter_mode_sb_seg_skip(AV2_COMP *cpi,
                                            BLOCK_SIZE bsize,
                                            PICK_MODE_CONTEXT *ctx);
 
-/*!\brief Non-RD intra mode decision for a coding block at RTC speed >= 7.
+/*!\brief Non-RD intra mode decision for a coding block at RTC speed >= 8.
  *
  * \ingroup nonrd_mode_search
  */
 void av2_nonrd_pick_intra_mode(AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_cost,
                                BLOCK_SIZE bsize, PICK_MODE_CONTEXT *ctx);
 
-/*!\brief Non-RD inter mode decision for a coding block at RTC speed >= 7.
+/*!\brief Non-RD inter mode decision for a coding block at RTC speed >= 8.
  *
  * \ingroup nonrd_mode_search
  */

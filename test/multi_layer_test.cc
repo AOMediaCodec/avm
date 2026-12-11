@@ -772,5 +772,5 @@ TEST_P(MultiLayerTest, MultiLayerTest2EmbeddedKeyFrameEx3) {
   EXPECT_EQ(num_mismatch_, 0);
 }
 
-AV2_INSTANTIATE_TEST_SUITE(MultiLayerTest, ::testing::Values(5));
+AV2_INSTANTIATE_TEST_SUITE(MultiLayerTest, ::testing::Values(6));
 }  // namespace

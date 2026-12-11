@@ -735,7 +735,7 @@ void av2_cyclic_refresh_setup(AV2_COMP *const cpi) {
     avm_clear_system_state();
     // For low-resoln or lower speeds, rate/dist thresholds need to be Tracked
     // differently.
-    if (cpi->oxcf.speed <= 7 || (cm->width * cm->height < 640 * 360)) {
+    if (cpi->oxcf.speed <= 8 || (cm->width * cm->height < 640 * 360)) {
       cr->thresh_dist_sb = 0;
       cr->thresh_rate_sb = INT64_MAX;
     }

@@ -434,7 +434,7 @@ TEST_P(MultiLayer2TemporalDecodeBaseOnlyRASPruningTest, PruneBetweenKeyAndRAS) {
 }
 
 AV2_INSTANTIATE_TEST_SUITE(MultiLayer2TemporalDecodeBaseOnlyRASPruningTest,
-                           ::testing::Values(5));
+                           ::testing::Values(6));
 
 // ---------------------------------------------------------------------------
 // RAS Frame Pruning Test — 3 Temporal Layers, Decode Base Only
@@ -586,7 +586,7 @@ TEST_P(MultiLayer3TemporalDecodeBaseOnlyRASPruningTest, PruneBetweenKeyAndRAS) {
 }
 
 AV2_INSTANTIATE_TEST_SUITE(MultiLayer3TemporalDecodeBaseOnlyRASPruningTest,
-                           ::testing::Values(5));
+                           ::testing::Values(6));
 
 // ---------------------------------------------------------------------------
 // Random Access RAS Pruning Test
@@ -900,7 +900,7 @@ TEST_P(MultiLayerTest3Embedded3TemporalDropSL2RASPruningTest,
 
 AV2_INSTANTIATE_TEST_SUITE(
     MultiLayerTest3Embedded3TemporalDropSL2RASPruningTest,
-    ::testing::Values(5));
+    ::testing::Values(6));
 
 // ---------------------------------------------------------------------------
 // RAS Frame Pruning Test - 2 Embedded + 2 Temporal, Drop TL1
@@ -1086,6 +1086,6 @@ TEST_P(MultiLayerTest2Embedded2TempDropTL1RASPruningTest,
 }
 
 AV2_INSTANTIATE_TEST_SUITE(MultiLayerTest2Embedded2TempDropTL1RASPruningTest,
-                           ::testing::Values(5));
+                           ::testing::Values(6));
 
 }  // namespace

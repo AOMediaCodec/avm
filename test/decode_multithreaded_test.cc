@@ -146,14 +146,14 @@ TEST_P(AV2DecodeMultiThreadedTestLarge, MD5Match) { DoTest(); }
 // TODO(ranjit): More tests have to be added using pre-generated MD5.
 AV2_INSTANTIATE_TEST_SUITE(AV2DecodeMultiThreadedTest, ::testing::Values(1, 2),
                            ::testing::Values(1, 2), ::testing::Values(1),
-                           ::testing::Values(3), ::testing::Values(0, 1),
+                           ::testing::Values(4), ::testing::Values(0, 1),
                            ::testing::Values(2), ::testing::Values(210),
                            ::testing::Values(::libavm_test::kTwoPassGood,
                                              ::libavm_test::kOnePassGood));
 AV2_INSTANTIATE_TEST_SUITE(AV2DecodeMultiThreadedTestLarge,
                            ::testing::Values(0, 1, 2, 6),
                            ::testing::Values(0, 1, 2, 6),
-                           ::testing::Values(1, 4), ::testing::Values(1),
+                           ::testing::Values(1, 4), ::testing::Values(2),
                            ::testing::Values(0, 1), ::testing::Values(2),
                            ::testing::Values(210),
                            ::testing::Values(::libavm_test::kTwoPassGood,
@@ -169,13 +169,13 @@ TEST_P(AV2DecodeTIPMultiThreadedTestLarge, MD5Match) { DoTest(); }
 
 AV2_INSTANTIATE_TEST_SUITE(AV2DecodeTIPMultiThreadedTest, ::testing::Values(0),
                            ::testing::Values(0), ::testing::Values(1),
-                           ::testing::Values(3), ::testing::Values(0, 1),
+                           ::testing::Values(4), ::testing::Values(0, 1),
                            ::testing::Values(8), ::testing::Values(235),
                            ::testing::Values(::libavm_test::kTwoPassGood,
                                              ::libavm_test::kOnePassGood));
 AV2_INSTANTIATE_TEST_SUITE(AV2DecodeTIPMultiThreadedTestLarge,
                            ::testing::Values(0), ::testing::Values(0),
-                           ::testing::Values(1), ::testing::Values(1),
+                           ::testing::Values(1), ::testing::Values(2),
                            ::testing::Values(0, 1), ::testing::Values(8),
                            ::testing::Values(235),
                            ::testing::Values(::libavm_test::kTwoPassGood,

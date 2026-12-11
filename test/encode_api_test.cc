@@ -439,7 +439,7 @@ size_t EncodeHighbdBlockNoiseFrame(avm_bit_depth_t bit_depth, int qp) {
   cfg.kf_max_dist = 0;
   avm_codec_ctx_t enc;
   EXPECT_EQ(avm_codec_enc_init(&enc, iface, &cfg, 0), AVM_CODEC_OK);
-  EXPECT_EQ(avm_codec_control(&enc, AVME_SET_CPUUSED, 5), AVM_CODEC_OK);
+  EXPECT_EQ(avm_codec_control(&enc, AVME_SET_CPUUSED, 6), AVM_CODEC_OK);
   EXPECT_EQ(avm_codec_control(&enc, AVME_SET_QP, qp), AVM_CODEC_OK);
   size_t bytes = 0;
   const avm_codec_cx_pkt_t *pkt;
@@ -667,7 +667,7 @@ void InitVmafTestEncoder(avm_codec_ctx_t *enc, avm_codec_enc_cfg_t *cfg,
   cfg->rc_min_quantizer = 0;
   cfg->rc_max_quantizer = 255;
   ASSERT_EQ(avm_codec_enc_init(enc, iface, cfg, 0), AVM_CODEC_OK);
-  ASSERT_EQ(avm_codec_control(enc, AVME_SET_CPUUSED, 6), AVM_CODEC_OK);
+  ASSERT_EQ(avm_codec_control(enc, AVME_SET_CPUUSED, 7), AVM_CODEC_OK);
   ASSERT_EQ(avm_codec_control(enc, AVME_SET_QP, 160), AVM_CODEC_OK);
   ASSERT_EQ(avm_codec_control(enc, AVME_SET_TUNING, tuning), AVM_CODEC_OK);
 }
@@ -904,7 +904,7 @@ TEST(EncodeAPI, TuneVmafEndToEnd) {
     avm_codec_ctx_t enc;
     avm_codec_enc_cfg_t cfg;
     InitVmafTestEncoder(&enc, &cfg, AVM_USAGE_REALTIME, 640, 720, 0, 8, tuning);
-    ASSERT_EQ(avm_codec_control(&enc, AVME_SET_CPUUSED, 8), AVM_CODEC_OK);
+    ASSERT_EQ(avm_codec_control(&enc, AVME_SET_CPUUSED, 9), AVM_CODEC_OK);
     ASSERT_EQ(avm_codec_control(&enc, AV2E_SET_ENABLE_RESTORATION, 0u),
               AVM_CODEC_OK);
     ScopedVmafDecoder dec;
@@ -958,7 +958,7 @@ TEST(EncodeAPI, TuneVmafEndToEnd) {
     cfg.rc_max_quantizer = 130;
     avm_codec_ctx_t enc;
     ASSERT_EQ(avm_codec_enc_init(&enc, iface, &cfg, 0), AVM_CODEC_OK);
-    ASSERT_EQ(avm_codec_control(&enc, AVME_SET_CPUUSED, 6), AVM_CODEC_OK);
+    ASSERT_EQ(avm_codec_control(&enc, AVME_SET_CPUUSED, 7), AVM_CODEC_OK);
     ASSERT_EQ(avm_codec_control(&enc, AVME_SET_TUNING, tuning), AVM_CODEC_OK);
     ScopedVmafDecoder dec;
     dec.Init();

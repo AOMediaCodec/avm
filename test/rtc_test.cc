@@ -117,7 +117,7 @@ class RtcTest : public ::libavm_test::CodecTestWithParam<int>,
   }
 
   int tune_content_;
-  int cpu_used_ = 6;
+  int cpu_used_ = 7;
   int aq_mode_ = 0;
   int max_reference_frames_ = 1;
   int dpb_size_ = 0;
@@ -200,8 +200,8 @@ TEST_P(RtcTest, RtcScreenCyclicRefreshTest) {
   EXPECT_GT(psnr_aq3, psnr_aq0 + 2.0);
 }
 
-TEST_P(RtcTest, RtcSpeed7NonRdTest) {
-  cpu_used_ = 7;
+TEST_P(RtcTest, RtcSpeed8NonRdTest) {
+  cpu_used_ = 8;
   init_flags_ = AVM_CODEC_USE_PSNR;
   max_reference_frames_ = 3;
   dpb_size_ = 3;
@@ -260,15 +260,15 @@ TEST_P(RtcTest, RtcSpeed7NonRdTest) {
   }
 }
 
-TEST_P(RtcTest, RtcSpeed7SdpAndCflConfigTest) {
+TEST_P(RtcTest, RtcSpeed8SdpAndCflConfigTest) {
   init_flags_ = AVM_CODEC_USE_PSNR;
   cfg_.rc_end_usage = AVM_CBR;
   cfg_.rc_min_quantizer = 20;
   cfg_.rc_max_quantizer = 200;
   cfg_.rc_target_bitrate = 400;
 
-  // 1. Verify --enable-sdp=1 at Speed 7 does not corrupt CHROMA_PART contexts.
-  cpu_used_ = 7;
+  // 1. Verify --enable-sdp=1 at Speed 8 does not corrupt CHROMA_PART contexts.
+  cpu_used_ = 8;
   enable_sdp_ = 1;
   if (tune_content_ == AVM_CONTENT_SCREEN) {
     enable_screen_tools_ = true;
@@ -283,14 +283,14 @@ TEST_P(RtcTest, RtcSpeed7SdpAndCflConfigTest) {
     ASSERT_NO_FATAL_FAILURE(RunLoop(&video_sdp));
   }
 
-  // 2. Verify CfL defaults to off at realtime speeds 6 and 7, and that
+  // 2. Verify CfL defaults to off at realtime speeds 7 and 8, and that
   //    explicit AV2E_SET_ENABLE_CFL_INTRA survives avm_codec_enc_config_set().
   enable_sdp_ = 0;
   reconfig_on_frame0_ = true;
   const char *const clip = (tune_content_ == AVM_CONTENT_SCREEN)
                                ? "screendata.y4m"
                                : "niklas_1280_720_30.y4m";
-  for (int speed : { 6, 7 }) {
+  for (int speed : { 7, 8 }) {
     cpu_used_ = speed;
     enable_cfl_intra_ = -1;
     total_bytes_ = 0;
@@ -319,8 +319,8 @@ TEST_P(RtcTest, RtcSpeed7SdpAndCflConfigTest) {
   }
 }
 
-TEST_P(RtcTest, RtcSpeed7CctxTest) {
-  cpu_used_ = 7;
+TEST_P(RtcTest, RtcSpeed8CctxTest) {
+  cpu_used_ = 8;
   init_flags_ = AVM_CODEC_USE_PSNR;
   max_reference_frames_ = 3;
   dpb_size_ = 3;
@@ -568,7 +568,7 @@ class RtcCbrBruTest : public ::libavm_test::CodecTestWithParam<int>,
   int bru_opt_mode_;
   int enable_bru_ = 1;
   int tune_content_ = AVM_CONTENT_SCREEN;
-  int cpu_used_ = 6;
+  int cpu_used_ = 7;
   int dpb_size_ = 3;
   int max_reference_frames_ = 3;
   int explicit_ref_frame_map_ = 1;
@@ -684,14 +684,14 @@ TEST_P(RtcCbrBruTest, FrameDrop) {
   EXPECT_LE(*std::min_element(pkt_sizes_.begin() + 1, pkt_sizes_.end()), 14u);
 }
 
-TEST_P(RtcCbrBruTest, Speed7NonRdBruAndScreenTools) {
-  cpu_used_ = 7;
+TEST_P(RtcCbrBruTest, Speed8NonRdBruAndScreenTools) {
+  cpu_used_ = 8;
   cfg_.rc_target_bitrate = 350;
   cfg_.g_threads = 2;
   tile_columns_ = 2;
   aq_mode_ = 3;
   explicit_ref_frame_map_ = 0;
-  // Exercises Speed 7 non-RD pickmode, color_sensitivity (chroma-only highlight
+  // Exercises Speed 8 non-RD pickmode, color_sensitivity (chroma-only highlight
   // frames 16..19), slide transitions (frame 20), static/boundary zero-MV skip
   // shortcuts, and BRU skip convergence.
   RunScreenTest(
@@ -717,8 +717,8 @@ TEST_P(RtcCbrBruTest, Speed7NonRdBruAndScreenTools) {
   }
 }
 
-TEST_P(RtcCbrBruTest, Speed7NonRdRowMt) {
-  cpu_used_ = 7;
+TEST_P(RtcCbrBruTest, Speed8NonRdRowMt) {
+  cpu_used_ = 8;
   cfg_.rc_target_bitrate = 350;
   cfg_.g_threads = 2;
   tile_columns_ = 0;

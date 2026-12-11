@@ -532,11 +532,11 @@ typedef struct PARTITION_SPEED_FEATURES {
   // depths and PARTITION_NONE vs PARTITION_SPLIT RD comparison.
   // 0: disabled
   // 1: prune HORZ and VERT only when min_depth > 4 (default for >= 720p)
-  // 2: conservative directional half-pair depth (enabled at speed 2 >= 1080p)
-  // 3: moderate directional half-pair depth (enabled at speeds 3-4 for 1080p
-  //    and speed 4 for 4k)
-  // 4: aggressive directional half-pair depth (enabled at speeds >= 5 for
-  //    1080p; 4k uses level 1 at speeds >= 5)
+  // 2: conservative directional half-pair depth (1080p and above, at speed 3,
+  //    at speed 4 below 2160p, and at speed 2 on the frames the faster pass
+  //    selects)
+  // 3: moderate directional half-pair depth (1080p and above, speed 5 and
+  //    higher)
   int prune_rect_with_split_depth;
 
   // Two-pass search: when the dry pass settles a 256x256 superblock as a
@@ -609,7 +609,9 @@ typedef struct PARTITION_SPEED_FEATURES {
   // of the source signal.
   // 0: disabled
   // 1: standard (size-graded anisotropy with GOP temporal layer protection)
-  // 2: unblunted (prunes across all GOP temporal layers for 4K at speed >= 6)
+  // 2: unblunted (prunes across all GOP temporal layers); read by
+  //    prune_partitions_by_structure_orientation() but not selected by any
+  //    speed
   int prune_by_struct_orient;
 
   // Learned early termination after PARTITION_NONE (and PARTITION_SPLIT at
@@ -730,9 +732,9 @@ typedef struct MV_SPEED_FEATURES {
 
   // Early-terminate warp MV refinement when the RD improvement over the
   // previous iteration is less than ~5%.
-  // For speed = 1, enabled for frames with pyramid_level >= 3.
-  // For speed = 2, enabled for frames with pyramid_level >= 2.
-  // For speed >= 3, enabled for all frames.
+  // For speeds 1 and 2, enabled for frames with pyramid_level >= 3.
+  // For speed 3, enabled for every frame that is not boosted.
+  // For speed >= 4, enabled for all frames.
   bool warp_mv_refine_early_term;
 
   // Use faster motion search settings for partition blocks with at least one
@@ -767,15 +769,16 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // Enable six param warp in winner mode
   int enable_six_param_warp_in_winner_mode;
 
-  // Enable six parameter warp in winner mode by tid. If set to 1, enable six
-  // parameter warp in winner mode by tid threshold for speed >= 1.
-  // Enable six param in winner all tid level for speed 6
+  // Enable six parameter warp in winner mode only for frames above a pyramid
+  // level threshold, which falls as the speed rises: level 3 from speed 2,
+  // level 2 from speed 5, and from speed 6 every non-boosted frame (boosted
+  // frames keep level 2). At speed 7 it is on for all frames.
   int enable_six_param_warp_in_winner_mode_by_tid;
 
   // Disable the 4 parameter warp delta refinement during initial mode search
   // and enable the same during motion mode evaluation for winner candidates.
-  // For speed = 2, enabled for frames with pyramid_level >= 4.
-  // For speed >= 3, enabled for all frames.
+  // For speed 3, enabled for frames with pyramid_level >= 4.
+  // For speed >= 4, enabled for all frames.
   int enable_four_param_warp_in_winner_mode;
 
   // Disable the interintra motion mode evaluation during initial mode search
@@ -797,14 +800,14 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // When 1, prune single-ref NEWMV / WARP_NEWMV for a given ref frame
   // when the best RD seen so far for that ref (taken from a prior mode
   // such as NEARMV, NEWMV[amvd=0], or WARPMV) is far from the best RD
-  // across all refs. 0 disables this pruning. Enabled at speed >= 1.
+  // across all refs. 0 disables this pruning. Enabled at speed >= 3.
   int prune_newmv_modes_using_prior_rd;
 
   // When 1, the top_motion_mode_model_rd[] pool used by
   // prune_motion_mode() is shared across all prediction modes for the
   // block (more aggressive pruning, faster, slight coding loss). When 0,
   // each prediction mode keeps its own pool (slower, no coding loss).
-  // Enabled at speed >= 1.
+  // Enabled at speed >= 3.
   int share_motion_mode_prune_pool;
 
   // Number of candidates in the motion mode prune pool that get a full
@@ -936,7 +939,7 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // skip_compound_prune_top_refs_num_ref0 AND refs[1] <
   // skip_compound_prune_top_refs_num_ref1 are exempt from the single-ref-cutoff
   // pruning. Enabled at speed >= 1.
-  // TODO (Yeqing Wu): need to be tuned for speed > 1.
+  // TODO (Yeqing Wu): need to be tuned for speed > 2.
   int skip_compound_prune_top_refs_num_ref0;
   int skip_compound_prune_top_refs_num_ref1;
 
@@ -951,8 +954,9 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // Disable INTERINTRA motion mode and warp interintra search.
   bool disable_interintra;
 
-  // Skip WARP_DELTA motion mode when ref_frame[0] > 2. Enabled at
-  // speed >= 1.
+  // Skip WARP_DELTA motion mode by reference index: level 1 skips it when
+  // ref_frame[0] > 2, level 2 when ref_frame[0] > 1. Level 1 from speed 3,
+  // level 2 from speed 5.
   int prune_warp_delta_by_ref_idx;
 
   // Two-stage pruning of WARP_DELTA sub-modes in motion_mode_rd():
@@ -966,7 +970,8 @@ typedef struct INTER_MODE_SPEED_FEATURES {
 
   // Skip WARP_EXTEND motion mode when the luma SSE of its unrefined warped
   // prediction exceeds this percentage of the luma SSE of the translational
-  // prediction at the same MV. 0: off. Enabled at speed 5.
+  // prediction at the same MV. 0: off. 60 at speed 6 (0 there on screen
+  // content) and 80 at speed 7.
   int prune_warp_extend_sse_pct;
 
   // Skip extended compound mode when ref frame corresponding to NEWMV does not
@@ -1053,7 +1058,7 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // Disable interinter_wedge
   int disable_interinter_wedge;
 
-  // Disable one-sided compound at the speed >= 5 preset.
+  // Disable one-sided compound at the speed >= 6 preset.
   bool disable_onesided_comp;
 
   // Enable skip mode in wet pass for low delay configuration
@@ -1125,7 +1130,7 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   //    single-ref NEWMV for non-AMVD NEAR_NEWMV / NEW_NEARMV evaluation
   int prune_amvd_newmv;
 
-  // Prune AMVD at speed >= 6: disables compound mode AMVD search entirely and
+  // Prune AMVD at speed >= 7: disables compound mode AMVD search entirely and
   // disables all AMVD for pyramid level >= 3 (non-reference B-frames).
   bool prune_amvd;
 
@@ -1180,7 +1185,7 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // Skip the AMVD (use_amvd = 1) loop iteration in the partition-search dry
   // pass. Evaluated only when apply_dry_pass_shortcuts is also true.
   // Both conditions must hold for the skip to take effect (see
-  // get_num_amvd_modes()). Enabled for speed >= 3.
+  // get_num_amvd_modes()). Enabled for speed >= 4.
   bool skip_amvd_search_in_dry_pass;
 
   // Learned budget for the inter mode candidates of the full-tool search.
@@ -1248,7 +1253,7 @@ typedef struct INTRA_MODE_SPEED_FEATURES {
   // colors to remaining colors) and terminate the search if current number of
   // palette colors is not the winner.
   int prune_palette_search_level;
-  // Disable palette for speed >= 5 preset when it is not screen content.
+  // Disable palette for speed >= 6 preset when it is not screen content.
   bool disable_palette;
   // Frame-level luma palette search gate computed in
   // av2_set_speed_features_qindex_dependent().
@@ -1388,7 +1393,7 @@ typedef struct TX_SPEED_FEATURES {
 
   // Delay the trellis (TCQ) start position at the RD-search call sites by
   // pruning trailing level-1 coefficients that are isolated by a long zero run
-  // before the trellis runs. Enabled for speed >= 4.
+  // before the trellis runs. Enabled for speed >= 5.
   bool delay_trellis_start;
 
   // Skip IST/STX cascade for intra-luma candidates whose primary transform
@@ -1410,8 +1415,8 @@ typedef struct TX_SPEED_FEATURES {
   // When set, a lightweight RD Cost estimate is computed before the full
   // trellis / av2_optimize_b path and the candidate is skipped when its
   // predicted RD Cost exceeds the current best by more than 1/8.
-  // Set at speed >= 3 for non-boosted frames, and
-  // unconditionally for all frames at speed >= 5.
+  // Set at speed >= 5 for non-boosted frames, and
+  // unconditionally for all frames at speed >= 6.
   bool prune_tx_search_by_pre_rd;
 
   // Skip the IST trials of inter DCT_DCT if its primary trial (stx == 0) RD
@@ -1628,14 +1633,14 @@ typedef struct REALTIME_SPEED_FEATURES {
   int prune_intrabc_on_keyframe;
 
   // Enable Backward Reference Update (BRU) for 1-pass CBR screen content
-  // (when --enable-bru=1 and --tune-content=1 at speed >= 6):
+  // (when --enable-bru=1 and --tune-content=1 at speed >= 7):
   // 0: Disabled
   // 1: Enabled
   int rtc_enable_bru;
 
   // Retain one DPB slot as a non-boosted long-term reference refreshed
   // periodically in realtime mode with implicit reference mapping (at
-  // speed >= 6):
+  // speed >= 7):
   // 0: Disabled
   // 1: Enabled
   int rtc_use_lt_ref;
