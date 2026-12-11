@@ -1319,6 +1319,7 @@ static void set_rt_speed_features_framesize_independent(
     if (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN) {
       sf->intra_sf.intra_mode_prune_top = 3;
       sf->rt_sf.skip_newmv_flat_blocks_screen_nonrd = 1;
+      sf->rt_sf.split_for_chroma_detail = true;
     }
   }
 }
@@ -1777,6 +1778,7 @@ static AVM_INLINE void init_rt_sf(REALTIME_SPEED_FEATURES *rt_sf) {
   rt_sf->nonrd_preserve_sec_ref_zeromv = 0;
   rt_sf->use_color_sensitivity_nonrd = 0;
   rt_sf->skip_newmv_flat_blocks_screen_nonrd = 0;
+  rt_sf->split_for_chroma_detail = false;
 }
 
 static AVM_INLINE void set_erp_speed_features_framesize_dependent(

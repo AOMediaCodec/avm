@@ -1688,6 +1688,19 @@ typedef struct macroblock {
   int force_zeromv_skip_for_sb_nonrd;
   //! SSE of the current predictor.
   unsigned int pred_sse[SINGLE_REF_FRAMES];
+  //! Luma SSE (8-bit 1x scale) of the inter mode picked by non-RD mode search.
+  int64_t best_pred_sse_y;
+  //! Combined chroma SSE (8-bit 1x scale) of the inter mode picked by non-RD
+  //! mode search, -1 when unchecked, or NONRD_CHROMA_SSE_SPLIT_* when an
+  //! un-skipped chroma sub-block already exceeded the non-RD split threshold.
+  int64_t best_pred_sse_uv;
+  //! True while encoding children of a non-RD chroma-detail split.
+  bool in_chroma_split_nonrd;
+  //! When true, non-RD mode search defers CCTX selection to the partitioner so
+  //! blocks that will split for chroma detail skip av2_txfm_uvrd().
+  bool defer_cctx_select_nonrd;
+  //! Saved block rdmult when CCTX selection was deferred (-1 if not deferred).
+  int deferred_cctx_rdmult_nonrd;
   /*! Simple motion search buffers. */
   SimpleMotionDataBufs *sms_bufs;
   /*! \brief Determines what encoding decision should be reused. */
