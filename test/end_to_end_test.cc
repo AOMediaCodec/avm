@@ -204,7 +204,10 @@ AV2_INSTANTIATE_TEST_SUITE(EndToEndTestLarge,
                            ::testing::ValuesIn(kCpuUsedVectors));
 
 AV2_INSTANTIATE_TEST_SUITE(EndToEndTest,
-                           ::testing::Values(kEncodingModeVectors[0]),
-                           ::testing::Values(kTestVectors[2]),  // 444
-                           ::testing::Values(kCpuUsedVectors[2]));
+                           ::testing::Values(::libavm_test::kTwoPassGood),
+                           ::testing::Values(kTestVectors[0],  // 8-bit 4:2:0
+                                             kTestVectors[2],  // 8-bit 4:4:4
+                                             kTestVectors[3]   // 10-bit 4:2:0
+                                             ),
+                           ::testing::Values(5, 6));
 }  // namespace
