@@ -2339,7 +2339,9 @@ static AVM_FORCE_INLINE int64_t evaluate_tx_candidate(
   if (prune_tx_search_by_pre_rd_check(
           cm, x, ctx->txb_ctx, *best_rd, ctx->block_sse, stx, ctx->plane,
           ctx->block, *eob, ctx->tx_size, tx_type, fsc_mode_in,
-          quant_param->use_optimize_b, tx_sf->prune_tx_search_by_pre_rd)) {
+          quant_param->use_optimize_b,
+          tx_sf->prune_tx_search_by_pre_rd ||
+              (stx > 0 && tx_sf->prune_ist_by_pre_rd_and_size))) {
     return INT64_MAX;
   }
   int rate_cost = 0;
@@ -2731,6 +2733,8 @@ static void search_tx_type(const AV2_COMP *cpi, MACROBLOCK *x, int plane,
          (is_inter ? (primary_tx_type != DCT_DCT || txw < 16 || txh < 16)
                    : intra_mode >= PAETH_PRED) ||
          dc_only_blk || eob_found || !xd->enable_ist ||
+         (tx_sf->prune_ist_by_pre_rd_and_size && !is_inter &&
+          AVMMIN(txw, txh) == 4) ||
          dry_pass_caps_tx_search(x, cpi));
 
     bool skip_idx = false;
