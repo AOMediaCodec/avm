@@ -6553,6 +6553,7 @@ BEGIN_PARTITION_SEARCH:
     // Did not find a valid partition, go back and search again, with less
     // constraint on which partition types to search.
     x->must_find_valid_partition = 1;
+    av2_set_two_pass_flags(cpi, x, multi_pass_mode, NULL);
 #if CONFIG_COLLECT_PARTITION_STATS == 2
     fr_part_timing_stats->partition_redo += 1;
 #endif  // CONFIG_COLLECT_PARTITION_STATS == 2
@@ -6742,6 +6743,7 @@ BEGIN_PARTITION_SEARCH:
   if (bsize == cm->sb_size) {
     assert(best_rdc.rate < INT_MAX);
     assert(best_rdc.dist < INT64_MAX);
+    x->must_find_valid_partition = 0;
   } else {
     assert(tp_orig == *tp);
   }
