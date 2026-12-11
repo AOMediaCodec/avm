@@ -2580,9 +2580,11 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
   // Counts of blocks with 2..color_thresh colors and sharp contrast
   // (var >= sharp_var_thresh).
   int num_sharp_blks = 0;
-  // Counts of anti-aliased text/UI blocks and textured photo blocks.
+  // Counts of anti-aliased text/UI blocks, textured photo blocks, and
+  // non-solid (> 1 color) blocks.
   int num_antialiased_text_blks = 0;
   int num_textured_photo_blks = 0;
+  int num_nonsolid_blks = 0;
 
   // Enable extended spatial screen-content detection at speed >= 1 and
   // resolutions > 270p (keeping speed 0 unchanged, and avoiding photo
@@ -2602,6 +2604,7 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
       av2_count_colors_highbd(this_src, stride, blk_w, blk_h, bd, NULL,
                               count_buf, &n_colors, NULL);
       if (n_colors <= 1) continue;
+      ++num_nonsolid_blks;
       if (n_colors <= color_thresh) {
         ++num_low_color_blks;
         struct buf_2d buf;
@@ -2626,7 +2629,6 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
       }
     }
   }
-
   if (step == 2) {
     num_low_color_blks *= 2;
     num_low_color_var_blks *= 2;
@@ -2634,6 +2636,7 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
     num_sharp_blks *= 2;
     num_antialiased_text_blks *= 2;
     num_textured_photo_blks *= 2;
+    num_nonsolid_blks *= 2;
   }
 
   const int64_t area = (int64_t)width * height;
@@ -2670,6 +2673,20 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
   if (enable_extended_scc_detect && cpi->oxcf.speed >= 5 &&
       cm->current_frame.frame_type == KEY_FRAME && !allow_sc &&
       ((int64_t)adj_high_contrast_blks * blk_area * 17 > area)) {
+    strict_sc = true;
+  }
+
+  // On frames dominated by solid-color background (> 50% 1-color blocks,
+  // e.g. lyrics/slides/letterboxed text), evaluate text/graphics density over
+  // active non-solid blocks with the photo-block penalty so small sharp text on
+  // solid backgrounds is not diluted below threshold.
+  const int total_blks = (width / blk_w) * (height / blk_h);
+  const bool letterbox_scc =
+      enable_extended_scc_detect && total_blks > 0 && num_nonsolid_blks > 0 &&
+      num_nonsolid_blks * 2 < total_blks &&
+      (num_high_contrast_blks + num_antialiased_text_blks) >= 4 &&
+      adj_high_contrast_blks * 6 > num_nonsolid_blks;
+  if (letterbox_scc) {
     strict_sc = true;
   }
 
@@ -5481,6 +5498,14 @@ static int encode_frame_to_data_rate(AV2_COMP *cpi, size_t *size, uint8_t *dest,
           cpi, ref_idx_for_dm, cm->ref_frame_map[cpi->fb_idx_for_overlay]);
     }
 
+    // Since we allocate a spot for the OVERLAY frame in the gf group, we need
+    // to do post-encoding update accordingly so projected_frame_size,
+    // total_target_bits, and buffer level are updated accurately.
+    if (cpi->rc.is_src_frame_alt_ref) {
+      av2_set_target_rate(cpi, cm->width, cm->height);
+      av2_rc_postencode_update(cpi, *size);
+    }
+
     // current_frame->frame_number is incremented already for
     // keyframe overlays.
     if (!av2_check_keyframe_overlay(cpi->gf_group.index, &cpi->gf_group,
@@ -5543,6 +5568,11 @@ static int encode_frame_to_data_rate(AV2_COMP *cpi, size_t *size, uint8_t *dest,
       av2_update_level_info(cpi, *size, *time_stamp, *time_end, 0);
       av2_decoder_model_check_output_frame_for_operating_points(
           cpi, cpi->fb_idx_for_overlay, cm->cur_frame);
+    }
+
+    if (cpi->rc.is_src_frame_alt_ref) {
+      av2_set_target_rate(cpi, cm->width, cm->height);
+      av2_rc_postencode_update(cpi, *size);
     }
 
     if (!av2_check_keyframe_overlay(cpi->gf_group.index, &cpi->gf_group,

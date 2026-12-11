@@ -222,6 +222,7 @@ typedef struct {
   int64_t bits_off_target;
   int64_t vbr_bits_off_target;
   int64_t vbr_bits_off_target_fast;
+  int frame_level_fast_extra_bits;
 
   int decimation_factor;
   int decimation_count;
@@ -304,6 +305,19 @@ typedef struct {
   int resize_count;
   // Baseline frame base_qindex picked before applying any downscale QP offset.
   int unresized_base_qindex;
+
+  // Per-pyramid-layer rate correction factors for 2-pass VBR/CQBB.
+  double pyr_rate_correction_factors[MAX_ARF_LAYERS + 1];
+  uint8_t pyr_rcf_initialized[MAX_ARF_LAYERS + 1];
+
+  // Empirical per-layer coded-bit EMA within the current keyframe group
+  // (reset on every KEY_FRAME) used for closed-loop pyramid bit-share
+  // rebalancing when deeper leaf frames cannot consume their prior share.
+  double scene_layer_bits_avg[MAX_ARF_LAYERS + 1];
+  int scene_layer_count[MAX_ARF_LAYERS + 1];
+  double prev_gop_av_err;
+  double cur_gop_tr_ce_ratio;
+  double cur_gop_av_motion;
 
   // Per-superblock quantizer tracking for 1-pass RTC CBR BRU.
   struct {

@@ -214,6 +214,7 @@ typedef struct {
   int sr_update_lag;
 
   int kf_zeromotion_pct;
+  int kf_leading_static_frames;
   int last_kfgroup_zeromotion_pct;
   int extend_minq;
   int extend_maxq;
