@@ -905,18 +905,29 @@ static void resize_lanczos_hv_and_extend_frame(const YV12_BUFFER_CONFIG *src,
                                                int suby, int denom_hor,
                                                int num_hor, int denom_ver,
                                                int num_ver) {
+  // Fused non-normative encoder downsampler passband compensation to offset the
+  // cascaded Lanczos-5 downsampler + decoder Lanczos-5 upsampler rolloff
+  // without an extra filtering pass or additional filter taps.
+  static const double kEncLanczosCutoffScaleY = 1.03;
+  static const double kEncLanczosPreemphAlphaY = 0.02;
+  static const double kEncLanczosCutoffScaleC = 1.045;
+  static const double kEncLanczosPreemphAlphaC = 0.03;
   for (int i = 0; i < AVMMIN(num_planes, MAX_MB_PLANE); ++i) {
     const int is_uv = i > 0;
     const int lanczos_a_hor = is_uv ? LANCZOS_A_ENC_NONNORMATIVE_HOR_C
                                     : LANCZOS_A_ENC_NONNORMATIVE_HOR_Y;
     const int lanczos_a_ver = is_uv ? LANCZOS_A_ENC_NONNORMATIVE_VER_C
                                     : LANCZOS_A_ENC_NONNORMATIVE_VER_Y;
-    av2_resample_plane_2d_lanczos_hv(
+    const double cutoff_scale =
+        is_uv ? kEncLanczosCutoffScaleC : kEncLanczosCutoffScaleY;
+    const double preemph_alpha =
+        is_uv ? kEncLanczosPreemphAlphaC : kEncLanczosPreemphAlphaY;
+    av2_resample_plane_2d_lanczos_hv_preemph(
         src->buffers[i], src->crop_heights[is_uv], src->crop_widths[is_uv],
         src->strides[is_uv], dst->buffers[i], dst->crop_heights[is_uv],
         dst->crop_widths[is_uv], dst->strides[is_uv], is_uv ? subx : 0,
         is_uv ? suby : 0, bd, denom_hor, num_hor, denom_ver, num_ver,
-        lanczos_a_hor, lanczos_a_ver);
+        lanczos_a_hor, lanczos_a_ver, cutoff_scale, preemph_alpha);
   }
   extend_resized_frame_borders(dst, num_planes);
 }

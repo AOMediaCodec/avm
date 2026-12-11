@@ -47,6 +47,17 @@ void av2_resample_plane_2d_lanczos_hv(const uint16_t *const input, int height,
                                       int bd, int denom_hor, int num_hor,
                                       int denom_ver, int num_ver,
                                       int lanczos_a_hor, int lanczos_a_ver);
+// Non-normative 2D rational Lanczos resampler with optional fused downsampler
+// passband compensation: widens the sinc cutoff by `cutoff_scale` and folds a
+// 3-tap pre-emphasis kernel `[-preemph_alpha, 1 + 2*preemph_alpha,
+// -preemph_alpha]` in downsampled space into the Lanczos taps when downscaling
+// (num < denom). Filter length and upscaling/no-op behavior are unchanged.
+void av2_resample_plane_2d_lanczos_hv_preemph(
+    const uint16_t *const input, int height, int width, int in_stride,
+    uint16_t *output, int height2, int width2, int out_stride, int subx,
+    int suby, int bd, int denom_hor, int num_hor, int denom_ver, int num_ver,
+    int lanczos_a_hor, int lanczos_a_ver, double cutoff_scale,
+    double preemph_alpha);
 void av2_resample_plane_2d_lanczos_hv_c(const uint16_t *const input, int height,
                                         int width, int in_stride,
                                         uint16_t *output, int height2,
