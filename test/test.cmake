@@ -73,7 +73,6 @@ list(
   "${AVM_ROOT}/test/level_test.cc"
   "${AVM_ROOT}/test/monochrome_test.cc"
   "${AVM_ROOT}/test/resize_test.cc"
-  "${AVM_ROOT}/test/twopass_vbr_test.cc"
   "${AVM_ROOT}/test/y4m_test.cc"
   "${AVM_ROOT}/test/y4m_video_source.h"
   "${AVM_ROOT}/test/yuv_video_source.h"

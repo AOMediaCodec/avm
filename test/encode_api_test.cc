@@ -989,4 +989,110 @@ TEST(EncodeAPI, TuneVmafEndToEnd) {
 }
 #endif  // CONFIG_TUNE_VMAF
 
+TEST(EncodeAPI, TwoPassInvalidStats) {
+  constexpr unsigned int kWidth = 64;
+  constexpr unsigned int kHeight = 64;
+  constexpr unsigned int kNumFrames = 4;
+
+  avm_codec_iface_t *iface = avm_codec_av2_cx();
+  ASSERT_NE(iface, nullptr);
+
+  avm_codec_enc_cfg_t cfg;
+  ASSERT_EQ(AVM_CODEC_OK,
+            avm_codec_enc_config_default(iface, &cfg, AVM_USAGE_GOOD_QUALITY));
+  cfg.g_w = kWidth;
+  cfg.g_h = kHeight;
+  cfg.g_timebase.num = 1;
+  cfg.g_timebase.den = 30;
+  cfg.g_pass = AVM_RC_FIRST_PASS;
+  cfg.rc_end_usage = AVM_VBR;
+  cfg.rc_target_bitrate = 150;
+  cfg.g_lag_in_frames = 4;
+
+  avm_codec_ctx_t enc;
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_enc_init(&enc, iface, &cfg, 0));
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AVME_SET_CPUUSED, 6));
+
+  avm_image_t *img =
+      avm_img_alloc(nullptr, AVM_IMG_FMT_I420, kWidth, kHeight, 32);
+  ASSERT_NE(img, nullptr);
+
+  std::vector<uint8_t> stats_buf;
+  size_t stats_pkt_sz = 0;
+  unsigned int stats_pkt_count = 0;
+  unsigned int frame_pkt_count = 0;
+
+  auto drain_pass1 = [&]() {
+    avm_codec_iter_t iter = nullptr;
+    while (const avm_codec_cx_pkt_t *pkt = avm_codec_get_cx_data(&enc, &iter)) {
+      if (pkt->kind == AVM_CODEC_STATS_PKT) {
+        ++stats_pkt_count;
+        const size_t sz = pkt->data.twopass_stats.sz;
+        ASSERT_GT(sz, 0u);
+        if (stats_pkt_sz == 0) {
+          stats_pkt_sz = sz;
+        } else {
+          EXPECT_EQ(sz, stats_pkt_sz);
+        }
+        const auto *bytes =
+            reinterpret_cast<const uint8_t *>(pkt->data.twopass_stats.buf);
+        stats_buf.insert(stats_buf.end(), bytes, bytes + sz);
+      } else if (pkt->kind == AVM_CODEC_CX_FRAME_PKT) {
+        ++frame_pkt_count;
+      }
+    }
+  };
+
+  for (unsigned int f = 0; f < kNumFrames; ++f) {
+    for (int p = 0; p < 3; ++p) {
+      const int h =
+          (p == 0) ? static_cast<int>(kHeight) : static_cast<int>(kHeight / 2);
+      const int w =
+          (p == 0) ? static_cast<int>(kWidth) : static_cast<int>(kWidth / 2);
+      for (int y = 0; y < h; ++y) {
+        memset(img->planes[p] + y * img->stride[p],
+               static_cast<int>((64 + f * 24 + y) & 0xff), w);
+      }
+    }
+    ASSERT_EQ(AVM_CODEC_OK, avm_codec_encode(&enc, img, f, 1, 0));
+    ASSERT_NO_FATAL_FAILURE(drain_pass1());
+  }
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_encode(&enc, nullptr, 0, 0, 0));
+  ASSERT_NO_FATAL_FAILURE(drain_pass1());
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_destroy(&enc));
+
+  ASSERT_EQ(frame_pkt_count, 0u);
+  ASSERT_EQ(stats_pkt_count, kNumFrames + 1);
+  ASSERT_EQ(stats_buf.size(), (kNumFrames + 1) * stats_pkt_sz);
+
+  cfg.g_pass = AVM_RC_LAST_PASS;
+
+  // NULL buffer.
+  cfg.rc_twopass_stats_in.buf = nullptr;
+  cfg.rc_twopass_stats_in.sz = 0;
+  EXPECT_EQ(AVM_CODEC_INVALID_PARAM, avm_codec_enc_init(&enc, iface, &cfg, 0));
+
+  // Truncated packet.
+  cfg.rc_twopass_stats_in.buf = stats_buf.data();
+  cfg.rc_twopass_stats_in.sz = stats_buf.size() - 1;
+  EXPECT_EQ(AVM_CODEC_INVALID_PARAM, avm_codec_enc_init(&enc, iface, &cfg, 0));
+
+  // Fewer than two packets.
+  cfg.rc_twopass_stats_in.buf = stats_buf.data();
+  cfg.rc_twopass_stats_in.sz = stats_pkt_sz;
+  EXPECT_EQ(AVM_CODEC_INVALID_PARAM, avm_codec_enc_init(&enc, iface, &cfg, 0));
+
+  // Missing EOS summary packet.
+  cfg.rc_twopass_stats_in.buf = stats_buf.data();
+  cfg.rc_twopass_stats_in.sz = kNumFrames * stats_pkt_sz;
+  EXPECT_EQ(AVM_CODEC_INVALID_PARAM, avm_codec_enc_init(&enc, iface, &cfg, 0));
+
+  // Valid stats buffer succeeds.
+  cfg.rc_twopass_stats_in.buf = stats_buf.data();
+  cfg.rc_twopass_stats_in.sz = stats_buf.size();
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_enc_init(&enc, iface, &cfg, 0));
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_destroy(&enc));
+  avm_img_free(img);
+}
+
 }  // namespace

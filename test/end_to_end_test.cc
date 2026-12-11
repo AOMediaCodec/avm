@@ -29,6 +29,7 @@ const unsigned int kHeight = 90;
 const unsigned int kFramerate = 50;
 const unsigned int kFrames = 10;
 const int kBitrate = 500;
+const int kQp = 130;
 // List of psnr thresholds for speed settings 0-7 and 5 encoding modes
 const double kPsnrThreshold[][5] = {
 // Note:
@@ -104,14 +105,14 @@ int is_extension_y4m(const char *filename) {
 }
 
 class EndToEndTest
-    : public ::libavm_test::CodecTestWith3Params<libavm_test::TestMode,
-                                                 TestVideoParam, int>,
+    : public ::libavm_test::CodecTestWith4Params<
+          libavm_test::TestMode, TestVideoParam, int, avm_rc_mode>,
       public ::libavm_test::EncoderTest {
  protected:
   EndToEndTest()
       : EncoderTest(GET_PARAM(0)), test_video_param_(GET_PARAM(2)),
-        cpu_used_(GET_PARAM(3)), psnr_(0.0), nframes_(0),
-        encoding_mode_(GET_PARAM(1)) {}
+        cpu_used_(GET_PARAM(3)), rc_mode_(GET_PARAM(4)), psnr_(0.0),
+        nframes_(0), encoding_mode_(GET_PARAM(1)) {}
 
   virtual ~EndToEndTest() {}
 
@@ -119,7 +120,7 @@ class EndToEndTest
     InitializeConfig();
     SetMode(encoding_mode_);
     cfg_.g_lag_in_frames = 5;
-    cfg_.rc_end_usage = AVM_VBR;
+    cfg_.rc_end_usage = rc_mode_;
     cfg_.rc_max_quantizer = 224;
   }
 
@@ -146,6 +147,9 @@ class EndToEndTest
       encoder->Control(AVME_SET_ENABLEAUTOALTREF, 1);
       encoder->Control(AVME_SET_ARNR_MAXFRAMES, 7);
       encoder->Control(AVME_SET_ARNR_STRENGTH, 5);
+      if (rc_mode_ == AVM_Q || rc_mode_ == AVM_CQ) {
+        encoder->Control(AVME_SET_QP, kQp);
+      }
     }
   }
 
@@ -180,11 +184,13 @@ class EndToEndTest
     ASSERT_NO_FATAL_FAILURE(RunLoop(video.get()));
     const double psnr = GetAveragePsnr();
     EXPECT_GT(psnr, GetPsnrThreshold())
-        << "cpu used = " << cpu_used_ << ", encoding mode = " << encoding_mode_;
+        << "cpu used = " << cpu_used_ << ", encoding mode = " << encoding_mode_
+        << ", rc mode = " << rc_mode_;
   }
 
   TestVideoParam test_video_param_;
   int cpu_used_;
+  avm_rc_mode rc_mode_;
 
  private:
   double psnr_;
@@ -201,13 +207,15 @@ TEST_P(EndToEndTest, EndtoEndPSNRTest) { DoTest(); }
 AV2_INSTANTIATE_TEST_SUITE(EndToEndTestLarge,
                            ::testing::ValuesIn(kEncodingModeVectors),
                            ::testing::ValuesIn(kTestVectors),
-                           ::testing::ValuesIn(kCpuUsedVectors));
+                           ::testing::ValuesIn(kCpuUsedVectors),
+                           ::testing::Values(AVM_Q, AVM_VBR, AVM_CQ));
 
 AV2_INSTANTIATE_TEST_SUITE(EndToEndTest,
-                           ::testing::Values(::libavm_test::kTwoPassGood),
+                           ::testing::ValuesIn(kEncodingModeVectors),
                            ::testing::Values(kTestVectors[0],  // 8-bit 4:2:0
                                              kTestVectors[2],  // 8-bit 4:4:4
                                              kTestVectors[3]   // 10-bit 4:2:0
                                              ),
-                           ::testing::Values(5, 6));
+                           ::testing::Values(5, 6),
+                           ::testing::Values(AVM_Q, AVM_VBR, AVM_CQ));
 }  // namespace

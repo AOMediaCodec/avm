@@ -663,6 +663,130 @@ AV2_INSTANTIATE_TEST_SUITE(AVxEncoderSmsResetThreadTest,
                            ::testing::Values(5), ::testing::Values(2),
                            ::testing::Values(0), ::testing::Values(0));
 
+// Checks multi-threaded bit-exactness across thread counts for 2-pass VBR and
+// CQ modes (both tile-MT and row-MT) with full ARF/TPL lookahead.
+class AVxEncoderTwoPassRcThreadTest
+    : public ::libavm_test::CodecTestWith2Params<avm_rc_mode, int>,
+      public ::libavm_test::EncoderTest {
+ protected:
+  AVxEncoderTwoPassRcThreadTest()
+      : EncoderTest(GET_PARAM(0)), rc_mode_(GET_PARAM(1)),
+        row_mt_(GET_PARAM(2)), encoder_initialized_(false) {}
+
+  void SetUp() override {
+    InitializeConfig();
+    SetMode(::libavm_test::kTwoPassGood);
+    cfg_.rc_end_usage = rc_mode_;
+    cfg_.rc_target_bitrate = 250;
+    cfg_.g_lag_in_frames = 16;
+    cfg_.kf_mode = AVM_KF_AUTO;
+  }
+
+  void BeginPassHook(unsigned int pass) override {
+    encoder_initialized_ = false;
+    if (pass == 0) {
+      stats_bytes_.clear();
+    } else {
+      size_enc_.clear();
+      md5_enc_.clear();
+      md5_dec_.clear();
+    }
+  }
+
+  void PreEncodeFrameHook(::libavm_test::VideoSource * /*video*/,
+                          ::libavm_test::Encoder *encoder) override {
+    if (!encoder_initialized_) {
+      encoder->Control(AVME_SET_CPUUSED, 6);
+      encoder->Control(AV2E_SET_TILE_COLUMNS, 1);
+      encoder->Control(AV2E_SET_ROW_MT, row_mt_);
+      encoder->Control(AV2E_SET_SUPERBLOCK_SIZE,
+                       static_cast<unsigned int>(AVM_SUPERBLOCK_SIZE_64X64));
+      encoder->Control(AVME_SET_ENABLEAUTOALTREF, 1);
+      encoder->Control(AV2E_SET_ENABLE_TPL_MODEL, 1);
+      encoder->Control(AV2E_SET_DELTAQ_MODE, 1);
+      if (rc_mode_ == AVM_CQ) {
+        encoder->Control(AVME_SET_QP, 150);
+      }
+      encoder_initialized_ = true;
+    }
+  }
+
+  void StatsPktHook(const avm_codec_cx_pkt_t *pkt) override {
+    if (pkt->data.twopass_stats.buf != nullptr &&
+        pkt->data.twopass_stats.sz > 0) {
+      stats_bytes_.append(
+          reinterpret_cast<const char *>(pkt->data.twopass_stats.buf),
+          pkt->data.twopass_stats.sz);
+    }
+  }
+
+  void FramePktHook(const avm_codec_cx_pkt_t *pkt,
+                    ::libavm_test::DxDataIterator * /*dec_iter*/) override {
+    if (pkt->kind != AVM_CODEC_CX_FRAME_PKT &&
+        pkt->kind != AVM_CODEC_CX_FRAME_NULL_PKT) {
+      return;
+    }
+    const bool is_non_null = (pkt->kind == AVM_CODEC_CX_FRAME_PKT);
+    const size_t sz = is_non_null ? pkt->data.frame.sz : 0u;
+    size_enc_.push_back(sz);
+    if (is_non_null && pkt->data.frame.buf != nullptr && sz > 0) {
+      ::libavm_test::MD5 md5;
+      md5.Add(reinterpret_cast<const uint8_t *>(pkt->data.frame.buf), sz);
+      md5_enc_.emplace_back(md5.Get());
+    } else {
+      md5_enc_.emplace_back("null");
+    }
+  }
+
+  void DecompressedFrameHook(const avm_image_t &img,
+                             avm_codec_pts_t /*pts*/) override {
+    ::libavm_test::MD5 md5;
+    md5.Add(&img);
+    md5_dec_.emplace_back(md5.Get());
+  }
+
+  void DoTwoPassRcThreadTest() {
+    ::libavm_test::YUVVideoSource video(
+        "desktop1.320_180.yuv", AVM_IMG_FMT_I420, 320, 180, 30, 1, 0, 18);
+    // row_mt=1 activates when threads > 1, so compare 2 vs 4 threads for
+    // row_mt=1 and 1 vs 2 threads for row_mt=0.
+    const int ref_threads = row_mt_ ? 2 : 1;
+    const int test_threads = row_mt_ ? 4 : 2;
+
+    cfg_.g_threads = ref_threads;
+    ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
+    ASSERT_FALSE(stats_bytes_.empty());
+    ASSERT_EQ(md5_enc_.size(), 18u);
+    const std::string ref_stats = stats_bytes_;
+    const std::vector<size_t> ref_size_enc = size_enc_;
+    const std::vector<std::string> ref_md5_enc = md5_enc_;
+    const std::vector<std::string> ref_md5_dec = md5_dec_;
+
+    cfg_.g_threads = test_threads;
+    ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
+    EXPECT_EQ(ref_stats, stats_bytes_);
+    EXPECT_EQ(ref_size_enc, size_enc_);
+    EXPECT_EQ(ref_md5_enc, md5_enc_);
+    EXPECT_EQ(ref_md5_dec, md5_dec_);
+  }
+
+  avm_rc_mode rc_mode_;
+  int row_mt_;
+  bool encoder_initialized_;
+  std::string stats_bytes_;
+  std::vector<size_t> size_enc_;
+  std::vector<std::string> md5_enc_;
+  std::vector<std::string> md5_dec_;
+};
+
+TEST_P(AVxEncoderTwoPassRcThreadTest, EncoderResultTest) {
+  DoTwoPassRcThreadTest();
+}
+
+AV2_INSTANTIATE_TEST_SUITE(AVxEncoderTwoPassRcThreadTest,
+                           ::testing::Values(AVM_VBR, AVM_CQ),
+                           ::testing::Values(0, 1));
+
 // Test cpu_used 0, 1, 3 and 5.
 AV2_INSTANTIATE_TEST_SUITE(AVxEncoderThreadTestLarge,
                            ::testing::Values(::libavm_test::kTwoPassGood,
