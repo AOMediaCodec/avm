@@ -89,7 +89,7 @@ class UniformTileConfigTestLarge
     if (video->frame() == 0) {
       encoder->Control(AV2E_SET_TILE_COLUMNS, tile_config_param_.tile_cols);
       encoder->Control(AV2E_SET_TILE_ROWS, tile_config_param_.tile_rows);
-      encoder->Control(AVME_SET_CPUUSED, 5);
+      encoder->Control(AVME_SET_CPUUSED, 6);
       if (end_usage_check_ == AVM_Q) {
         encoder->Control(AVME_SET_QP, 210);
       }
@@ -167,7 +167,7 @@ class NonUniformTileConfigTestLarge
   virtual void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                                   ::libavm_test::Encoder *encoder) {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 5);
+      encoder->Control(AVME_SET_CPUUSED, 6);
       if (rc_end_usage_ == AVM_Q) {
         encoder->Control(AVME_SET_QP, 210);
       }
@@ -329,7 +329,7 @@ class TileGroupTestLarge
   virtual void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                                   ::libavm_test::Encoder *encoder) {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 5);
+      encoder->Control(AVME_SET_CPUUSED, 6);
       encoder->Control(AVME_SET_QP, 210);
       encoder->Control(AV2E_SET_NUM_TG, tile_group_config_params_.num_tg);
       encoder->Control(AV2E_SET_TILE_COLUMNS,

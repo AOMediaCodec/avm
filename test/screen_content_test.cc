@@ -50,7 +50,7 @@ class ScreenContentToolsTestLarge
   virtual void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                                   ::libavm_test::Encoder *encoder) {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 5);
+      encoder->Control(AVME_SET_CPUUSED, 6);
       encoder->Control(AVME_SET_ENABLEAUTOALTREF, 1);
       encoder->Control(AV2E_SET_TUNE_CONTENT, tune_content_);
     }

@@ -2588,11 +2588,11 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
   // resolutions > 270p (keeping speed 0 unchanged, and avoiding photo
   // subtraction or subsampling at <= 270p where a 16x16 grid is too coarse).
   // Adds anti-aliased text/UI counting, textured-photo penalty, 50%
-  // checkerboard subsampling (speed >= 3), and the speed >= 5 keyframe
+  // checkerboard subsampling (speed >= 4), and the speed >= 6 keyframe
   // fallback on top of the baseline 2..4-color block count.
   const bool enable_extended_scc_detect =
       cpi->oxcf.speed >= 1 && AVMMIN(cm->width, cm->height) > 270;
-  const int step = (cpi->oxcf.speed >= 3 && enable_extended_scc_detect) ? 2 : 1;
+  const int step = (cpi->oxcf.speed >= 4 && enable_extended_scc_detect) ? 2 : 1;
   for (int r = 0; r + blk_h <= height; r += blk_h) {
     const int init_c = (step == 2 && ((r / blk_h) & 1)) ? blk_w : 0;
     for (int c = init_c; c + blk_w <= width; c += blk_w * step) {
@@ -2664,10 +2664,10 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
       allow_sc &&
       ((int64_t)adj_low_color_var_blks * blk_area * var_factor > area);
 
-  // When the two-pass keyframe trial is disabled (speed >= 5), rescue partial
+  // When the two-pass keyframe trial is disabled (speed >= 6), rescue partial
   // screen-content keyframes just below the 1/11 threshold if they have > 1/17
   // high-contrast low-color blocks.
-  if (enable_extended_scc_detect && cpi->oxcf.speed >= 5 &&
+  if (enable_extended_scc_detect && cpi->oxcf.speed >= 6 &&
       cm->current_frame.frame_type == KEY_FRAME && !allow_sc &&
       ((int64_t)adj_high_contrast_blks * blk_area * 17 > area)) {
     strict_sc = true;
@@ -5388,14 +5388,14 @@ static int encode_frame_to_data_rate(AV2_COMP *cpi, size_t *size, uint8_t *dest,
       // For non-strong (or speed-0) screen-content keyframes, keep
       // speed-feature exemptions (is_screen_content_type) restricted to boosted
       // frames while propagating allow_screen_content_tools to non-boosted
-      // inter frames at speed >= 2 (enabling adaptive integer-MV forcing, plus
-      // palette for trial-confirmed keyframes at speeds 2-4).
+      // inter frames at speed >= 3 (enabling adaptive integer-MV forcing, plus
+      // palette for trial-confirmed keyframes at speeds 3-5).
       if (frame_is_kf_gf_arf(cpi)) {
         features->allow_screen_content_tools = 1;
         if (cpi->is_screen_content_type == SCC_FRAME_NONE) {
           cpi->is_screen_content_type = SCC_FRAME_WEAK;
         }
-      } else if (cpi->oxcf.speed >= 2) {
+      } else if (cpi->oxcf.speed >= 3) {
         features->allow_screen_content_tools = 1;
       }
     }

@@ -286,9 +286,9 @@ int opfl_refine_fullpel_mv_one_sided(
   uint16_t *pred_ptr = &pred->buf[smv->row * pred->stride + smv->col];
 
   const int sp6_enable_omvs =
-      cpi->oxcf.mode == GOOD && cpi->speed == 6 &&
+      cpi->oxcf.mode == GOOD && cpi->speed == 7 &&
       (frame_is_kf_gf_arf(cpi) || cpi->common.current_frame.pyramid_level <= 2);
-  if ((cpi->oxcf.mode == REALTIME || cpi->speed >= 6) && !sp6_enable_omvs) {
+  if ((cpi->oxcf.mode == REALTIME || cpi->speed >= 7) && !sp6_enable_omvs) {
     const int sad =
         ms_params->vfp->sdf(src->buf, src->stride, pred_ptr, pred->stride);
     if (sad < bw * bh * OMVS_SAD_THR) return 1;

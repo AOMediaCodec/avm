@@ -484,7 +484,7 @@ class ResizeDynamicAndSubgopTest
   void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                           ::libavm_test::Encoder *encoder) override {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 6);
+      encoder->Control(AVME_SET_CPUUSED, 7);
       encoder->Control(AVME_SET_ENABLEAUTOALTREF, 1);
       encoder->Control(AV2E_SET_MIN_GF_INTERVAL, kSubgopInterval);
       encoder->Control(AV2E_SET_MAX_GF_INTERVAL, kSubgopInterval);
@@ -573,7 +573,7 @@ class ResizeDynamicZeroLagTest
   void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                           ::libavm_test::Encoder *encoder) override {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 6);
+      encoder->Control(AVME_SET_CPUUSED, 7);
       encoder->Control(AVME_SET_ENABLEAUTOALTREF, 0);
       encoder->Control(AV2E_SET_MIN_GF_INTERVAL, 4);
       encoder->Control(AV2E_SET_MAX_GF_INTERVAL, 4);
@@ -672,7 +672,7 @@ class ResizeDynamicScreenContentGuardTest
   void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                           ::libavm_test::Encoder *encoder) override {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 6);
+      encoder->Control(AVME_SET_CPUUSED, 7);
       encoder->Control(AVME_SET_ENABLEAUTOALTREF, 1);
       encoder->Control(AV2E_SET_MIN_GF_INTERVAL, 4);
       encoder->Control(AV2E_SET_MAX_GF_INTERVAL, 4);
@@ -801,7 +801,7 @@ class ResizeDynamicAnisotropicTest
   void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                           ::libavm_test::Encoder *encoder) override {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 6);
+      encoder->Control(AVME_SET_CPUUSED, 7);
       encoder->Control(AVME_SET_ENABLEAUTOALTREF, 1);
       encoder->Control(AV2E_SET_MIN_GF_INTERVAL, 8);
       encoder->Control(AV2E_SET_MAX_GF_INTERVAL, 8);
@@ -972,7 +972,7 @@ class ResizeDynamicDeepScaleTest
   void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                           ::libavm_test::Encoder *encoder) override {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 6);
+      encoder->Control(AVME_SET_CPUUSED, 7);
       encoder->Control(AV2E_SET_TILE_COLUMNS, 2);
       encoder->Control(AVME_SET_ENABLEAUTOALTREF, 1);
       encoder->Control(AV2E_SET_MIN_GF_INTERVAL, 8);

@@ -25,7 +25,7 @@ constexpr libavm_test::TestMode kEncodingModeVectors[] = {
 };
 
 // Encoding speeds
-constexpr int kCpuUsedVectors[] = { 5 };
+constexpr int kCpuUsedVectors[] = { 6 };
 
 // Number of QM sets (Y, U, V levels) used for each frame
 constexpr int kFrameQmNumVectors[] = { 1, 2, 3, 4 };

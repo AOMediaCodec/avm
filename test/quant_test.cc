@@ -398,7 +398,7 @@ class QuantizerBoundsCheckTestLarge
   virtual void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                                   ::libavm_test::Encoder *encoder) {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 5);
+      encoder->Control(AVME_SET_CPUUSED, 6);
     }
   }
 

@@ -180,9 +180,9 @@ TEST_P(CpuSpeedTestLarge, TestEncodeHighBitrate) { TestEncodeHighBitrate(); }
 TEST_P(CpuSpeedTestLarge, TestLowBitrate) { TestLowBitrate(); }
 
 AV2_INSTANTIATE_TEST_SUITE(CpuSpeedTest, GOODQUALITY_TEST_MODES,
-                           ::testing::Values(5));
+                           ::testing::Values(6));
 AV2_INSTANTIATE_TEST_SUITE(CpuSpeedTestLarge, GOODQUALITY_TEST_MODES,
-                           ::testing::Values(1));
+                           ::testing::Values(2));
 
 class MovingVideoSource : public ::libavm_test::DummyVideoSource {
  public:
@@ -266,7 +266,7 @@ class RecodeSpeedFeaturesTest : public ::libavm_test::EncoderTest,
   void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                           ::libavm_test::Encoder *encoder) override {
     if (video->frame() == 0 && visible_pkt_count_ == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 2);
+      encoder->Control(AVME_SET_CPUUSED, 3);
       encoder->Control(AVME_SET_QP, kTargetQindex);
       encoder->Control(AV2E_SET_MIN_CR, 0);
       encoder->Control(AVME_SET_ENABLEAUTOALTREF, 1);

@@ -422,11 +422,11 @@ class AVxEncoderThreadTestLarge : public AVxEncoderThreadTest {};
 TEST_P(AVxEncoderThreadTestLarge, EncoderResultTest) { DoTest(); }
 
 AV2_INSTANTIATE_TEST_SUITE(AVxFirstPassEncoderThreadTest, TWO_PASS_TEST_MODES,
-                           ::testing::Range(1, 4, 2), ::testing::Range(0, 2),
+                           ::testing::Range(2, 5, 2), ::testing::Range(0, 2),
                            ::testing::Range(0, 2));
 
 AV2_INSTANTIATE_TEST_SUITE(AVxEncoderThreadTest, GOODQUALITY_TEST_MODES,
-                           ::testing::Values(2), ::testing::Values(0, 2),
+                           ::testing::Values(3), ::testing::Values(0, 2),
                            ::testing::Values(0, 2), ::testing::Values(0, 1));
 
 // Checks that the LR and GDF searches give the same output on 1 to 4 threads
@@ -470,7 +470,7 @@ TEST_P(AVxEncoderLrGdfThreadTest, EncoderResultTest) { DoLrGdfTest(); }
 
 AV2_INSTANTIATE_TEST_SUITE(AVxEncoderLrGdfThreadTest,
                            ::testing::Values(::libavm_test::kOnePassGood),
-                           ::testing::Values(4, 5, 6), ::testing::Values(1),
+                           ::testing::Values(5, 6, 7), ::testing::Values(1),
                            ::testing::Values(1), ::testing::Values(0));
 
 // Checks that COST_UPD_TILE MV/IntraBC cost table copying in
@@ -516,7 +516,7 @@ TEST_P(AVxEncoderMvCostUpdTileThreadTest, EncoderResultTest) {
 
 AV2_INSTANTIATE_TEST_SUITE(AVxEncoderMvCostUpdTileThreadTest,
                            ::testing::Values(::libavm_test::kOnePassGood),
-                           ::testing::Values(6), ::testing::Values(1),
+                           ::testing::Values(7), ::testing::Values(1),
                            ::testing::Values(0), ::testing::Values(0, 1));
 
 // Exercises the COST_UPD_TILE IntraBC dv_joint_shell_cost copy path in
@@ -558,12 +558,12 @@ TEST_P(AVxEncoderMvCostUpdTileRtThreadTest, EncoderResultTest) {
 
 AV2_INSTANTIATE_TEST_SUITE(AVxEncoderMvCostUpdTileRtThreadTest,
                            ::testing::Values(::libavm_test::kOnePassGood),
-                           ::testing::Values(7), ::testing::Values(1),
+                           ::testing::Values(8), ::testing::Values(1),
                            ::testing::Values(0), ::testing::Values(0));
 
 // Synthetic 1088x1088 natural-like moving pattern for testing
 // SIMPLE_MOTION_DATA_TREE state isolation across superblocks and into
-// subsequent keyframes at speed >= 4 without external test vectors.
+// subsequent keyframes at speed >= 5 without external test vectors.
 class Synthetic1080pSmsVideoSource : public ::libavm_test::DummyVideoSource {
  public:
   static constexpr unsigned int kWidth = 1088;
@@ -615,7 +615,7 @@ class Synthetic1080pSmsVideoSource : public ::libavm_test::DummyVideoSource {
   }
 };
 
-// Verifies thread-count invariance (1 vs 4 threads) at speed >= 4 on >= 1080p
+// Verifies thread-count invariance (1 vs 4 threads) at speed >= 5 on >= 1080p
 // frames spanning an inter-to-keyframe transition, where stale per-thread
 // SIMPLE_MOTION_DATA_TREE valid flags would otherwise leak across superblocks
 // and into the second keyframe.
@@ -660,14 +660,14 @@ TEST_P(AVxEncoderSmsResetThreadTest, EncoderResultTest) { DoSmsResetTest(); }
 
 AV2_INSTANTIATE_TEST_SUITE(AVxEncoderSmsResetThreadTest,
                            ::testing::Values(::libavm_test::kOnePassGood),
-                           ::testing::Values(5), ::testing::Values(2),
+                           ::testing::Values(6), ::testing::Values(2),
                            ::testing::Values(0), ::testing::Values(0));
 
-// Test cpu_used 0, 1, 3 and 5.
+// Test cpu_used 0, 2, 4 and 6.
 AV2_INSTANTIATE_TEST_SUITE(AVxEncoderThreadTestLarge,
                            ::testing::Values(::libavm_test::kTwoPassGood,
                                              ::libavm_test::kOnePassGood),
-                           ::testing::Values(0, 1, 3, 5),
+                           ::testing::Values(0, 2, 4, 6),
                            ::testing::Values(1, 6), ::testing::Values(1, 6),
                            ::testing::Values(0, 1));
 

@@ -205,7 +205,7 @@ avm_multithread_available() {
 
 # Echoes "fast" encode params for use with avmenc.
 avmenc_encode_test_fast_params() {
-  echo "--cpu-used=5
+  echo "--cpu-used=6
         --limit=${AV2_ENCODE_TEST_FRAME_LIMIT}
         --lag-in-frames=0
         --test-decode=fatal"
@@ -213,7 +213,7 @@ avmenc_encode_test_fast_params() {
 
 # Echoes "fast" encode params for use with avmenc, with nonzero lag
 avmenc_encode_test_fast_params_lag() {
-  echo "--cpu-used=5
+  echo "--cpu-used=6
         --limit=${AV2_ENCODE_TEST_FRAME_LIMIT}
         --lag-in-frames=10
         --test-decode=fatal"
@@ -409,7 +409,7 @@ encode_yuv_raw_input_with_olks_and_kf_filter() {
       --tile-columns=0 \
       --threads=1 \
       --enable-intrabc-ext=2 \
-      --cpu-used=5 \
+      --cpu-used=6 \
       --enable-fwd-kf=1 \
       --limit=49 \
       --skip=0 \

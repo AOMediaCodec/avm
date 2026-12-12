@@ -35,7 +35,7 @@
 
 #define MIN_BOOST_COMBINE_FACTOR 4.0
 #define MAX_BOOST_COMBINE_FACTOR 12.0
-// TODO(urvang): Augment array for FLEX_PARTITION: used in speed >= 3.
+// TODO(urvang): Augment array for FLEX_PARTITION: used in speed >= 4.
 
 const int av2_default_tx_type_probs
     [FRAME_UPDATE_TYPES][TX_SIZES_ALL][PRIMARY_TX_TYPES] = {
@@ -559,14 +559,14 @@ BLOCK_SIZE av2_select_sb_size(const AV2_COMP *const cpi) {
     // speed heuristic at the top resolution.
     const int top_short_side =
         AVMMIN(oxcf->frm_dim_cfg.width, oxcf->frm_dim_cfg.height);
-    if (oxcf->speed > 1 && !av2_wants_two_pass_partition(oxcf)) {
+    if (oxcf->speed >= 3 && !av2_wants_two_pass_partition(oxcf)) {
       chosen = top_short_side > 480 ? BLOCK_128X128 : BLOCK_64X64;
     } else {
       chosen = top_short_side >= 720  ? BLOCK_256X256
                : top_short_side > 480 ? BLOCK_128X128
                                       : BLOCK_64X64;
     }
-  } else if (oxcf->speed > 1 && !av2_wants_two_pass_partition(oxcf)) {
+  } else if (oxcf->speed >= 3 && !av2_wants_two_pass_partition(oxcf)) {
     // TODO(any): Possibly could improve this with a heuristic.
     // When resize is on, 'cm->width / height' can change between calls, so we
     // don't apply this heuristic there. Things break if superblock size

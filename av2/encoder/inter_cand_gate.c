@@ -77,7 +77,7 @@ static INLINE int get_cand_group(PREDICTION_MODE mode,
 // and joint-MVD modes cost much time and rarely win. Level 1 never skips the
 // single-reference NEWMV candidates: the compound modes with a NEWMV component
 // start from their motion vectors (is_single_newmv_valid()). Tuned on CTC A2
-// at speeds 1 to 6.
+// at speeds 1 to 7.
 static const float inter_cand_gate_logit_thresh[][INTER_CAND_GROUPS] = {
   // NEAR,  NEW,                   WARP,   TIP,    COMP,   OPFL,   JOINT
   { -5.00f, INTER_CAND_GATE_NEVER, -5.00f, -5.00f, -5.00f, -5.00f, -5.00f },

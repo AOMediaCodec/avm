@@ -35,16 +35,18 @@ const double kPsnrThreshold[][5] = {
 // AV2 HBD average PSNR is slightly lower than AV2.
 // We make two cases here to enable the testing and
 // guard picture quality.
+// Speeds 1 and 2 share a row: speed 2 is the preset that used to be speed 1,
+// and speed 1 keeps more of the speed-0 search, so it cannot do worse.
 #if CONFIG_AV2_ENCODER
   { 36.0, 37.0, 37.0, 37.0, 37.0 }, { 31.0, 36.0, 36.0, 36.0, 36.0 },
-  { 31.0, 35.0, 35.0, 35.0, 35.0 }, { 31.0, 34.0, 34.0, 34.0, 34.0 },
-  { 31.0, 33.0, 33.0, 33.0, 33.0 }, { 31.0, 32.0, 32.0, 32.0, 32.0 },
-  { 30.0, 31.0, 31.0, 31.0, 31.0 }, { 29.0, 30.0, 30.0, 30.0, 30.0 },
+  { 31.0, 36.0, 36.0, 36.0, 36.0 }, { 31.0, 35.0, 35.0, 35.0, 35.0 },
+  { 31.0, 34.0, 34.0, 34.0, 34.0 }, { 31.0, 33.0, 33.0, 33.0, 33.0 },
+  { 31.0, 32.0, 32.0, 32.0, 32.0 }, { 30.0, 31.0, 31.0, 31.0, 31.0 },
 #else
   { 36.0, 37.0, 37.0, 37.0, 37.0 }, { 35.0, 36.0, 36.0, 36.0, 36.0 },
-  { 34.0, 35.0, 35.0, 35.0, 35.0 }, { 33.0, 34.0, 34.0, 34.0, 34.0 },
-  { 32.0, 33.0, 33.0, 33.0, 33.0 }, { 31.0, 32.0, 32.0, 32.0, 32.0 },
-  { 30.0, 31.0, 31.0, 31.0, 31.0 }, { 29.0, 30.0, 30.0, 30.0, 30.0 },
+  { 35.0, 36.0, 36.0, 36.0, 36.0 }, { 34.0, 35.0, 35.0, 35.0, 35.0 },
+  { 33.0, 34.0, 34.0, 34.0, 34.0 }, { 32.0, 33.0, 33.0, 33.0, 33.0 },
+  { 31.0, 32.0, 32.0, 32.0, 32.0 }, { 30.0, 31.0, 31.0, 31.0, 31.0 },
 #endif  // CONFIG_AV2_ENCODER
 };
 
@@ -92,8 +94,9 @@ const libavm_test::TestMode kEncodingModeVectors[] = {
   ::libavm_test::kOnePassGood,
 };
 
-// Speed settings tested
-const int kCpuUsedVectors[] = { 1, 3, 5 };
+// Speed settings tested. 2, 4 and 6 are the presets that used to be 1, 3 and
+// 5; 1 is the new tuned speed 1 and 7 is the new top speed.
+const int kCpuUsedVectors[] = { 1, 2, 4, 6, 7 };
 
 int is_extension_y4m(const char *filename) {
   const char *dot = strrchr(filename, '.');
@@ -138,8 +141,10 @@ class EndToEndTest
     if (video->frame() == 0) {
       encoder->Control(AV2E_SET_TILE_COLUMNS, 4);
       encoder->Control(AVME_SET_CPUUSED, cpu_used_);
-      // Test screen coding tools at cpu_used = 1 && encoding mode is two-pass.
-      if (cpu_used_ == 1 && encoding_mode_ == ::libavm_test::kTwoPassGood)
+      // Test screen coding tools at cpu_used = 1 and 2, the two speeds that
+      // derive from the old speed 1, && encoding mode is two-pass.
+      if (cpu_used_ >= 1 && cpu_used_ <= 2 &&
+          encoding_mode_ == ::libavm_test::kTwoPassGood)
         encoder->Control(AV2E_SET_TUNE_CONTENT, AVM_CONTENT_SCREEN);
       else
         encoder->Control(AV2E_SET_TUNE_CONTENT, AVM_CONTENT_DEFAULT);
@@ -206,5 +211,5 @@ AV2_INSTANTIATE_TEST_SUITE(EndToEndTestLarge,
 AV2_INSTANTIATE_TEST_SUITE(EndToEndTest,
                            ::testing::Values(kEncodingModeVectors[0]),
                            ::testing::Values(kTestVectors[2]),  // 444
-                           ::testing::Values(kCpuUsedVectors[2]));
+                           ::testing::Values(6));
 }  // namespace

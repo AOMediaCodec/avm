@@ -122,7 +122,7 @@ void parity_hiding_trellis_off(const struct AV2_COMP *cpi, MACROBLOCK *mb,
 // This function can be used as (i) a further optimization to reduce the
 // redundancy of quantized coefficients (a.k.a., `qcoeff`) after trellis
 // optimization, or (ii) an alternative to trellis optimization in high-speed
-// compression mode (e.g., real-time mode under speed-6) due to its LOW time
+// compression mode (e.g., real-time mode under speed-7) due to its LOW time
 // complexity. The rational behind is to drop out the may-be redundant quantized
 // coefficient which is among a bunch of zeros. NOTE: This algorithm is not as
 // accurate as trellis optimization since the hyper-parameters are hard-coded

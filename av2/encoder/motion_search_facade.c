@@ -116,8 +116,8 @@ static int use_fine_search_interval(const AV2_COMP *const cpi) {
   return cpi->is_screen_content_type &&
          (cpi->gf_group.update_type[cpi->gf_group.index] == ARF_UPDATE ||
           cpi->gf_group.update_type[cpi->gf_group.index] == KFFLT_UPDATE) &&
-         (cpi->oxcf.speed <= 3 ||
-          (cpi->oxcf.speed == 4 && av2_is_strong_scc(cpi)));
+         (cpi->oxcf.speed <= 4 ||
+          (cpi->oxcf.speed == 5 && av2_is_strong_scc(cpi)));
 }
 
 void av2_single_motion_search(const AV2_COMP *const cpi, MACROBLOCK *x,

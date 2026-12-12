@@ -204,7 +204,7 @@ TEST_P(AV2NewEncodeDecodePerfTest, PerfTest) {
       video_name, kAV2EncodePerfTestVectors[i].width,
       kAV2EncodePerfTestVectors[i].height, timebase.den, timebase.num, 0,
       kAV2EncodePerfTestVectors[i].frames);
-  set_speed(2);
+  set_speed(3);
 
   ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
 

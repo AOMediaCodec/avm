@@ -195,9 +195,9 @@ TEST(MiAllocTest, DefersMiAllocationUntilFirstEncode) {
   EXPECT_EQ(cpi->mbmi_ext_info.frame_base, nullptr);
   EXPECT_EQ(cpi->mbmi_ext_info.alloc_size, 0);
 
-  // Switching to RT speed 7 via av2_change_config() updates mi_alloc_bsize to
+  // Switching to RT speed 8 via av2_change_config() updates mi_alloc_bsize to
   // BLOCK_8X8 while keeping buffer allocation deferred until encode time.
-  oxcf.speed = 7;
+  oxcf.speed = 8;
   av2_change_config(cpi, &oxcf);
   EXPECT_EQ(cpi->common.mi_params.mi_alloc_bsize, BLOCK_8X8);
   EXPECT_EQ(cpi->common.mi_params.mi_alloc, nullptr);
@@ -205,7 +205,7 @@ TEST(MiAllocTest, DefersMiAllocationUntilFirstEncode) {
   EXPECT_EQ(cpi->mbmi_ext_info.frame_base, nullptr);
   EXPECT_EQ(cpi->mbmi_ext_info.alloc_size, 0);
 
-  // Encoding the first frame at RT speed 7 allocates MI and mbmi_ext_info
+  // Encoding the first frame at RT speed 8 allocates MI and mbmi_ext_info
   // directly at BLOCK_8X8 granularity (4x smaller than BLOCK_4X4).
   cpi->lookahead = av2_lookahead_init(
       cpi->oxcf.frm_dim_cfg.width, cpi->oxcf.frm_dim_cfg.height, 1, 1,
@@ -260,9 +260,9 @@ TEST(MiAllocTest, DefersMiAllocationUntilFirstEncode) {
   EXPECT_NE(cpi->mbmi_ext_info.frame_base, nullptr);
   EXPECT_EQ(cpi->mbmi_ext_info.alloc_size, 80 * 45);
 
-  // Switching mid-stream to speed 6 (BLOCK_4X4) and encoding another frame
+  // Switching mid-stream to speed 7 (BLOCK_4X4) and encoding another frame
   // grows MI and mbmi_ext_info buffers cleanly to 4x4 capacity.
-  oxcf.speed = 6;
+  oxcf.speed = 7;
   av2_change_config(cpi, &oxcf);
   ASSERT_EQ(av2_receive_raw_frame(cpi, 0, &src, 1, 2), 0);
   ASSERT_EQ(av2_get_compressed_data(cpi, &frame_flags, &size, cx_buf.data(),
@@ -298,7 +298,7 @@ TEST(MiAllocTest, InitAndDestroyWithoutEncoding) {
     ASSERT_EQ(AVM_CODEC_OK, avm_codec_enc_init(&enc, avm_codec_av2_cx(), &cfg,
                                                /*flags=*/0));
     if (c.usage == AVM_USAGE_REALTIME) {
-      ASSERT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AVME_SET_CPUUSED, 7));
+      ASSERT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AVME_SET_CPUUSED, 8));
     }
     // Flushing without encoding any frames must succeed cleanly while MI
     // buffers remain deferred (including av2_end_first_pass on pass 1).
@@ -307,21 +307,21 @@ TEST(MiAllocTest, InitAndDestroyWithoutEncoding) {
   }
 }
 
-TEST(MiAllocTest, EncSetupMiOnlyZeroesActiveEntriesAtRtSpeed7) {
+TEST(MiAllocTest, EncSetupMiOnlyZeroesActiveEntriesAtRtSpeed8) {
   AV2_COMMON cm;
   InitCommonForRtEncoder(&cm);
 
   // Initial allocation at speed 0 (as done during avm_codec_enc_init_ver
-  // before --cpu-used=7 is applied): 1920x1128 aligns to 512x320 4x4 MIs.
+  // before --cpu-used=8 is applied): 1920x1128 aligns to 512x320 4x4 MIs.
   ASSERT_EQ(av2_alloc_context_buffers(&cm, 1920, 1128, /*speed=*/0), 0);
   EXPECT_EQ(cm.mi_params.mi_alloc_bsize, BLOCK_4X4);
   const int capacity_4x4 = 512 * 320;
   EXPECT_EQ(cm.mi_params.mi_alloc_size, capacity_4x4);
 
-  // Switching to RT speed 7 raises mi_alloc_bsize to BLOCK_8X8, which only
+  // Switching to RT speed 8 raises mi_alloc_bsize to BLOCK_8X8, which only
   // uses 256x160 active entries (4x smaller). enc_setup_mi() must zero only
   // the active 8x8 entries rather than the full 4x4 buffer capacity.
-  ASSERT_EQ(av2_alloc_context_buffers(&cm, 1920, 1128, /*speed=*/7), 0);
+  ASSERT_EQ(av2_alloc_context_buffers(&cm, 1920, 1128, /*speed=*/8), 0);
   EXPECT_EQ(cm.mi_params.mi_alloc_bsize, BLOCK_8X8);
   EXPECT_EQ(cm.mi_params.mi_alloc_size, capacity_4x4);
 
@@ -338,13 +338,13 @@ TEST(MiAllocTest, EncSetupMiOnlyZeroesActiveEntriesOnDownscaledFrame) {
   AV2_COMMON cm;
   InitCommonForRtEncoder(&cm);
 
-  // Allocate at 1920x1128 speed 7 (BLOCK_8X8, 40960 entries), then downscale
-  // to 960x540 at speed 7 (same BLOCK_8X8 floor, active entries = 128x96).
-  ASSERT_EQ(av2_alloc_context_buffers(&cm, 1920, 1128, /*speed=*/7), 0);
+  // Allocate at 1920x1128 speed 8 (BLOCK_8X8, 40960 entries), then downscale
+  // to 960x540 at speed 8 (same BLOCK_8X8 floor, active entries = 128x96).
+  ASSERT_EQ(av2_alloc_context_buffers(&cm, 1920, 1128, /*speed=*/8), 0);
   const int capacity = 256 * 160;
   ASSERT_EQ(cm.mi_params.mi_alloc_size, capacity);
 
-  ASSERT_EQ(av2_alloc_context_buffers(&cm, 960, 540, /*speed=*/7), 0);
+  ASSERT_EQ(av2_alloc_context_buffers(&cm, 960, 540, /*speed=*/8), 0);
   EXPECT_EQ(cm.mi_params.mi_alloc_bsize, BLOCK_8X8);
   EXPECT_EQ(cm.mi_params.mi_alloc_size, capacity);
 
@@ -361,7 +361,7 @@ TEST(MiAllocTest, EncSetupMiOnlyZeroesActiveEntriesOnDownscaledFrame) {
 }
 
 #if CONFIG_AV2_DECODER
-// End-to-end realtime speed-switch test (speed 0 -> 7 -> 6 -> 7) verifying
+// End-to-end realtime speed-switch test (speed 0 -> 8 -> 7 -> 8) verifying
 // encoding and decoding succeed cleanly with no mismatch or sanitizer errors.
 class MiAllocSpeedSwitchTest : public ::libavm_test::CodecTestWithParam<int>,
                                public ::libavm_test::EncoderTest {
@@ -385,20 +385,20 @@ class MiAllocSpeedSwitchTest : public ::libavm_test::CodecTestWithParam<int>,
   void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                           ::libavm_test::Encoder *encoder) override {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 7);
+      encoder->Control(AVME_SET_CPUUSED, 8);
       encoder->Control(AV2E_SET_AQ_MODE, 3);
       encoder->Control(AV2E_SET_ROW_MT, 1);
     } else if (video->frame() == 3) {
-      encoder->Control(AVME_SET_CPUUSED, 6);
-    } else if (video->frame() == 6) {
       encoder->Control(AVME_SET_CPUUSED, 7);
+    } else if (video->frame() == 6) {
+      encoder->Control(AVME_SET_CPUUSED, 8);
     }
   }
 
   int threads_;
 };
 
-TEST_P(MiAllocSpeedSwitchTest, RealtimeSpeedSwitch7To6To7) {
+TEST_P(MiAllocSpeedSwitchTest, RealtimeSpeedSwitch8To7To8) {
   ::libavm_test::RandomVideoSource video;
   video.SetSize(352, 288);
   video.set_limit(9);

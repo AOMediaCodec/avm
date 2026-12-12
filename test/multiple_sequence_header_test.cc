@@ -23,7 +23,7 @@ namespace {
 
 const unsigned int kFrames = 20;
 const unsigned int kKeyFrameInterval = 10;
-const unsigned int kCpuUsed = 5;
+const unsigned int kCpuUsed = 6;
 
 // This class is used to test use of multiple sequence headers.
 class MultipleSequenceHeaderTest

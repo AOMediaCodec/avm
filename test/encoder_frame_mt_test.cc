@@ -301,34 +301,34 @@ TEST_P(EncoderFrameMtTestLarge, ThreadsDoNotChangeTheBitstream) { DoTest(); }
               &libavm_test::kAV2)),                                         \
           ::testing::Values(k##stage), speeds, cases, qps))
 
-// Fast: speed 5, the 4x1 tiles of the full frame and the 4x2 tiles of the
-// odd frame. Large: speeds 1 and 3, the 2x2 tiles of the odd frame. All
+// Fast: speed 6, the 4x1 tiles of the full frame and the 4x2 tiles of the
+// odd frame. Large: speeds 2 and 4, the 2x2 tiles of the odd frame. All
 // at QP 235.
 INSTANTIATE_STAGE_TEST_SUITE(CcsoSearch, EncoderFrameMtTest,
-                             ::testing::Values(5), ::testing::Values(0, 2),
+                             ::testing::Values(6), ::testing::Values(0, 2),
                              ::testing::Values(235));
 INSTANTIATE_STAGE_TEST_SUITE(CcsoSearch, EncoderFrameMtTestLarge,
-                             ::testing::Values(1, 3), ::testing::Values(1),
+                             ::testing::Values(2, 4), ::testing::Values(1),
                              ::testing::Values(235));
 
-INSTANTIATE_STAGE_TEST_SUITE(TipFrame, EncoderFrameMtTest, ::testing::Values(5),
+INSTANTIATE_STAGE_TEST_SUITE(TipFrame, EncoderFrameMtTest, ::testing::Values(6),
                              ::testing::Values(0, 2), ::testing::Values(235));
 INSTANTIATE_STAGE_TEST_SUITE(TipFrame, EncoderFrameMtTestLarge,
-                             ::testing::Values(1, 3), ::testing::Values(1),
+                             ::testing::Values(2, 4), ::testing::Values(1),
                              ::testing::Values(235));
 
 INSTANTIATE_STAGE_TEST_SUITE(CdefSearch, EncoderFrameMtTest,
-                             ::testing::Values(5), ::testing::Values(0, 2),
+                             ::testing::Values(6), ::testing::Values(0, 2),
                              ::testing::Values(235));
 INSTANTIATE_STAGE_TEST_SUITE(CdefSearch, EncoderFrameMtTestLarge,
-                             ::testing::Values(1, 3), ::testing::Values(1),
+                             ::testing::Values(2, 4), ::testing::Values(1),
                              ::testing::Values(235));
 
 INSTANTIATE_STAGE_TEST_SUITE(AllStages, EncoderFrameMtTest,
-                             ::testing::Values(5), ::testing::Values(0, 2),
+                             ::testing::Values(6), ::testing::Values(0, 2),
                              ::testing::Values(235));
 INSTANTIATE_STAGE_TEST_SUITE(AllStages, EncoderFrameMtTestLarge,
-                             ::testing::Values(1, 3), ::testing::Values(1),
+                             ::testing::Values(2, 4), ::testing::Values(1),
                              ::testing::Values(235));
 
 }  // namespace

@@ -49,7 +49,7 @@ class SuperframeTest
                                   libavm_test::Encoder *encoder) {
     if (video->frame() == 0) {
       encoder->Control(AVME_SET_ENABLEAUTOALTREF, 1);
-      encoder->Control(AVME_SET_CPUUSED, 2);
+      encoder->Control(AVME_SET_CPUUSED, 3);
       encoder->Control(AV2E_SET_TILE_COLUMNS, n_tile_cols_);
       encoder->Control(AV2E_SET_TILE_ROWS, n_tile_rows_);
     }
