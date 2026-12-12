@@ -16,9 +16,14 @@
 #include "av2/encoder/encoder.h"
 #include "av2/encoder/speed_features.h"
 
-// Q threshold for high precision mv.
-#define HIGH_PRECISION_MV_QTHRESH 128
-void av2_collect_mv_stats(AV2_COMP *cpi, int current_q);
+// 8-bit-equivalent qindex thresholds and previous-frame high-precision MV pixel
+// share (%) thresholds for selecting 1/8-pel frame MV precision.
+#define HIGH_PRECISION_MV_QTHRESH 140
+#define HIGH_PRECISION_MV_MID_QTHRESH 175
+#define HIGH_PRECISION_MV_LOW_Q_PCT 50
+#define HIGH_PRECISION_MV_MID_Q_PCT 85
+
+void av2_collect_mv_stats(AV2_COMP *cpi);
 
 static AVM_INLINE int av2_frame_allows_smart_mv(const AV2_COMP *cpi) {
   const int gf_group_index = cpi->gf_group.index;

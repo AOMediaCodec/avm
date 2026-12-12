@@ -4508,7 +4508,7 @@ static int encode_with_recode_loop(AV2_COMP *cpi, size_t *size, uint8_t *dest) {
     // Gather the mv_stats for the next frame
     if (cpi->sf.hl_sf.high_precision_mv_usage == LAST_MV_DATA &&
         av2_frame_allows_smart_mv(cpi) && !cpi->tip_first->skip_normal_encode) {
-      av2_collect_mv_stats(cpi, q);
+      av2_collect_mv_stats(cpi);
     }
 
 #if CONFIG_COLLECT_COMPONENT_TIMING
