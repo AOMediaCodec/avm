@@ -2238,6 +2238,16 @@ static INLINE void exhaustive_mesh_search_row_horiz(
   }
 }
 
+typedef uint32_t (*sad_horiz_fn_t)(const uint16_t *, int, const uint16_t *, int,
+                                   int, int, uint32_t *);
+
+// Returns 1 if a SIMD specialization is active for horizontal SAD.
+static INLINE int has_horiz_sad_simd(void) {
+  const sad_horiz_fn_t fn8 = avm_highbd_sad_horiz_x8;
+  const sad_horiz_fn_t fn4 = avm_highbd_sad_horiz_x4;
+  return fn8 != avm_highbd_sad_horiz_x8_c && fn4 != avm_highbd_sad_horiz_x4_c;
+}
+
 // Exhaustive motion search around a given centre position with a given
 // step size.
 static int exhaustive_mesh_search(FULLPEL_MV start_mv,
@@ -2285,7 +2295,7 @@ static int exhaustive_mesh_search(FULLPEL_MV start_mv,
   const int is_skip_sad = (ms_params->vfp->sdsx4df != NULL &&
                            ms_params->sdx4df == ms_params->vfp->sdsx4df);
   const int use_horiz_sad =
-      (step == 1 && ms_params->xd != NULL &&
+      (step == 1 && ms_params->xd != NULL && has_horiz_sad_simd() &&
        (ms_params->sdx4df == ms_params->vfp->sdx4df || is_skip_sad));
   const int bw = block_size_wide[ms_params->bsize];
   const int bh = block_size_high[ms_params->bsize];
