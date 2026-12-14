@@ -33,7 +33,6 @@ jobs:
     uses: ./.github/workflows/common-test-data-reusable.yaml
     needs:
       - vars
-    if: (!cancelled())
     with:
       runner: '["${{ needs.vars.outputs.runner }}"]'
       container-image: ${{ needs.vars.outputs.container-image }}
@@ -43,7 +42,6 @@ jobs:
     uses: ./.github/workflows/common-builds-reusable.yaml
     needs:
       - vars
-    if: (!cancelled())
     with:
       runner: '["${{ needs.vars.outputs.runner }}"]'
       container-image: ${{ needs.vars.outputs.container-image }}
@@ -75,7 +73,6 @@ jobs:
     name: Linux Build Nightly
     needs:
       - vars
-    if: (!cancelled())
     timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
     runs-on: ${{ needs.vars.outputs.runner }}
     container:
@@ -149,7 +146,6 @@ jobs:
       - linux-build-nightly
       - test-data
       - vars
-    if: (!cancelled())
     timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
     runs-on: ${{ needs.vars.outputs.runner }}
     container:
@@ -374,7 +370,6 @@ jobs:
       - linux-build-nightly
       - test-data
       - vars
-    if: (!cancelled())
     timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
     runs-on: ${{ needs.vars.outputs.runner }}
     container:
@@ -604,7 +599,6 @@ jobs:
     needs:
       - linux-build-nightly
       - vars
-    if: (!cancelled())
     timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
     runs-on: ${{ needs.vars.outputs.runner }}
     container:

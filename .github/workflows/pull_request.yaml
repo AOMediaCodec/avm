@@ -29,7 +29,6 @@ jobs:
 
   style-checks:
     name: Style Checks
-    if: (!cancelled())
     needs:
       - vars
     timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
@@ -78,7 +77,6 @@ jobs:
 
   pr-checks:
     name: PR Checks
-    if: (!cancelled())
     needs:
       - vars
     timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
@@ -118,7 +116,6 @@ jobs:
 
   test-data-checks:
     name: Test Data Checks
-    if: (!cancelled())
     needs:
       - vars
     timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
@@ -157,7 +154,6 @@ jobs:
     uses: ./.github/workflows/build-job-reusable.yaml
     needs:
       - vars
-    if: (!cancelled())
     with:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: previous-build-x86_64-linux-gcc
@@ -183,7 +179,6 @@ jobs:
     uses: ./.github/workflows/common-test-data-reusable.yaml
     needs:
       - vars
-    if: (!cancelled())
     with:
       runner: '["${{ needs.vars.outputs.runner }}"]'
       container-image: ${{ needs.vars.outputs.container-image }}
@@ -193,7 +188,6 @@ jobs:
     uses: ./.github/workflows/common-builds-reusable.yaml
     needs:
       - vars
-    if: (!cancelled())
     with:
       runner: '["${{ needs.vars.outputs.runner }}"]'
       container-image: ${{ needs.vars.outputs.container-image }}
@@ -345,7 +339,6 @@ jobs:
       - example-build-x86_64-gcc
       - test-data
       - vars
-    if: (!cancelled())
     timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
     runs-on: ${{ needs.vars.outputs.runner }}
     container:
@@ -512,7 +505,6 @@ jobs:
       - example-build-x86_64-gcc
       - previous-build-x86_64-linux-gcc
       - vars
-    if: (!cancelled())
     timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
     runs-on: ${{ needs.vars.outputs.runner }}
     container:
@@ -740,7 +732,6 @@ jobs:
     name: Static Analyzer
     needs:
       - vars
-    if: (!cancelled())
     timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
     runs-on: ${{ needs.vars.outputs.runner }}
     container:
@@ -819,7 +810,6 @@ jobs:
     needs:
       - build-x86_64-linux-gcc-shared
       - vars
-    if: (!cancelled())
     timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
     runs-on: ${{ needs.vars.outputs.runner }}
     container:
