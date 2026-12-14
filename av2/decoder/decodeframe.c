@@ -2444,9 +2444,11 @@ static AVM_INLINE void decode_restoration_mode(AV2_COMMON *cm,
           av2_copy_rst_frame_filters(rsi, ref_rsi);
           rsi->frame_filters_initialized = 1;
           av2_copy_rst_frame_filters(&cm->cur_frame->rst_info[p], rsi);
-        } else if (max_num_classes(p) > 1) {
-          rsi->num_filter_classes = decode_num_filter_classes(
-              avm_rb_read_literal(rb, NUM_FILTER_CLASSES_BITS));
+        } else {  // !rsi->temporal_pred_flag
+          if (max_num_classes(p) > 1) {
+            rsi->num_filter_classes = decode_num_filter_classes(
+                avm_rb_read_literal(rb, NUM_FILTER_CLASSES_BITS));
+          }
         }
       }
     }
