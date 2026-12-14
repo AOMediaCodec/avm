@@ -647,22 +647,22 @@ jobs:
         run: |
           enc-current/avmdec \
             ${AVMENC_OUTPUT}.current.obu \
-            --output=${AVMDEC_OUTPUT}.current.decoded.y4m \
+            --output=${AVMENC_OUTPUT}.current.decoded.y4m \
             --summary \
-            2>&1 | tee ${AVMDEC_OUTPUT}.current.summary.log
+            2>&1 | tee ${AVMENC_OUTPUT}.current.summary.log
 
-          if [ ! -f ${AVMDEC_OUTPUT}.current.decoded.y4m ]; then
+          if [ ! -f ${AVMENC_OUTPUT}.current.decoded.y4m ]; then
             echo "Cannot find decoded Y4M file" >&2
             exit 1
           fi
 
-          if [ ! -f ${AVMDEC_OUTPUT}.current.summary.log ]; then
+          if [ ! -f ${AVMENC_OUTPUT}.current.summary.log ]; then
             echo "Cannot find decoder summary log file" >&2
             exit 1
           fi
 
           for str in 'decoded frames' 'showed frames'; do
-            frame_count=$(grep -E -o "[0-9]+ ${str}" "${AVMDEC_OUTPUT}.current.summary.log" | sed -E "s/([0-9]+) ${str}/\1/g")
+            frame_count=$(grep -E -o "[0-9]+ ${str}" "${AVMENC_OUTPUT}.current.summary.log" | sed -E "s/([0-9]+) ${str}/\1/g")
             echo "${str} = ${frame_count}"
             if [ ${frame_count} -ne ${AVMENC_LIMIT} ]; then
               echo "ERROR: Unexpected number of ${str}. Got ${frame_count}, expected ${AVMENC_LIMIT}" >&2
@@ -678,8 +678,6 @@ jobs:
           if [ -n "$(git --no-pager log --grep STATS_CHANGED --format=format:"%H" "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}")" ]; then
             ALLOW_FAIL=1
           fi
-
-          variant=${AVMDEC_OUTPUT}
 
           if diff -- "${AVMENC_OUTPUT}.previous.obu.md5" "${AVMENC_OUTPUT}.current.obu.md5" &>/dev/null; then
             echo "OK: No differences in ${AVMENC_OUTPUT} outputs found."
