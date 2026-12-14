@@ -1424,6 +1424,9 @@ static void set_rt_speed_features_framesize_dependent(AV2_COMP *const cpi,
       sf->rt_sf.use_color_sensitivity_nonrd =
           is_cam ? (is_lowres ? 0 : (is_le_720p ? 3 : 2)) : 1;
       sf->rt_sf.nonrd_preserve_sec_ref_zeromv = is_cam ? 1 : 0;
+      sf->rt_sf.nonrd_winner_inter_tx_search = is_cam ? 1 : 0;
+      sf->rt_sf.nonrd_reduced_inter_tx_set = is_cam ? 3 : 0;
+      sf->rt_sf.nonrd_prune_inter_ac_var = is_cam ? 1 : 0;
     }
     set_speed_feature_params(cpi);
   }
@@ -1827,6 +1830,9 @@ static AVM_INLINE void init_rt_sf(REALTIME_SPEED_FEATURES *rt_sf) {
   rt_sf->use_color_sensitivity_nonrd = 0;
   rt_sf->skip_newmv_flat_blocks_screen_nonrd = 0;
   rt_sf->split_for_chroma_detail = false;
+  rt_sf->nonrd_winner_inter_tx_search = 0;
+  rt_sf->nonrd_reduced_inter_tx_set = 0;
+  rt_sf->nonrd_prune_inter_ac_var = 0;
 }
 
 static AVM_INLINE void set_erp_speed_features_framesize_dependent(

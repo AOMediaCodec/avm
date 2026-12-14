@@ -2859,6 +2859,11 @@ void av2_encode_frame(AV2_COMP *cpi) {
   // Indicates whether or not to use a default reduced set for ext-tx
   // rather than the potential full set of 16 transforms
   features->reduced_tx_set_used = cpi->oxcf.txfm_cfg.reduced_tx_type_set;
+  if (features->reduced_tx_set_used == 0 &&
+      cpi->sf.rt_sf.nonrd_reduced_inter_tx_set > 0 &&
+      !frame_is_intra_only(cm) && cpi->oxcf.txfm_cfg.enable_flip_idtx) {
+    features->reduced_tx_set_used = cpi->sf.rt_sf.nonrd_reduced_inter_tx_set;
+  }
 
   if (cm->bru.enabled && features->all_lossless) {
     init_bru_params(cm);
