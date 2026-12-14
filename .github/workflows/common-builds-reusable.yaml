@@ -23,7 +23,6 @@ jobs:
   build-generic-gnu:
     name: Build (generic-gnu)
     uses: ./.github/workflows/build-job-reusable.yaml
-    if: (!cancelled())
     with:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: build-generic-gnu
@@ -48,7 +47,6 @@ jobs:
   build-x86_64-linux-gcc:
     name: Build (x86_64-linux-gcc)
     uses: ./.github/workflows/build-job-reusable.yaml
-    if: (!cancelled())
     with:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: build-x86_64-linux-gcc
@@ -72,7 +70,6 @@ jobs:
   build-entropy-stats:
     name: Build (entropy-stats)
     uses: ./.github/workflows/build-job-reusable.yaml
-    if: (!cancelled())
     with:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: build-entropy-stats
@@ -90,7 +87,6 @@ jobs:
   build-bitstream-mismatch-debug:
     name: Build (bitstream-mismatch-debug)
     uses: ./.github/workflows/build-job-reusable.yaml
-    if: (!cancelled())
     with:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: build-bitstream-mismatch-debug
@@ -105,7 +101,6 @@ jobs:
   build-x86-linux-gcc:
     name: Build (x86-linux-gcc)
     uses: ./.github/workflows/build-job-reusable.yaml
-    if: (!cancelled())
     with:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: build-x86-linux-gcc
@@ -132,7 +127,6 @@ jobs:
   build-aarch64-linux-gcc:
     name: Build (aarch64-linux-gcc)
     uses: ./.github/workflows/build-job-reusable.yaml
-    if: (!cancelled())
     with:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: build-aarch64-linux-gcc
@@ -157,7 +151,6 @@ jobs:
   build-armv7-linux-gcc:
     name: Build (armv7-linux-gcc)
     uses: ./.github/workflows/build-job-reusable.yaml
-    if: (!cancelled())
     with:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: build-armv7-linux-gcc
@@ -182,7 +175,6 @@ jobs:
   build-ppc-linux-gcc:
     name: Build (ppc-linux-gcc)
     uses: ./.github/workflows/build-job-reusable.yaml
-    if: (!cancelled())
     with:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: build-ppc-linux-gcc
@@ -209,7 +201,6 @@ jobs:
   build-x86-mingw-gcc:
     name: Build (x86-mingw-gcc)
     uses: ./.github/workflows/build-job-reusable.yaml
-    if: (!cancelled())
     with:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: build-x86-mingw-gcc
@@ -234,7 +225,6 @@ jobs:
   build-x86_64-mingw-gcc:
     name: Build (x86_64-mingw-gcc)
     uses: ./.github/workflows/build-job-reusable.yaml
-    if: (!cancelled())
     with:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: build-x86_64-mingw-gcc
@@ -259,7 +249,6 @@ jobs:
   build-x86_64-clang:
     name: Build (x86_64-clang)
     uses: ./.github/workflows/build-job-reusable.yaml
-    if: (!cancelled())
     with:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: build-x86_64-clang
@@ -276,7 +265,6 @@ jobs:
 
   build-documentation:
     name: Build Documentation
-    if: (!cancelled())
     timeout-minutes: 660
     runs-on: ${{ fromJson(inputs.runner) }}
     container:
