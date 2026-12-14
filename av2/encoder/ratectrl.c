@@ -2632,11 +2632,12 @@ static void vbr_rate_correction(AV2_COMP *cpi, int *this_frame_target) {
                  (int64_t)frame_window * AVMMAX(1, rc->avg_frame_bandwidth));
       double share = (double)(*this_frame_target) / (double)window_bits;
       // Dampen positive surplus fed into a natural scene-cut keyframe so an
-      // easy prior scene cannot overshoot the next scene.
+      // easy prior scene cannot overshoot the next scene. frame_number is
+      // already reset to 0 on shown keyframes, so use total_actual_bits to
+      // exclude only the first keyframe of the sequence.
       const int is_scenecut_kf =
           (cpi->common.current_frame.frame_type == KEY_FRAME &&
-           !rc->this_key_frame_forced &&
-           cpi->common.current_frame.frame_number > 0);
+           !rc->this_key_frame_forced && rc->total_actual_bits > 0);
       if (is_scenecut_kf && vbr_bits_off_target > 0) share *= 0.25;
       // Avoid dumping accumulated VBR surplus into weak end-of-scene tail ARFs
       // that have low forward propagation leverage.
@@ -2655,21 +2656,23 @@ static void vbr_rate_correction(AV2_COMP *cpi, int *this_frame_target) {
   }
 
   // Fast redistribution of bits arising from massive local undershoot.
-  // Dont do it for kf,arf,gf or overlay frames.
+  // Dont do it for kf,arf,gf or overlay frames, and never inflate
+  // INTNL_ARF_UPDATE reference frames in capped-CQ mode.
   rc->frame_level_fast_extra_bits = 0;
-  // Never pump local fast-extra undershoot bits when already over total budget,
-  // and never inflate INTNL_ARF_UPDATE reference frames in capped-CQ mode.
   if (!frame_is_kf_gf_arf(cpi) && !rc->is_src_frame_alt_ref &&
       (cpi->oxcf.rc_cfg.mode != AVM_CQ ||
        cpi->gf_group.update_type[cpi->gf_group.index] != INTNL_ARF_UPDATE) &&
-      rc->vbr_bits_off_target > 0 && rc->vbr_bits_off_target_fast > 0) {
+      rc->vbr_bits_off_target_fast > 0) {
     int one_frame_bits = AVMMAX(rc->avg_frame_bandwidth, *this_frame_target);
     int fast_extra_bits;
     fast_extra_bits = (int)AVMMIN(rc->vbr_bits_off_target_fast, one_frame_bits);
     fast_extra_bits = (int)AVMMIN(
         fast_extra_bits,
         AVMMAX(one_frame_bits / 8, rc->vbr_bits_off_target_fast / 8));
-    *this_frame_target += (int)fast_extra_bits;
+    // Never pump local fast-extra undershoot bits into the target when
+    // already over the total budget, but still drain them (in post-encode)
+    // so extend_minq_fast unwinds instead of staying latched.
+    if (rc->vbr_bits_off_target > 0) *this_frame_target += fast_extra_bits;
     rc->frame_level_fast_extra_bits = fast_extra_bits;
   }
 }
