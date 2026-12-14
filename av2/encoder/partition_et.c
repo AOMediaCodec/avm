@@ -147,7 +147,10 @@ static void compute_partition_et_features(
   // Below, missing / not applicable values are 0 with an accompanying
   // validity flag where the absence itself is informative.
   const MACROBLOCKD *const xd = &x->e_mbd;
-  f[k++] = (float)cpi->speed;
+  // The net was trained before speed 1 was inserted, so it is fed the
+  // speed whose search its features describe: new 1 and 2 are both the
+  // old speed 1, and new n >= 3 is old n - 1.
+  f[k++] = (float)(cpi->speed <= 1 ? cpi->speed : cpi->speed - 1);
   f[k++] = log2f((float)AVMMAX(1, x->rdmult));
   // Rate- vs distortion-dominated best cost so far.
   f[k++] = partition_et_log_ratio(

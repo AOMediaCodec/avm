@@ -154,7 +154,7 @@ class AV2SBMultipassTestLarge
 
 TEST_P(AV2SBMultipassTestLarge, TwoPassMatchTest) { DoTest(); }
 
-AV2_INSTANTIATE_TEST_SUITE(AV2SBMultipassTestLarge, ::testing::Values(5),
+AV2_INSTANTIATE_TEST_SUITE(AV2SBMultipassTestLarge, ::testing::Values(6),
                            ::testing::Bool(), GOODQUALITY_TEST_MODES);
 
 }  // namespace

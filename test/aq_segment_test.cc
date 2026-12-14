@@ -216,15 +216,15 @@ TEST_P(AqSegmentTest, TestNoMisMatchExtDeltaQ) {
 
 AV2_INSTANTIATE_TEST_SUITE(AqSegmentTest,
                            ::testing::Values(::libavm_test::kOnePassGood),
-                           ::testing::Values(5), ::testing::Range(0, 4));
+                           ::testing::Values(6), ::testing::Range(0, 4));
 AV2_INSTANTIATE_TEST_SUITE(AqSegmentTestLarge,
                            ::testing::Values(::libavm_test::kOnePassGood),
-                           ::testing::Values(3), ::testing::Range(0, 4));
+                           ::testing::Values(4), ::testing::Range(0, 4));
 AV2_INSTANTIATE_TEST_SUITE(AqSegmentTestRt,
                            ::testing::Values(::libavm_test::kOnePassGood),
-                           ::testing::Range(6, 10), ::testing::Range(0, 4));
+                           ::testing::Range(7, 11), ::testing::Range(0, 4));
 AV2_INSTANTIATE_TEST_SUITE(
-    CyclicRefreshRtTest, ::testing::Values(6, 8),
+    CyclicRefreshRtTest, ::testing::Values(7, 9),
     ::testing::Values(AVM_SUPERBLOCK_SIZE_64X64, AVM_SUPERBLOCK_SIZE_128X128,
                       AVM_SUPERBLOCK_SIZE_256X256, AVM_SUPERBLOCK_SIZE_DYNAMIC),
     ::testing::Values(AVM_CONTENT_DEFAULT, AVM_CONTENT_SCREEN));

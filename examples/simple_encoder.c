@@ -225,7 +225,7 @@ int main(int argc, char **argv) {
   if (avm_codec_enc_init(&codec, encoder, &cfg, 0))
     die("Failed to initialize encoder");
 
-  if (avm_codec_control(&codec, AVME_SET_CPUUSED, 2))
+  if (avm_codec_control(&codec, AVME_SET_CPUUSED, 3))
     die_codec(&codec, "Failed to set cpu-used");
 
   // Encode frames.

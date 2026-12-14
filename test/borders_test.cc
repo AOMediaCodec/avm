@@ -21,10 +21,10 @@
 namespace {
 
 class BordersTestLarge
-    : public ::libavm_test::CodecTestWithParam<libavm_test::TestMode>,
+    : public ::libavm_test::CodecTestWith2Params<libavm_test::TestMode, int>,
       public ::libavm_test::EncoderTest {
  protected:
-  BordersTestLarge() : EncoderTest(GET_PARAM(0)) {}
+  BordersTestLarge() : EncoderTest(GET_PARAM(0)), cpu_used_(GET_PARAM(2)) {}
   virtual ~BordersTestLarge() {}
 
   virtual void SetUp() {
@@ -35,7 +35,7 @@ class BordersTestLarge
   virtual void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                                   ::libavm_test::Encoder *encoder) {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 1);
+      encoder->Control(AVME_SET_CPUUSED, cpu_used_);
       encoder->Control(AVME_SET_ENABLEAUTOALTREF, 1);
       encoder->Control(AVME_SET_ARNR_MAXFRAMES, 7);
       encoder->Control(AVME_SET_ARNR_STRENGTH, 5);
@@ -48,6 +48,8 @@ class BordersTestLarge
     if (pkt->data.frame.flags & AVM_FRAME_IS_KEY) {
     }
   }
+
+  int cpu_used_;
 };
 
 TEST_P(BordersTestLarge, TestEncodeHighBitrate) {
@@ -82,5 +84,7 @@ TEST_P(BordersTestLarge, TestLowBitrate) {
   ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
 }
 
-AV2_INSTANTIATE_TEST_SUITE(BordersTestLarge, GOODQUALITY_TEST_MODES);
+// Speeds 1 and 2 both derive from the speed that came before the new speed 1.
+AV2_INSTANTIATE_TEST_SUITE(BordersTestLarge, GOODQUALITY_TEST_MODES,
+                           ::testing::Values(1, 2));
 }  // namespace

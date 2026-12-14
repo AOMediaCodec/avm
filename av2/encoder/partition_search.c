@@ -3293,12 +3293,14 @@ static AVM_INLINE void init_allowed_partitions(
       !partition_allowed[PARTITION_NONE];
   const int min_partition_size =
       force_rect_split ? BLOCK_4X4 : blk_params->min_partition_size;
-  // At 1080p from speed 1 on screen content, default_min_partition_size is
+  // At 1080p from speed 2 on screen content, default_min_partition_size is
   // kept at BLOCK_4X4 so <= 8x8 blocks can split to 8x4/4x8/4x4 on sharp text
   // and synthetic edges. Keep BLOCK_8X8 as the floor for extended partitions
   // (HORZ_3..VERT_4B) and for rectangular splits on blocks larger than 8x8,
   // except allow 16x8 and 8x16 to split into leaf 16x4 and 4x16 blocks.
-  const bool scc_1080p_sub8x8 = cpi->speed >= 1 &&
+  // Below 2160p, speed 1 keeps the speed-0 BLOCK_4X4 floor on all content (see
+  // av2_enc_partition_floor()), so it does not restrict screen content either.
+  const bool scc_1080p_sub8x8 = cpi->speed >= 2 &&
                                 AVMMIN(cm->width, cm->height) >= 1080 &&
                                 av2_is_strong_scc(cpi);
   const int ext_min_partition_size =
@@ -3325,7 +3327,7 @@ static AVM_INLINE void init_allowed_partitions(
       is_bsize_geq(get_partition_subsize(bsize, PARTITION_VERT),
                    rect_min_partition_size);
   const bool allow_ext_3way = !cpi->sf.part_sf.disable_ext_partitions &&
-                              (cpi->speed <= 1 || bsize <= BLOCK_32X32);
+                              (cpi->speed <= 2 || bsize <= BLOCK_32X32);
   part_search_state->partition_allowed[PARTITION_HORZ_3] =
       partition_allowed[PARTITION_HORZ_3] && allow_ext_3way &&
       is_bsize_geq(get_partition_subsize(bsize, PARTITION_HORZ_3),
@@ -5108,11 +5110,11 @@ static AVM_INLINE void prune_ext_partitions_3way(
 
   const int min_prune_level = frame_is_intra_only(cm) ? 2 : 1;
 
-  // On screen content at speed >= 2, prune 3-way partitions when PARTITION_NONE
+  // On screen content at speed >= 3, prune 3-way partitions when PARTITION_NONE
   // is already a zero-residual skip block, or prune based on source profile
   // variance dominance (only evaluate the dominant direction; prune both on
   // isotropic content).
-  if (cpi->is_screen_content_type && cpi->speed >= 2 &&
+  if (cpi->is_screen_content_type && cpi->speed >= 3 &&
       part_search_state->forced_partition == PARTITION_INVALID &&
       !x->must_find_valid_partition &&
       (part_search_state->partition_allowed[PARTITION_HORZ_3] ||

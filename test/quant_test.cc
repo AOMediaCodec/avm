@@ -346,7 +346,7 @@ TEST_P(QMTest, TestNoMisMatchQM12) {
 
 AV2_INSTANTIATE_TEST_SUITE(QMTest,
                            ::testing::Values(::libavm_test::kOnePassGood),
-                           ::testing::Range(5, 7));
+                           ::testing::Range(6, 8));
 
 typedef struct {
   const unsigned int min_q;
@@ -398,7 +398,7 @@ class QuantizerBoundsCheckTestLarge
   virtual void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                                   ::libavm_test::Encoder *encoder) {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 5);
+      encoder->Control(AVME_SET_CPUUSED, 6);
     }
   }
 

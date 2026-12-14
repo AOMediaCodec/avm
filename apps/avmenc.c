@@ -50,6 +50,10 @@
 #include "stats/avmstats.h"
 #include "stats/rate_hist.h"
 
+// The cpu-used clamps below store the limit as an option string.
+#define AVMENC_STR_(x) #x
+#define AVMENC_STR(x) AVMENC_STR_(x)
+
 #if CONFIG_LIBYUV
 #include "third_party/libyuv/include/libyuv/scale.h"
 #endif
@@ -1025,14 +1029,14 @@ static void set_config_arg_key_vals(struct stream_config *config,
           "cpu-used > %d is not supported in good mode... setting "
           "cpu-used=%d\n",
           AVM_MAX_SPEED_GOOD_QUALITY, AVM_MAX_SPEED_GOOD_QUALITY);
-      config->arg_key_vals[j][1] = "6";
+      config->arg_key_vals[j][1] = AVMENC_STR(AVM_MAX_SPEED_GOOD_QUALITY);
     } else if (config->cfg.g_usage == AVM_USAGE_REALTIME &&
                cpu_used < AVM_MIN_SPEED_REALTIME) {
       warn(
           "cpu-used < %d is not supported in realtime mode... setting "
           "cpu-used=%d\n",
           AVM_MIN_SPEED_REALTIME, AVM_MIN_SPEED_REALTIME);
-      config->arg_key_vals[j][1] = "6";
+      config->arg_key_vals[j][1] = AVMENC_STR(AVM_MIN_SPEED_REALTIME);
     }
   }
 
