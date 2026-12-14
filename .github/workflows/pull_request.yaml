@@ -414,32 +414,97 @@ jobs:
           retention-days: 1
           path: example.test.*.log
 
-  linux-sanitizer-test:
-    name: Linux Sanitizer Test
+  build-sanitizer-address:
+    name: Build Linux Sanitizer (address)
+    uses: ./.github/workflows/sanitizer-build-job-reusable.yaml
+    needs:
+      - vars
+    with:
+      avm-sanitizer-type: address
+      runner: '["${{ needs.vars.outputs.runner }}"]'
+      container-image: ${{ needs.vars.outputs.container-image }}
+
+  test-sanitizer-address:
+    name: Linux Sanitizer Test (address)
     uses: ./.github/workflows/sanitizer-job-reusable.yaml
     needs:
-      - common-builds
+      - build-sanitizer-address
+      - test-data
       - vars
-    if: (!cancelled())
     with:
-      avm-sanitizer-type: ${{ matrix.avm-sanitizer-type }}
-      max-total-shards: ${{ matrix.max-total-shards }}
+      avm-sanitizer-type: address
       runner: '["${{ needs.vars.outputs.runner }}"]'
       container-image: ${{ needs.vars.outputs.container-image }}
       show-github-context: true
-    strategy:
-      fail-fast: false
-      matrix:
-        avm-sanitizer-type:
-          - address
-          - integer
-          - thread
-          - undefined
-          # CFI Sanitizer commented for now, as lto build does not work
-          # - cfi
-        include:
-          # default to unlimited
-          - max-total-shards: 0
+
+  build-sanitizer-integer:
+    name: Build Linux Sanitizer (integer)
+    uses: ./.github/workflows/sanitizer-build-job-reusable.yaml
+    needs:
+      - vars
+    with:
+      avm-sanitizer-type: integer
+      runner: '["${{ needs.vars.outputs.runner }}"]'
+      container-image: ${{ needs.vars.outputs.container-image }}
+
+  test-sanitizer-integer:
+    name: Linux Sanitizer Test (integer)
+    uses: ./.github/workflows/sanitizer-job-reusable.yaml
+    needs:
+      - build-sanitizer-integer
+      - test-data
+      - vars
+    with:
+      avm-sanitizer-type: integer
+      runner: '["${{ needs.vars.outputs.runner }}"]'
+      container-image: ${{ needs.vars.outputs.container-image }}
+      show-github-context: true
+
+  build-sanitizer-thread:
+    name: Build Linux Sanitizer (thread)
+    uses: ./.github/workflows/sanitizer-build-job-reusable.yaml
+    needs:
+      - vars
+    with:
+      avm-sanitizer-type: thread
+      runner: '["${{ needs.vars.outputs.runner }}"]'
+      container-image: ${{ needs.vars.outputs.container-image }}
+
+  test-sanitizer-thread:
+    name: Linux Sanitizer Test (thread)
+    uses: ./.github/workflows/sanitizer-job-reusable.yaml
+    needs:
+      - build-sanitizer-thread
+      - test-data
+      - vars
+    with:
+      avm-sanitizer-type: thread
+      runner: '["${{ needs.vars.outputs.runner }}"]'
+      container-image: ${{ needs.vars.outputs.container-image }}
+      show-github-context: true
+
+  build-sanitizer-undefined:
+    name: Build Linux Sanitizer (undefined)
+    uses: ./.github/workflows/sanitizer-build-job-reusable.yaml
+    needs:
+      - vars
+    with:
+      avm-sanitizer-type: undefined
+      runner: '["${{ needs.vars.outputs.runner }}"]'
+      container-image: ${{ needs.vars.outputs.container-image }}
+
+  test-sanitizer-undefined:
+    name: Linux Sanitizer Test (undefined)
+    uses: ./.github/workflows/sanitizer-job-reusable.yaml
+    needs:
+      - build-sanitizer-undefined
+      - test-data
+      - vars
+    with:
+      avm-sanitizer-type: undefined
+      runner: '["${{ needs.vars.outputs.runner }}"]'
+      container-image: ${{ needs.vars.outputs.container-image }}
+      show-github-context: true
 
   encdec-run:
     name: Enc/Dec
