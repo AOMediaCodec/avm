@@ -649,7 +649,7 @@ static INLINE bool av2_two_pass_part_is_fast(
 }
 
 typedef struct MV_SPEED_FEATURES {
-  // Motion search method (Diamond, NSTEP, Hex, Big Diamond, Square, etc).
+  // Motion search method (Diamond, NSTEP, Hex, Big Diamond, etc).
   SEARCH_METHODS search_method;
 
   // Enable the use of faster, less accurate mv search method on bsize >=
