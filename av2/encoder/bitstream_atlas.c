@@ -144,13 +144,13 @@ static uint32_t write_ats_region_to_segment_mapping(
       avm_wb_write_uvlc(wb, ats_reg_seg_map->ats_top_left_region_row[i]);
       // check if ats_bottom_right_region_column is derived correctly
       assert(ats_reg_seg_map->ats_bottom_right_region_column[i] ==
-             (ats_reg_seg_map->ats_top_left_region_column[i] +
+             ((uint64_t)ats_reg_seg_map->ats_top_left_region_column[i] +
               ats_reg_seg_map->ats_bottom_right_region_column_offset[i]));
       avm_wb_write_uvlc(
           wb, ats_reg_seg_map->ats_bottom_right_region_column_offset[i]);
       // check if ats_bottom_right_region_row is derived correctly
       assert(ats_reg_seg_map->ats_bottom_right_region_row[i] ==
-             (ats_reg_seg_map->ats_top_left_region_row[i] +
+             ((uint64_t)ats_reg_seg_map->ats_top_left_region_row[i] +
               ats_reg_seg_map->ats_bottom_right_region_row_offset[i]));
       avm_wb_write_uvlc(wb,
                         ats_reg_seg_map->ats_bottom_right_region_row_offset[i]);
