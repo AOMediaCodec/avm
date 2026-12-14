@@ -1473,3 +1473,439 @@ highbd_sad_skip_MxNx4d_avx2(128, 256);
 
 highbd_sad_skip_MxNx4d_avx2(256, 128);
 highbd_sad_skip_MxNx4d_avx2(256, 256);
+
+// Flush 8 16-bit SAD accumulators (each holding at most 8 accumulated vectors
+// so 16-bit lanes stay <= 8 * 4095 = 32760 < 32767 without signed overflow).
+static AVM_FORCE_INLINE void flush_8_sum16_to_sads_avx2(const __m256i sum16[8],
+                                                        const __m256i ones,
+                                                        __m128i *total_lo,
+                                                        __m128i *total_hi) {
+  const __m256i m0 = _mm256_madd_epi16(sum16[0], ones);
+  const __m256i m1 = _mm256_madd_epi16(sum16[1], ones);
+  const __m256i m2 = _mm256_madd_epi16(sum16[2], ones);
+  const __m256i m3 = _mm256_madd_epi16(sum16[3], ones);
+  const __m256i m4 = _mm256_madd_epi16(sum16[4], ones);
+  const __m256i m5 = _mm256_madd_epi16(sum16[5], ones);
+  const __m256i m6 = _mm256_madd_epi16(sum16[6], ones);
+  const __m256i m7 = _mm256_madd_epi16(sum16[7], ones);
+
+  const __m256i h01 = _mm256_hadd_epi32(m0, m1);
+  const __m256i h23 = _mm256_hadd_epi32(m2, m3);
+  const __m256i h45 = _mm256_hadd_epi32(m4, m5);
+  const __m256i h67 = _mm256_hadd_epi32(m6, m7);
+
+  const __m256i h0123 = _mm256_hadd_epi32(h01, h23);
+  const __m256i h4567 = _mm256_hadd_epi32(h45, h67);
+
+  const __m128i s03 = _mm_add_epi32(_mm256_castsi256_si128(h0123),
+                                    _mm256_extracti128_si256(h0123, 1));
+  const __m128i s47 = _mm_add_epi32(_mm256_castsi256_si128(h4567),
+                                    _mm256_extracti128_si256(h4567, 1));
+  *total_lo = _mm_add_epi32(*total_lo, s03);
+  *total_hi = _mm_add_epi32(*total_hi, s47);
+}
+
+// Flushes 4 16-bit SAD accumulators into 32-bit lane totals.
+static AVM_FORCE_INLINE void flush_4_sum16_to_sads_avx2(const __m256i sum16[4],
+                                                        const __m256i ones,
+                                                        __m128i *total) {
+  const __m256i m0 = _mm256_madd_epi16(sum16[0], ones);
+  const __m256i m1 = _mm256_madd_epi16(sum16[1], ones);
+  const __m256i m2 = _mm256_madd_epi16(sum16[2], ones);
+  const __m256i m3 = _mm256_madd_epi16(sum16[3], ones);
+
+  const __m256i h01 = _mm256_hadd_epi32(m0, m1);
+  const __m256i h23 = _mm256_hadd_epi32(m2, m3);
+  const __m256i h0123 = _mm256_hadd_epi32(h01, h23);
+
+  const __m128i s03 = _mm_add_epi32(_mm256_castsi256_si128(h0123),
+                                    _mm256_extracti128_si256(h0123, 1));
+  *total = _mm_add_epi32(*total, s03);
+}
+
+// AVX2 SAD for 8 consecutive 1-pel horizontal offsets; returns the min.
+uint32_t avm_highbd_sad_horiz_x8_avx2(const uint16_t *src_ptr, int src_stride,
+                                      const uint16_t *ref_ptr, int ref_stride,
+                                      int width, int height,
+                                      uint32_t *sad_array) {
+  if (height < 2 || (height & 1) != 0) {
+    return avm_highbd_sad_horiz_x8_c(src_ptr, src_stride, ref_ptr, ref_stride,
+                                     width, height, sad_array);
+  }
+
+  const __m256i ones = _mm256_set1_epi16(1);
+  __m128i total_lo = _mm_setzero_si128();
+  __m128i total_hi = _mm_setzero_si128();
+
+  switch (width) {
+    case 4: {
+      for (int y = 0; y < height; y += 16) {
+        const int y_end = (y + 16 < height) ? (y + 16) : height;
+        __m256i sum16[4] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256() };
+        for (int yy = y; yy < y_end; yy += 2) {
+          const uint16_t *s0 = src_ptr + yy * src_stride;
+          const uint16_t *s1 = s0 + src_stride;
+          const uint16_t *r0 = ref_ptr + yy * ref_stride;
+          const uint16_t *r1 = r0 + ref_stride;
+
+          const __m128i sl0 = _mm_loadl_epi64((const __m128i *)s0);
+          const __m128i sl1 = _mm_loadl_epi64((const __m128i *)s1);
+          const __m128i sdup0 = _mm_unpacklo_epi64(sl0, sl0);
+          const __m128i sdup1 = _mm_unpacklo_epi64(sl1, sl1);
+          const __m256i v_src =
+              _mm256_inserti128_si256(_mm256_castsi128_si256(sdup0), sdup1, 1);
+
+          for (int d = 0; d < 4; ++d) {
+            const __m128i rr0 = _mm_loadu_si128((const __m128i *)(r0 + d));
+            const __m128i rr1 = _mm_loadu_si128((const __m128i *)(r1 + d));
+            const __m256i v_ref =
+                _mm256_inserti128_si256(_mm256_castsi128_si256(rr0), rr1, 1);
+            sum16[d] = _mm256_add_epi16(
+                sum16[d], _mm256_abs_epi16(_mm256_sub_epi16(v_src, v_ref)));
+          }
+        }
+        const __m256i m0 = _mm256_madd_epi16(sum16[0], ones);
+        const __m256i m1 = _mm256_madd_epi16(sum16[1], ones);
+        const __m256i m2 = _mm256_madd_epi16(sum16[2], ones);
+        const __m256i m3 = _mm256_madd_epi16(sum16[3], ones);
+        const __m256i h01 = _mm256_hadd_epi32(m0, m1);
+        const __m256i h23 = _mm256_hadd_epi32(m2, m3);
+        const __m128i p0 = _mm_add_epi32(_mm256_castsi256_si128(h01),
+                                         _mm256_extracti128_si256(h01, 1));
+        const __m128i p1 = _mm_add_epi32(_mm256_castsi256_si128(h23),
+                                         _mm256_extracti128_si256(h23, 1));
+        const __m128i q0 = _mm_shuffle_epi32(p0, _MM_SHUFFLE(3, 1, 2, 0));
+        const __m128i q1 = _mm_shuffle_epi32(p1, _MM_SHUFFLE(3, 1, 2, 0));
+        total_lo = _mm_add_epi32(total_lo, _mm_unpacklo_epi64(q0, q1));
+        total_hi = _mm_add_epi32(total_hi, _mm_unpackhi_epi64(q0, q1));
+      }
+      break;
+    }
+    case 8: {
+      for (int y = 0; y < height; y += 16) {
+        const int y_end = (y + 16 < height) ? (y + 16) : height;
+        __m256i sum16[8] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256() };
+        for (int yy = y; yy < y_end; yy += 2) {
+          const uint16_t *s0 = src_ptr + yy * src_stride;
+          const uint16_t *s1 = s0 + src_stride;
+          const uint16_t *r0 = ref_ptr + yy * ref_stride;
+          const uint16_t *r1 = r0 + ref_stride;
+
+          const __m256i v_src = _mm256_inserti128_si256(
+              _mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)s0)),
+              _mm_loadu_si128((const __m128i *)s1), 1);
+          const __m256i r_lo = _mm256_inserti128_si256(
+              _mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)r0)),
+              _mm_loadu_si128((const __m128i *)r1), 1);
+          const __m256i r_hi = _mm256_inserti128_si256(
+              _mm256_castsi128_si256(
+                  _mm_loadu_si128((const __m128i *)(r0 + 7))),
+              _mm_loadu_si128((const __m128i *)(r1 + 7)), 1);
+          const __m256i r_hi_s = _mm256_srli_si256(r_hi, 2);
+
+          sum16[0] = _mm256_add_epi16(
+              sum16[0], _mm256_abs_epi16(_mm256_sub_epi16(v_src, r_lo)));
+          sum16[1] = _mm256_add_epi16(
+              sum16[1], _mm256_abs_epi16(_mm256_sub_epi16(
+                            v_src, _mm256_alignr_epi8(r_hi_s, r_lo, 2))));
+          sum16[2] = _mm256_add_epi16(
+              sum16[2], _mm256_abs_epi16(_mm256_sub_epi16(
+                            v_src, _mm256_alignr_epi8(r_hi_s, r_lo, 4))));
+          sum16[3] = _mm256_add_epi16(
+              sum16[3], _mm256_abs_epi16(_mm256_sub_epi16(
+                            v_src, _mm256_alignr_epi8(r_hi_s, r_lo, 6))));
+          sum16[4] = _mm256_add_epi16(
+              sum16[4], _mm256_abs_epi16(_mm256_sub_epi16(
+                            v_src, _mm256_alignr_epi8(r_hi_s, r_lo, 8))));
+          sum16[5] = _mm256_add_epi16(
+              sum16[5], _mm256_abs_epi16(_mm256_sub_epi16(
+                            v_src, _mm256_alignr_epi8(r_hi_s, r_lo, 10))));
+          sum16[6] = _mm256_add_epi16(
+              sum16[6], _mm256_abs_epi16(_mm256_sub_epi16(
+                            v_src, _mm256_alignr_epi8(r_hi_s, r_lo, 12))));
+          sum16[7] = _mm256_add_epi16(
+              sum16[7], _mm256_abs_epi16(_mm256_sub_epi16(v_src, r_hi)));
+        }
+        flush_8_sum16_to_sads_avx2(sum16, ones, &total_lo, &total_hi);
+      }
+      break;
+    }
+    case 16: {
+      for (int y = 0; y < height; y += 8) {
+        const int y_end = (y + 8 < height) ? (y + 8) : height;
+        __m256i sum16[8] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256() };
+        for (int yy = y; yy < y_end; yy += 2) {
+          const uint16_t *s0 = src_ptr + yy * src_stride;
+          const uint16_t *s1 = s0 + src_stride;
+          const uint16_t *r0 = ref_ptr + yy * ref_stride;
+          const uint16_t *r1 = r0 + ref_stride;
+          const __m256i vs0 = _mm256_loadu_si256((const __m256i *)s0);
+          const __m256i vs1 = _mm256_loadu_si256((const __m256i *)s1);
+          for (int d = 0; d < 8; ++d) {
+            const __m256i a0 = _mm256_abs_epi16(_mm256_sub_epi16(
+                vs0, _mm256_loadu_si256((const __m256i *)(r0 + d))));
+            const __m256i a1 = _mm256_abs_epi16(_mm256_sub_epi16(
+                vs1, _mm256_loadu_si256((const __m256i *)(r1 + d))));
+            sum16[d] = _mm256_add_epi16(sum16[d], _mm256_add_epi16(a0, a1));
+          }
+        }
+        flush_8_sum16_to_sads_avx2(sum16, ones, &total_lo, &total_hi);
+      }
+      break;
+    }
+    case 32: {
+      for (int y = 0; y < height; y += 4) {
+        const int y_end = (y + 4 < height) ? (y + 4) : height;
+        __m256i sum16[8] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256() };
+        for (int yy = y; yy < y_end; ++yy) {
+          const uint16_t *s0 = src_ptr + yy * src_stride;
+          const uint16_t *r0 = ref_ptr + yy * ref_stride;
+          const __m256i vs0 = _mm256_loadu_si256((const __m256i *)s0);
+          const __m256i vs1 = _mm256_loadu_si256((const __m256i *)(s0 + 16));
+          for (int d = 0; d < 8; ++d) {
+            const __m256i a0 = _mm256_abs_epi16(_mm256_sub_epi16(
+                vs0, _mm256_loadu_si256((const __m256i *)(r0 + d))));
+            const __m256i a1 = _mm256_abs_epi16(_mm256_sub_epi16(
+                vs1, _mm256_loadu_si256((const __m256i *)(r0 + 16 + d))));
+            sum16[d] = _mm256_add_epi16(sum16[d], _mm256_add_epi16(a0, a1));
+          }
+        }
+        flush_8_sum16_to_sads_avx2(sum16, ones, &total_lo, &total_hi);
+      }
+      break;
+    }
+    case 64: {
+      for (int y = 0; y < height; y += 2) {
+        __m256i sum16[8] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256() };
+        for (int yy = y; yy < y + 2; ++yy) {
+          const uint16_t *s0 = src_ptr + yy * src_stride;
+          const uint16_t *r0 = ref_ptr + yy * ref_stride;
+          for (int x = 0; x < 64; x += 16) {
+            const __m256i vs = _mm256_loadu_si256((const __m256i *)(s0 + x));
+            for (int d = 0; d < 8; ++d) {
+              const __m256i vr =
+                  _mm256_loadu_si256((const __m256i *)(r0 + x + d));
+              sum16[d] = _mm256_add_epi16(
+                  sum16[d], _mm256_abs_epi16(_mm256_sub_epi16(vs, vr)));
+            }
+          }
+        }
+        flush_8_sum16_to_sads_avx2(sum16, ones, &total_lo, &total_hi);
+      }
+      break;
+    }
+    case 128:
+    case 256: {
+      for (int y = 0; y < height; ++y) {
+        const uint16_t *s0 = src_ptr + y * src_stride;
+        const uint16_t *r0 = ref_ptr + y * ref_stride;
+        for (int x0 = 0; x0 < width; x0 += 128) {
+          __m256i sum16[8] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
+                               _mm256_setzero_si256(), _mm256_setzero_si256(),
+                               _mm256_setzero_si256(), _mm256_setzero_si256(),
+                               _mm256_setzero_si256(), _mm256_setzero_si256() };
+          for (int x = x0; x < x0 + 128; x += 16) {
+            const __m256i vs = _mm256_loadu_si256((const __m256i *)(s0 + x));
+            for (int d = 0; d < 8; ++d) {
+              const __m256i vr =
+                  _mm256_loadu_si256((const __m256i *)(r0 + x + d));
+              sum16[d] = _mm256_add_epi16(
+                  sum16[d], _mm256_abs_epi16(_mm256_sub_epi16(vs, vr)));
+            }
+          }
+          flush_8_sum16_to_sads_avx2(sum16, ones, &total_lo, &total_hi);
+        }
+      }
+      break;
+    }
+    default:
+      return avm_highbd_sad_horiz_x8_c(src_ptr, src_stride, ref_ptr, ref_stride,
+                                       width, height, sad_array);
+  }
+
+  _mm_storeu_si128((__m128i *)&sad_array[0], total_lo);
+  _mm_storeu_si128((__m128i *)&sad_array[4], total_hi);
+  __m128i vmin = _mm_min_epu32(total_lo, total_hi);
+  vmin = _mm_min_epu32(vmin, _mm_srli_si128(vmin, 8));
+  vmin = _mm_min_epu32(vmin, _mm_srli_si128(vmin, 4));
+  return (uint32_t)_mm_cvtsi128_si32(vmin);
+}
+
+// AVX2 SAD for 4 consecutive 1-pel horizontal offsets; returns the min.
+uint32_t avm_highbd_sad_horiz_x4_avx2(const uint16_t *src_ptr, int src_stride,
+                                      const uint16_t *ref_ptr, int ref_stride,
+                                      int width, int height,
+                                      uint32_t *sad_array) {
+  if (height < 2 || (height & 1) != 0) {
+    return avm_highbd_sad_horiz_x4_c(src_ptr, src_stride, ref_ptr, ref_stride,
+                                     width, height, sad_array);
+  }
+
+  const __m256i ones = _mm256_set1_epi16(1);
+  __m128i total = _mm_setzero_si128();
+
+  switch (width) {
+    case 4: {
+      for (int y = 0; y < height; y += 16) {
+        const int y_end = (y + 16 < height) ? (y + 16) : height;
+        __m256i sum16[4] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256() };
+        for (int yy = y; yy < y_end; yy += 2) {
+          const uint16_t *s0 = src_ptr + yy * src_stride;
+          const uint16_t *s1 = s0 + src_stride;
+          const uint16_t *r0 = ref_ptr + yy * ref_stride;
+          const uint16_t *r1 = r0 + ref_stride;
+          const __m256i v_src = _mm256_inserti128_si256(
+              _mm256_castsi128_si256(_mm_loadl_epi64((const __m128i *)s0)),
+              _mm_loadl_epi64((const __m128i *)s1), 1);
+          for (int d = 0; d < 4; ++d) {
+            const __m256i v_ref = _mm256_inserti128_si256(
+                _mm256_castsi128_si256(
+                    _mm_loadl_epi64((const __m128i *)(r0 + d))),
+                _mm_loadl_epi64((const __m128i *)(r1 + d)), 1);
+            sum16[d] = _mm256_add_epi16(
+                sum16[d], _mm256_abs_epi16(_mm256_sub_epi16(v_src, v_ref)));
+          }
+        }
+        flush_4_sum16_to_sads_avx2(sum16, ones, &total);
+      }
+      break;
+    }
+    case 8: {
+      for (int y = 0; y < height; y += 16) {
+        const int y_end = (y + 16 < height) ? (y + 16) : height;
+        __m256i sum16[4] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256() };
+        for (int yy = y; yy < y_end; yy += 2) {
+          const uint16_t *s0 = src_ptr + yy * src_stride;
+          const uint16_t *s1 = s0 + src_stride;
+          const uint16_t *r0 = ref_ptr + yy * ref_stride;
+          const uint16_t *r1 = r0 + ref_stride;
+          const __m256i v_src = _mm256_inserti128_si256(
+              _mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)s0)),
+              _mm_loadu_si128((const __m128i *)s1), 1);
+          for (int d = 0; d < 4; ++d) {
+            const __m256i v_ref = _mm256_inserti128_si256(
+                _mm256_castsi128_si256(
+                    _mm_loadu_si128((const __m128i *)(r0 + d))),
+                _mm_loadu_si128((const __m128i *)(r1 + d)), 1);
+            sum16[d] = _mm256_add_epi16(
+                sum16[d], _mm256_abs_epi16(_mm256_sub_epi16(v_src, v_ref)));
+          }
+        }
+        flush_4_sum16_to_sads_avx2(sum16, ones, &total);
+      }
+      break;
+    }
+    case 16: {
+      for (int y = 0; y < height; y += 8) {
+        const int y_end = (y + 8 < height) ? (y + 8) : height;
+        __m256i sum16[4] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256() };
+        for (int yy = y; yy < y_end; yy += 2) {
+          const uint16_t *s0 = src_ptr + yy * src_stride;
+          const uint16_t *s1 = s0 + src_stride;
+          const uint16_t *r0 = ref_ptr + yy * ref_stride;
+          const uint16_t *r1 = r0 + ref_stride;
+          const __m256i vs0 = _mm256_loadu_si256((const __m256i *)s0);
+          const __m256i vs1 = _mm256_loadu_si256((const __m256i *)s1);
+          for (int d = 0; d < 4; ++d) {
+            const __m256i a0 = _mm256_abs_epi16(_mm256_sub_epi16(
+                vs0, _mm256_loadu_si256((const __m256i *)(r0 + d))));
+            const __m256i a1 = _mm256_abs_epi16(_mm256_sub_epi16(
+                vs1, _mm256_loadu_si256((const __m256i *)(r1 + d))));
+            sum16[d] = _mm256_add_epi16(sum16[d], _mm256_add_epi16(a0, a1));
+          }
+        }
+        flush_4_sum16_to_sads_avx2(sum16, ones, &total);
+      }
+      break;
+    }
+    case 32: {
+      for (int y = 0; y < height; y += 4) {
+        const int y_end = (y + 4 < height) ? (y + 4) : height;
+        __m256i sum16[4] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256() };
+        for (int yy = y; yy < y_end; ++yy) {
+          const uint16_t *s0 = src_ptr + yy * src_stride;
+          const uint16_t *r0 = ref_ptr + yy * ref_stride;
+          const __m256i vs0 = _mm256_loadu_si256((const __m256i *)s0);
+          const __m256i vs1 = _mm256_loadu_si256((const __m256i *)(s0 + 16));
+          for (int d = 0; d < 4; ++d) {
+            const __m256i a0 = _mm256_abs_epi16(_mm256_sub_epi16(
+                vs0, _mm256_loadu_si256((const __m256i *)(r0 + d))));
+            const __m256i a1 = _mm256_abs_epi16(_mm256_sub_epi16(
+                vs1, _mm256_loadu_si256((const __m256i *)(r0 + 16 + d))));
+            sum16[d] = _mm256_add_epi16(sum16[d], _mm256_add_epi16(a0, a1));
+          }
+        }
+        flush_4_sum16_to_sads_avx2(sum16, ones, &total);
+      }
+      break;
+    }
+    case 64: {
+      for (int y = 0; y < height; y += 2) {
+        __m256i sum16[4] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
+                             _mm256_setzero_si256(), _mm256_setzero_si256() };
+        for (int yy = y; yy < y + 2; ++yy) {
+          const uint16_t *s0 = src_ptr + yy * src_stride;
+          const uint16_t *r0 = ref_ptr + yy * ref_stride;
+          for (int x = 0; x < 64; x += 16) {
+            const __m256i vs = _mm256_loadu_si256((const __m256i *)(s0 + x));
+            for (int d = 0; d < 4; ++d) {
+              const __m256i vr =
+                  _mm256_loadu_si256((const __m256i *)(r0 + x + d));
+              sum16[d] = _mm256_add_epi16(
+                  sum16[d], _mm256_abs_epi16(_mm256_sub_epi16(vs, vr)));
+            }
+          }
+        }
+        flush_4_sum16_to_sads_avx2(sum16, ones, &total);
+      }
+      break;
+    }
+    case 128:
+    case 256: {
+      for (int y = 0; y < height; ++y) {
+        const uint16_t *s0 = src_ptr + y * src_stride;
+        const uint16_t *r0 = ref_ptr + y * ref_stride;
+        for (int x0 = 0; x0 < width; x0 += 128) {
+          __m256i sum16[4] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
+                               _mm256_setzero_si256(), _mm256_setzero_si256() };
+          for (int x = x0; x < x0 + 128; x += 16) {
+            const __m256i vs = _mm256_loadu_si256((const __m256i *)(s0 + x));
+            for (int d = 0; d < 4; ++d) {
+              const __m256i vr =
+                  _mm256_loadu_si256((const __m256i *)(r0 + x + d));
+              sum16[d] = _mm256_add_epi16(
+                  sum16[d], _mm256_abs_epi16(_mm256_sub_epi16(vs, vr)));
+            }
+          }
+          flush_4_sum16_to_sads_avx2(sum16, ones, &total);
+        }
+      }
+      break;
+    }
+    default:
+      return avm_highbd_sad_horiz_x4_c(src_ptr, src_stride, ref_ptr, ref_stride,
+                                       width, height, sad_array);
+  }
+
+  _mm_storeu_si128((__m128i *)&sad_array[0], total);
+  __m128i vmin = _mm_min_epu32(total, _mm_srli_si128(total, 8));
+  vmin = _mm_min_epu32(vmin, _mm_srli_si128(vmin, 4));
+  return (uint32_t)_mm_cvtsi128_si32(vmin);
+}
