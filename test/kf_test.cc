@@ -65,7 +65,7 @@ class KeyFrameIntervalTestLarge
   virtual void PreEncodeFrameHook(::libavm_test::VideoSource *video,
                                   ::libavm_test::Encoder *encoder) {
     if (video->frame() == 0) {
-      encoder->Control(AVME_SET_CPUUSED, 5);
+      encoder->Control(AVME_SET_CPUUSED, 6);
       if (end_usage_check_ == AVM_Q || end_usage_check_ == AVM_CQ) {
         encoder->Control(AVME_SET_QP, 210);
       }
@@ -269,6 +269,6 @@ AV2_INSTANTIATE_TEST_SUITE(KeyFrameIntervalTestLarge, GOODQUALITY_TEST_MODES,
 // lag in frames bug is fixed.
 AV2_INSTANTIATE_TEST_SUITE(ForcedKeyTestLarge, ::testing::Range(0, 4),
                            ::testing::Values(0, 1), ::testing::Values(0, 1),
-                           ::testing::Values(5),
+                           ::testing::Values(6),
                            ::testing::Values(AVM_Q, AVM_VBR, AVM_CQ));
 }  // namespace

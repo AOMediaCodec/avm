@@ -410,7 +410,7 @@ TEST_P(SBECodecControlTest, SetSelectedLocalOpsInvalidParams) {
   ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
 }
 
-AV2_INSTANTIATE_TEST_SUITE(SBECodecControlTest, ::testing::Values(5));
+AV2_INSTANTIATE_TEST_SUITE(SBECodecControlTest, ::testing::Values(6));
 
 // ==========================================================================
 // Section 3: End-to-end encode/decode test with OPS enabled (no SBE)
@@ -566,7 +566,7 @@ TEST_P(SubBitstreamExtractionEncDecTest, TwoTempTwoEmbedWithOps) {
 }
 
 AV2_INSTANTIATE_TEST_SUITE(SubBitstreamExtractionEncDecTest,
-                           ::testing::Values(5));
+                           ::testing::Values(6));
 
 // ==========================================================================
 // Section 4: End-to-end SBE filtering tests
@@ -786,6 +786,6 @@ TEST_P(SBEFilteringTest, DisableSBEAfterEnable) {
       << "With SBE disabled, all encoded frames should be decoded";
 }
 
-AV2_INSTANTIATE_TEST_SUITE(SBEFilteringTest, ::testing::Values(5));
+AV2_INSTANTIATE_TEST_SUITE(SBEFilteringTest, ::testing::Values(6));
 
 }  // namespace

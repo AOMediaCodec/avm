@@ -324,7 +324,7 @@ const av2_codec_arg_definitions_t g_av2_codec_arg_defs = {
       ARG_DEF(NULL, "max-intra-rate", 1, "Max I-frame bitrate (pct)"),
 #if CONFIG_AV2_ENCODER
   .cpu_used_av2 = ARG_DEF(NULL, "cpu-used", 1,
-                          "Speed setting (0..6 in --good mode, 6..9 in --rt "
+                          "Speed setting (0..7 in --good mode, 7..10 in --rt "
                           "mode)"),
   .rowmtarg =
       ARG_DEF(NULL, "row-mt", 1,

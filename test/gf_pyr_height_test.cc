@@ -87,7 +87,7 @@ class GFPyrHeightTestLarge
     SetMode(encoding_mode_);
     const avm_rational timebase = { 1, 30 };
     cfg_.g_timebase = timebase;
-    cpu_used_ = 4;
+    cpu_used_ = 5;
     cfg_.rc_end_usage = rc_mode_;
     if (rc_mode_ == AVM_VBR) {
       cfg_.rc_target_bitrate = 200;

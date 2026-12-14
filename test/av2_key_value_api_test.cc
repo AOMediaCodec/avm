@@ -141,7 +141,7 @@ TEST_F(BaseKeyValAPI, CpuUsedGoodQualityClamping) {
 
   // In good quality mode, cpu_used > AVM_MAX_SPEED_GOOD_QUALITY should be
   // clamped to AVM_MAX_SPEED_GOOD_QUALITY.
-  for (int s = AVM_MAX_SPEED_GOOD_QUALITY + 1; s <= 9; ++s) {
+  for (int s = AVM_MAX_SPEED_GOOD_QUALITY + 1; s <= 10; ++s) {
     EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc_, AVME_SET_CPUUSED, s));
     EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc_, AV2E_GET_CPUUSED, &speed));
     EXPECT_EQ(AVM_MAX_SPEED_GOOD_QUALITY, speed);
@@ -152,7 +152,7 @@ TEST_F(BaseKeyValAPI, CpuUsedGoodQualityClamping) {
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc_, AV2E_GET_CPUUSED, &speed));
   EXPECT_EQ(5, speed);
 
-  EXPECT_EQ(AVM_CODEC_OK, avm_codec_set_option(&enc_, "cpu-used", "7"));
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_set_option(&enc_, "cpu-used", "8"));
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc_, AV2E_GET_CPUUSED, &speed));
   EXPECT_EQ(AVM_MAX_SPEED_GOOD_QUALITY, speed);
 }
@@ -178,7 +178,7 @@ TEST(KeyValAPIRtc, CpuUsedRealtimeClamping) {
   }
 
   // In realtime mode, speeds >= AVM_MIN_SPEED_REALTIME should not be clamped.
-  for (int i = AVM_MIN_SPEED_REALTIME; i <= 9; ++i) {
+  for (int i = AVM_MIN_SPEED_REALTIME; i <= 10; ++i) {
     EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AVME_SET_CPUUSED, i));
     EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AV2E_GET_CPUUSED, &speed));
     EXPECT_EQ(i, speed);
@@ -189,9 +189,9 @@ TEST(KeyValAPIRtc, CpuUsedRealtimeClamping) {
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AV2E_GET_CPUUSED, &speed));
   EXPECT_EQ(AVM_MIN_SPEED_REALTIME, speed);
 
-  EXPECT_EQ(AVM_CODEC_OK, avm_codec_set_option(&enc, "cpu-used", "8"));
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_set_option(&enc, "cpu-used", "9"));
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AV2E_GET_CPUUSED, &speed));
-  EXPECT_EQ(8, speed);
+  EXPECT_EQ(9, speed);
 
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_destroy(&enc));
 }

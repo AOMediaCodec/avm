@@ -75,7 +75,7 @@ TEST(DecodeAPI, MultiTileGroupKeyFrameWithoutRepeatedHeader) {
   avm_codec_ctx_t enc;
   ASSERT_EQ(AVM_CODEC_OK,
             avm_codec_enc_init(&enc, avm_codec_av2_cx(), &cfg, 0));
-  ASSERT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AVME_SET_CPUUSED, 6));
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AVME_SET_CPUUSED, 7));
   ASSERT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AV2E_SET_TILE_COLUMNS, 2u));
   ASSERT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AV2E_SET_NUM_TG, 8u));
 

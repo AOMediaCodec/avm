@@ -247,7 +247,7 @@ TEST(UseSimpleMotionSearchTest, RealtimeSpeedsDisableSimpleMotionSearch) {
   cpi->common.quant_params.base_qindex = 128;
   cpi->seq_params_locked = 1;
 
-  for (int speed : { 6, 7, 8, 9 }) {
+  for (int speed : { 7, 8, 9, 10 }) {
     cpi->speed = speed;
     cpi->oxcf.speed = speed;
     av2_set_speed_features_framesize_independent(cpi.get(), speed);
@@ -265,11 +265,11 @@ TEST(UseSimpleMotionSearchTest, RealtimeSpeedsDisableSimpleMotionSearch) {
 
   // GOOD mode uses SEARCH_PARTITION and keeps SMS enabled on inter frames.
   cpi->oxcf.mode = GOOD;
-  cpi->speed = 5;
-  cpi->oxcf.speed = 5;
-  av2_set_speed_features_framesize_independent(cpi.get(), 5);
-  av2_set_speed_features_framesize_dependent(cpi.get(), 5);
-  av2_set_speed_features_qindex_dependent(cpi.get(), 5);
+  cpi->speed = 6;
+  cpi->oxcf.speed = 6;
+  av2_set_speed_features_framesize_independent(cpi.get(), 6);
+  av2_set_speed_features_framesize_dependent(cpi.get(), 6);
+  av2_set_speed_features_qindex_dependent(cpi.get(), 6);
   EXPECT_EQ(cpi->sf.part_sf.partition_search_type, SEARCH_PARTITION);
   EXPECT_NE(av2_use_simple_motion_search(cpi.get()), 0);
 }

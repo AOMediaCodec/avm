@@ -31,7 +31,7 @@ constexpr unsigned char kBuffer[256 * 512 + 2 * 128 * 256] = { 0 };
 
 TEST(EncodeSmallWidthHeight, SmallWidthMultiThreaded) {
   // The image has only one tile and the tile is two AV2 superblocks wide.
-  // For speed >= 1, superblock size is 64x64 (see av2_select_sb_size()).
+  // From speed 3, superblocks can be 64x64 (see av2_select_sb_size()).
   constexpr int kWidth = 128;
   constexpr int kHeight = 512;
 
@@ -51,7 +51,7 @@ TEST(EncodeSmallWidthHeight, SmallWidthMultiThreaded) {
   cfg.g_h = kHeight;
   avm_codec_ctx_t enc;
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_enc_init(&enc, iface, &cfg, 0));
-  EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AVME_SET_CPUUSED, 5));
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AVME_SET_CPUUSED, 6));
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_encode(&enc, &img, 0, 1, 0));
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_encode(&enc, nullptr, 0, 0, 0));
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_destroy(&enc));
@@ -87,7 +87,7 @@ TEST(EncodeSmallWidthHeight, SmallWidthMultiThreadedSpeed0) {
 
 TEST(EncodeSmallWidthHeight, SmallHeightMultiThreaded) {
   // The image has only one tile and the tile is one AV2 superblock tall.
-  // For speed >= 1, superblock size is 64x64 (see av2_select_sb_size()).
+  // From speed 3, superblocks can be 64x64 (see av2_select_sb_size()).
   constexpr int kWidth = 512;
   constexpr int kHeight = 64;
 
@@ -107,7 +107,7 @@ TEST(EncodeSmallWidthHeight, SmallHeightMultiThreaded) {
   cfg.g_h = kHeight;
   avm_codec_ctx_t enc;
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_enc_init(&enc, iface, &cfg, 0));
-  EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AVME_SET_CPUUSED, 5));
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AVME_SET_CPUUSED, 6));
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_encode(&enc, &img, 0, 1, 0));
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_encode(&enc, nullptr, 0, 0, 0));
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_destroy(&enc));
@@ -188,7 +188,7 @@ TEST(EncodeSmallWidthHeight, 1x1) {
   cfg.g_h = kHeight;
   avm_codec_ctx_t enc;
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_enc_init(&enc, iface, &cfg, 0));
-  EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AVME_SET_CPUUSED, 5));
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AVME_SET_CPUUSED, 6));
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_encode(&enc, &img, 0, 1, 0));
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_encode(&enc, nullptr, 0, 0, 0));
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_destroy(&enc));

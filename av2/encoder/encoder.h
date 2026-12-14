@@ -4212,7 +4212,7 @@ static INLINE void av2_set_seq_lr_tools_mask(SequenceHeader *const seq_params,
 
 // Returns true in GOOD mode when palette search should be gated by the
 // stricter detector check (av2_is_strong_scc) or the GOP keyframe
-// trial (kf_scc_level >= GOP_SCC_TRIAL_PASSED): speeds 1-4 when
+// trial (kf_scc_level >= GOP_SCC_TRIAL_PASSED): speeds 1-5 when
 // !disable_palette, and speed 0 up to PALETTE_KF_TRIAL_SPEED0_MAX_QINDEX_8B.
 // Explicit qindex lets the keyframe trial pass q_orig before
 // av2_set_quantizer() sets base_qindex.

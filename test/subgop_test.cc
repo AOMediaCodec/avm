@@ -62,7 +62,7 @@ extern "C" const char subgop_config_str_asym[];
 extern "C" const char subgop_config_str_ld[];
 
 namespace {
-const int kCpuUsed = 5;
+const int kCpuUsed = 6;
 const unsigned int kFrames = 70;
 
 typedef enum {
