@@ -744,7 +744,7 @@ static void set_good_speed_features_framesize_independent(
       sf->lpf_sf.cdef_pick_method = CDEF_FAST_SEARCH_LVL2;
     }
 
-    sf->part_sf.allow_partition_search_skip = 1;
+    sf->part_sf.allow_partition_search_skip = 0;
     sf->part_sf.simple_motion_search_prune_agg = 1;
     sf->part_sf.simple_motion_search_early_term_none = 1;
     sf->part_sf.partition_search_breakout_prune_split = 1;
@@ -1019,7 +1019,7 @@ static void set_good_speed_features_framesize_independent(
             ? 2
             : 1;
 
-    sf->tpl_sf.prune_starting_mv = 3;
+    sf->tpl_sf.prune_starting_mv = !is_720p_or_larger ? 2 : 3;
 
     sf->intra_sf.uv_search_luma_bound = true;
     sf->intra_sf.uv_search_rd_bound_alpha16 = 12;
@@ -1128,6 +1128,17 @@ static void set_good_speed_features_framesize_independent(
     }
     if (is_720p_or_larger && !is_scc_strong && (boosted || pyr <= 2)) {
       sf->inter_sf.prune_cwp_search = 0;
+    }
+    if (!is_4k_or_larger &&
+        (boosted || ((is_720p_or_larger || !is_scc_strong) && pyr <= 2))) {
+      sf->mv_sf.newmv_drl_search_limit = 2;
+    }
+    sf->tpl_sf.disable_filtered_key_tpl = 0;
+    if (!is_4k_or_larger && !is_scc_strong && boosted &&
+        !frame_is_intra_only(cm)) {
+      sf->tx_sf.restrict_tx_partition_type_search = 3;
+      sf->tx_sf.enable_tx_partition = true;
+      sf->winner_mode_sf.disable_multiway_tx_part_in_rough_mode = 4;
     }
     if (is_1080p_or_larger && !is_4k_or_larger && frame_is_intra_only(cm)) {
       sf->inter_sf.skip_eval_intrabc_in_inter_frame = 0;
@@ -3252,6 +3263,13 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
     if (speed == 5) {
       sf->intra_sf.intrabc_skip_int_qtr_rd = false;
     }
+  }
+
+  if (cpi->oxcf.mode == GOOD && speed <= 7 && !frame_is_intra_only(cm) &&
+      (((is_720p_or_larger || !av2_is_strong_scc(cpi)) &&
+        cm->current_frame.pyramid_level <= 2) ||
+       (!av2_is_strong_scc(cpi) && AVMMIN(cm->width, cm->height) < 360))) {
+    sf->inter_sf.prune_inter_modes_based_on_tpl = 0;
   }
 
   // At speed 6, use the faster inter-frame mode search on all inter frames,
