@@ -156,9 +156,6 @@ jobs:
     name: Previous Build (x86_64-linux-gcc)
     uses: ./.github/workflows/build-job-reusable.yaml
     needs:
-      - style-checks
-      - pr-checks
-      - test-data-checks
       - vars
     if: (!cancelled())
     with:
@@ -195,9 +192,6 @@ jobs:
     name: Common Builds
     uses: ./.github/workflows/common-builds-reusable.yaml
     needs:
-      - style-checks
-      - pr-checks
-      - test-data-checks
       - vars
     if: (!cancelled())
     with:
