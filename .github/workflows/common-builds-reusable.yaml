@@ -55,11 +55,9 @@ jobs:
       runner: ${{ inputs.runner }}
       container-image: ${{ inputs.container-image }}
       show-github-context: true
-      artifact-paths: /installroot
     strategy:
       matrix:
         avm-build-config:
-          - shared
           - no-rtcd
           - rtcd
           - encode-only

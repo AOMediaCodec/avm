@@ -199,6 +199,19 @@ jobs:
       container-image: ${{ needs.vars.outputs.container-image }}
       container-image-multilib: ${{ needs.vars.outputs.container-image-multilib }}
 
+  build-x86_64-linux-gcc-shared:
+    name: Build (x86_64-linux-gcc, shared)
+    uses: ./.github/workflows/build-job-reusable.yaml
+    needs:
+      - vars
+    with:
+      avm-build-config: shared
+      parent-job-name: build-x86_64-linux-gcc
+      runner: '["${{ needs.vars.outputs.runner }}"]'
+      container-image: ${{ needs.vars.outputs.container-image }}
+      show-github-context: true
+      artifact-paths: /installroot
+
   example-build-x86_64-gcc:
     name: Example Build (x86_64-gcc)
     uses: ./.github/workflows/example-build-job-reusable.yaml
@@ -739,7 +752,7 @@ jobs:
   so-checks:
     name: SO checks
     needs:
-      - common-builds
+      - build-x86_64-linux-gcc-shared
       - vars
     if: (!cancelled())
     timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
