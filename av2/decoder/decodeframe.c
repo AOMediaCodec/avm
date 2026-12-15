@@ -7213,6 +7213,30 @@ static LayerConfigurationRecord *find_active_lcr(AV2Decoder *pbi, int xlayer_id,
   return lcr;
 }
 
+// Returns the lcr_seq_profile_tier_level_info( ) of the LCR activated by the
+// current sequence header for xlayer_id, or NULL if there is no activated LCR
+// or it does not carry profile/tier/level information.
+const struct LcrSeqProfileTierLevelInfo *av2_get_active_lcr_ptl(AV2Decoder *pbi,
+                                                                int xlayer_id) {
+  const int seq_lcr_id = pbi->common.seq_params.seq_lcr_id;
+  if (seq_lcr_id == LCR_ID_UNSPECIFIED) return NULL;
+  if (seq_lcr_id < 0 || seq_lcr_id >= MAX_NUM_LCR) return NULL;
+  const LayerConfigurationRecord *lcr =
+      find_active_lcr(pbi, xlayer_id, seq_lcr_id);
+  if (lcr == NULL) return NULL;
+  if (!lcr->is_global) {
+    return lcr->local_lcr.lcr_profile_tier_level_info_present_flag
+               ? &lcr->local_lcr.seq_ptl
+               : NULL;
+  }
+  const GlobalLayerConfigurationRecord *glcr = &lcr->global_lcr;
+  if (!glcr->lcr_seq_profile_tier_level_info_present_flag) return NULL;
+  for (int i = 0; i < glcr->LcrMaxNumXLayerCount; i++) {
+    if (glcr->LcrXLayerID[i] == xlayer_id) return &glcr->seq_ptl[i];
+  }
+  return NULL;
+}
+
 static void activate_layer_configuration_record(AV2Decoder *pbi,
                                                 int seq_lcr_id) {
   AV2_COMMON *const cm = &pbi->common;

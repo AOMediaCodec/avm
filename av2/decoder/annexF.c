@@ -34,6 +34,7 @@
  *   3  | No global OPS match (fallback)    | av2_sbe_build_retention_map()
  *   4  | Local OPS OBU parsed              | av2_sbe_process_local_ops()
  *   4  | Retention map construction        | av2_sbe_build_retention_map()
+ *   5  | Activated LCR with PTL (fallback) | av2_sbe_extract_lcr_ptl_params()
  *   5  | Sequence header parsed (fallback) | av2_sbe_extract_seq_header_params()
  *
  * Notes:
@@ -568,6 +569,31 @@ int av2_sbe_configure_decoder_model_scope(SubBitstreamExtractionState *sbe,
   }
   retain_operating_point_layers(sbe, ops, op, xlayer_id);
   return 1;
+}
+
+// Step 5 fallback: extract profile/level/tier/mlayer count from the activated
+// LCR. Takes precedence over the sequence header values, which are only used
+// for whatever is still unset afterwards.
+void av2_sbe_extract_lcr_ptl_params(SubBitstreamExtractionState *sbe,
+                                    int xlayer_id, int lcr_seq_profile_idc,
+                                    int lcr_max_level_idx, int lcr_tier_flag,
+                                    int lcr_max_mlayer_count) {
+  if (xlayer_id < 0 || xlayer_id >= MAX_NUM_XLAYERS) return;
+  if (!sbe->xlayer_is_selected[xlayer_id]) return;
+
+  // Only fill in if not already set by OPS
+  if (sbe->profile_idc[xlayer_id] == ANNEX_F_INVALID) {
+    sbe->profile_idc[xlayer_id] = lcr_seq_profile_idc;
+  }
+  if (sbe->level_idc[xlayer_id] == ANNEX_F_INVALID) {
+    sbe->level_idc[xlayer_id] = lcr_max_level_idx;
+  }
+  if (sbe->tier_idc[xlayer_id] == ANNEX_F_INVALID) {
+    sbe->tier_idc[xlayer_id] = lcr_tier_flag;
+  }
+  if (sbe->mlayer_cnt[xlayer_id] == ANNEX_F_INVALID) {
+    sbe->mlayer_cnt[xlayer_id] = lcr_max_mlayer_count;
+  }
 }
 
 // Step 5 fallback: extract profile/level/tier from sequence header.
