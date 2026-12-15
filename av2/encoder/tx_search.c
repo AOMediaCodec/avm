@@ -2565,7 +2565,10 @@ static void search_tx_type(const AV2_COMP *cpi, MACROBLOCK *x, int plane,
   // effective.
   // TODO(any): Experiment with variance and mean based thresholds
   int perform_block_coeff_opt = 0;
-  if (tcq_enable(cm->features.tcq_mode, is_lossless, plane, TX_CLASS_2D)) {
+  // With enable_tcq_coeff_opt_threshold the TCQ blocks also go through the
+  // threshold logic instead of always doing coeff optimization.
+  if (!cpi->sf.rd_sf.enable_tcq_coeff_opt_threshold &&
+      tcq_enable(cm->features.tcq_mode, is_lossless, plane, TX_CLASS_2D)) {
     perform_block_coeff_opt = 1;
   } else {
     perform_block_coeff_opt =
