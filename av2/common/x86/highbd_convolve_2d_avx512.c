@@ -379,6 +379,13 @@ void av2_highbd_convolve_2d_sr_avx512(
     int h, const InterpFilterParams *filter_params_x,
     const InterpFilterParams *filter_params_y, const int subpel_x_qn,
     const int subpel_y_qn, ConvolveParams *restrict conv_params, int bd) {
+  if (filter_params_x->taps > SUBPEL_TAPS ||
+      filter_params_y->taps > SUBPEL_TAPS) {
+    av2_highbd_convolve_2d_sr_avx2(src, src_stride, dst, dst_stride, w, h,
+                                   filter_params_x, filter_params_y,
+                                   subpel_x_qn, subpel_y_qn, conv_params, bd);
+    return;
+  }
   if (w <= AVX512_NARROW_COLS / 2) {
     if ((filter_params_x->interp_filter == BILINEAR) &&
         (filter_params_y->interp_filter == BILINEAR)) {
