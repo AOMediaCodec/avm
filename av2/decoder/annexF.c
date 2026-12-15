@@ -359,7 +359,7 @@ static void sbe_populate_xlayer_retention_map(SubBitstreamExtractionState *sbe,
         sbe->profile_idc[xid] = op->ops_seq_profile_idc[xid];
         sbe->level_idc[xid] = op->ops_level_idx[xid];
         sbe->tier_idc[xid] = op->ops_tier_flag[xid];
-        sbe->mlayer_cnt[xid] = op->ops_mlayer_count[xid];
+        sbe->mlayer_cnt[xid] = op->ops_mlayer_count_minus_1[xid] + 1;
         return;
       }
     }
@@ -376,7 +376,7 @@ static void sbe_populate_xlayer_retention_map(SubBitstreamExtractionState *sbe,
       sbe->profile_idc[xid] = op->ops_seq_profile_idc[xid];
       sbe->level_idc[xid] = op->ops_level_idx[xid];
       sbe->tier_idc[xid] = op->ops_tier_flag[xid];
-      sbe->mlayer_cnt[xid] = op->ops_mlayer_count[xid];
+      sbe->mlayer_cnt[xid] = op->ops_mlayer_count_minus_1[xid] + 1;
     }
   }
 }

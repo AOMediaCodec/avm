@@ -78,7 +78,7 @@ TEST_F(OpsTest, LocalOpsRoundtrip) {
   op->ops_seq_profile_idc[xlayer_id] = 4;
   op->ops_level_idx[xlayer_id] = 8;
   op->ops_tier_flag[xlayer_id] = 1;
-  op->ops_mlayer_count[xlayer_id] = 2;
+  op->ops_mlayer_count_minus_1[xlayer_id] = 1;      // OpsMlayerCount = 2
   op->mlayer_info.ops_mlayer_map[xlayer_id] = 0x3;  // mlayers 0,1
   op->mlayer_info.ops_tlayer_map[xlayer_id][0] = 0x1;
   op->mlayer_info.ops_tlayer_map[xlayer_id][1] = 0x1;
@@ -101,7 +101,8 @@ TEST_F(OpsTest, LocalOpsRoundtrip) {
   EXPECT_EQ(dop->ops_seq_profile_idc[xlayer_id], 4);
   EXPECT_EQ(dop->ops_level_idx[xlayer_id], 8);
   EXPECT_EQ(dop->ops_tier_flag[xlayer_id], 1);
-  EXPECT_EQ(dop->ops_mlayer_count[xlayer_id], 2);
+  EXPECT_EQ(dop->ops_mlayer_count_minus_1[xlayer_id], 1);
+  EXPECT_EQ(dop->ops_mlayer_count_minus_1[xlayer_id] + 1, 2);
   EXPECT_EQ(dop->mlayer_info.ops_mlayer_map[xlayer_id], 0x3);
   EXPECT_EQ(dop->mlayer_info.OPMLayerCount[xlayer_id], 2);
 
@@ -122,7 +123,7 @@ TEST_F(OpsTest, DecoderModelLevelPairRoundtripsThroughOpsSyntax) {
     OperatingPoint *const op = &src.op[0];
     op->ops_seq_profile_idc[xlayer_id] = MAIN_420_10_IP0;
     op->ops_level_idx[xlayer_id] = levels[ops_id];
-    op->ops_mlayer_count[xlayer_id] = 1;
+    op->ops_mlayer_count_minus_1[xlayer_id] = 0;  // OpsMlayerCount = 1
     op->mlayer_info.ops_mlayer_map[xlayer_id] = 1;
     op->mlayer_info.ops_tlayer_map[xlayer_id][0] = 1;
 
@@ -258,11 +259,11 @@ TEST_F(OpsTest, GlobalOpsRoundtrip) {
   op->ops_seq_profile_idc[0] = 4;
   op->ops_level_idx[0] = 8;
   op->ops_tier_flag[0] = 1;
-  op->ops_mlayer_count[0] = 2;
+  op->ops_mlayer_count_minus_1[0] = 1;  // OpsMlayerCount = 2
   op->ops_seq_profile_idc[1] = 5;
   op->ops_level_idx[1] = 10;
   op->ops_tier_flag[1] = 0;
-  op->ops_mlayer_count[1] = 1;
+  op->ops_mlayer_count_minus_1[1] = 0;  // OpsMlayerCount = 1
   op->mlayer_info.ops_mlayer_map[0] = 0x3;
   op->mlayer_info.ops_tlayer_map[0][0] = 0x1;
   op->mlayer_info.ops_tlayer_map[0][1] = 0x1;

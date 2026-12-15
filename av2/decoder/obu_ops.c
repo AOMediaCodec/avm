@@ -154,7 +154,8 @@ uint32_t av2_read_operating_point_set_obu(struct AV2Decoder *pbi,
           op->ops_level_idx[obu_xlayer_id] =
               avm_rb_read_literal(rb, LEVEL_BITS);
           op->ops_tier_flag[obu_xlayer_id] = avm_rb_read_bit(rb);
-          op->ops_mlayer_count[obu_xlayer_id] = avm_rb_read_literal(rb, 3);
+          op->ops_mlayer_count_minus_1[obu_xlayer_id] =
+              avm_rb_read_literal(rb, 3);
           (void)avm_rb_read_literal(rb, 2);  // ops_ptl_reserved_2bits
         }
       }
@@ -192,7 +193,7 @@ uint32_t av2_read_operating_point_set_obu(struct AV2Decoder *pbi,
                   avm_rb_read_literal(rb, PROFILE_BITS);
               op->ops_level_idx[j] = avm_rb_read_literal(rb, LEVEL_BITS);
               op->ops_tier_flag[j] = avm_rb_read_bit(rb);
-              op->ops_mlayer_count[j] = avm_rb_read_literal(rb, 3);
+              op->ops_mlayer_count_minus_1[j] = avm_rb_read_literal(rb, 3);
               (void)avm_rb_read_literal(rb, 2);  // ops_ptl_reserved_2bits
             }
             // The ops_mlayer_indo_idc = 0, specifies that mlayer information

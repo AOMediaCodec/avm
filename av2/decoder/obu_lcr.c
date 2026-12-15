@@ -51,7 +51,7 @@ static void read_lcr_seq_profile_tier_level_info(
   ptl->lcr_seq_profile_idc = avm_rb_read_literal(rb, PROFILE_BITS);
   ptl->lcr_max_level_idx = avm_rb_read_literal(rb, LEVEL_BITS);
   ptl->lcr_tier_flag = avm_rb_read_bit(rb);
-  ptl->lcr_max_mlayer_count = avm_rb_read_literal(rb, 3);
+  ptl->lcr_max_mlayer_count_minus_1 = avm_rb_read_literal(rb, 3);
   ptl->lcr_reserved_2bits = avm_rb_read_literal(rb, 2);
 }
 
