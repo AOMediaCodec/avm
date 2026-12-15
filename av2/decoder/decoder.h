@@ -450,15 +450,21 @@ typedef struct AV2Decoder {
   // in the current temporal unit only. Rebuilt every temporal unit; does
   // not persist across frames.
   avm_metadata_array_t *metadata;
-  // The currently in-force persistent metadata unit for each metadata type,
-  // indexed by type. Updated by store_persistent_metadata() when a newly
-  // parsed unit in 'metadata' has persistence_idc != AVM_NO_PERSISTENCE, and
-  // cleared by clear_persistent_metadata() on muh_cancel_flag. Unlike
-  // 'metadata', entries here persist across temporal units until replaced or
-  // cancelled, and are what apply_persistent_metadata_to_img() tests against
-  // the temporal/multi-layer/combined persistence rules when assembling the
-  // output image's metadata.
-  avm_metadata_t *persistent_metadata[NUM_OBU_METADATA_TYPES];
+  // The currently in-force persistent metadata unit for each (xlayer, type),
+  // indexed by the xlayer_id it was signaled on and then by type. Updated by
+  // store_persistent_metadata() when a newly parsed unit in 'metadata' has a
+  // valid persistence_idc, and cleared by clear_persistent_metadata() on
+  // muh_cancel_flag. Unlike 'metadata', entries here persist across temporal
+  // units until replaced or cancelled, and are what
+  // apply_persistent_metadata_to_img() tests against the
+  // temporal/multi-layer/combined persistence rules when assembling the
+  // output image's metadata. Scoped per xlayer_id so metadata signaled on one
+  // xlayer does not leak into another in a multistream bitstream.
+  // Known limitation: a new unit of the same (xlayer, type) still replaces
+  // the prior one outright, even if the prior one targeted layers the new
+  // one does not reach, instead of being superseded only for the layers the
+  // new unit actually applies to.
+  avm_metadata_t *persistent_metadata[MAX_NUM_XLAYERS][NUM_OBU_METADATA_TYPES];
 
   int context_update_tile_id;
   int skip_loop_filter;

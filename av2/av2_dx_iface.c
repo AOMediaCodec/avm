@@ -1279,23 +1279,36 @@ static int img_has_metadata_type(const avm_image_t *img, uint32_t type) {
 // Appends persistent metadata that applies to this frame's
 // embedded/temporal layer onto 'img'.
 //
-// For a unit persisted from embedded layer k, temporal layer t:
+// For a unit persisted from embedded layer k, temporal layer t, on xlayer x:
 //  - Temporal persistence: if the current layer m equals k, it applies to
 //    temporal layer c if c transitively depends on t within k.
 //  - Multi-layer + Combined persistence: if m > k, it applies only if the
 //    unit was explicitly targeted at m (muh_layer_idc == AVM_LAYER_VALUES,
-//    mlayer_map bit set) and m transitively depends on k; if so, it then
-//    applies to c the same way Temporal persistence does.
+//    bit m of mlayer_map[x] set) and m transitively depends on k; if so, it
+//    then applies to c the same way Temporal persistence does.
 //  - Otherwise it does not apply.
+// Persistent metadata is scoped per xlayer, so only entries persisted on
+// img's own xlayer are considered.
 static void apply_persistent_metadata_to_img(AV2Decoder *pbi,
                                              avm_image_t *img) {
-  const SequenceHeader *const seq = &pbi->common.seq_params;
+  const AV2_COMMON *const cm = &pbi->common;
   const int m = img->mlayer_id;
   const int c = img->tlayer_id;
   const int x = img->xlayer_id;
+  if (x < 0 || x >= MAX_NUM_XLAYERS) return;
+
+  // img may belong to a different xlayer than the one currently being
+  // decoded (e.g. a buffered output frame), so look up the SequenceHeader
+  // that was active for img's own xlayer rather than always using
+  // cm->seq_params.
+  const SequenceHeader *seq = &cm->seq_params;
+  if (x != cm->xlayer_id) {
+    const int stream_idx = av2_get_stream_index(cm, x);
+    if (stream_idx >= 0) seq = &pbi->stream_info[stream_idx].seq_params_buf;
+  }
 
   for (int type = 0; type < NUM_OBU_METADATA_TYPES; type++) {
-    const avm_metadata_t *const persisted = pbi->persistent_metadata[type];
+    const avm_metadata_t *const persisted = pbi->persistent_metadata[x][type];
     if (!persisted) continue;
 
     // Signaled for this frame already; don't attach the persistent copy too.
@@ -1307,9 +1320,9 @@ static void apply_persistent_metadata_to_img(AV2Decoder *pbi,
     if (m == k) {
       // Temporal persistence.
       applies = is_tlayer_transitively_dependent(seq, k, c, t);
-    } else if (m > k && persisted->layer_idc == AVM_LAYER_VALUES && x >= 0 &&
-               x < GLOBAL_XLAYER_ID &&
-               (persisted->mlayer_map[x] >> (k + 1)) != 0 &&
+    } else if (m > k && persisted->layer_idc == AVM_LAYER_VALUES &&
+               m < MAX_NUM_MLAYERS && x < GLOBAL_XLAYER_ID &&
+               (persisted->mlayer_map[x] & (1u << m)) != 0 &&
                is_mlayer_transitively_dependent(seq, m, k)) {
       // Multi-layer persistence gates Combined persistence.
       applies = is_tlayer_transitively_dependent(seq, m, c, t);
@@ -1320,9 +1333,9 @@ static void apply_persistent_metadata_to_img(AV2Decoder *pbi,
 
     if (avm_img_add_metadata(img, persisted->type, persisted->payload,
                              persisted->sz, persisted->insert_flag) == 0) {
-      avm_metadata_t *const copy =
+      avm_metadata_t *const dst =
           img->metadata->metadata_array[img->metadata->sz - 1];
-      avm_copy_metadata_persistence_fields(copy, persisted);
+      avm_copy_metadata_persistence_fields(dst, persisted);
     }
   }
 }
