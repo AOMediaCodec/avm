@@ -173,7 +173,7 @@ enum avme_enc_control_id {
    * quality improves as speed decreases (since more compression
    * possibilities are explored).
    *
-   * Note: AVM_USAGE_GOOD_QUALITY treats 8..10 the same as 7.
+   * Note: AVM_USAGE_GOOD_QUALITY treats 9..10 the same as 8.
    */
   AVME_SET_CPUUSED = 13,
 

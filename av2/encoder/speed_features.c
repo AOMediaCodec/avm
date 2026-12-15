@@ -366,7 +366,7 @@ static void set_good_speed_feature_framesize_dependent(
       (is_1080p_or_larger && !cpi->is_screen_content_type)
           ? prune_warp_delta_modes_level(speed, is_4k_or_larger)
           : 0;
-  // Speeds 1-7 override this in av2_set_speed_features_qindex_dependent().
+  // Speeds 1-8 override this in av2_set_speed_features_qindex_dependent().
   sf->part_sf.use_square_partition_only_threshold = BLOCK_LARGEST;
 
   // The speed-0 tx partition search on the frames where speed 1 keeps it. Set
@@ -1091,7 +1091,7 @@ static void set_good_speed_features_framesize_independent(
     sf->lpf_sf.ccso_terminate_search_chroma_pass_count = 4;
   }
 
-  if (cpi->oxcf.mode == GOOD && speed == 7) {
+  if (cpi->oxcf.mode == GOOD && speed >= 7) {
     const int pyr = cm->current_frame.pyramid_level;
     const int boost_or_pyr2 = frame_is_intra_only(cm) || boosted || pyr <= 2;
 
@@ -1115,9 +1115,14 @@ static void set_good_speed_features_framesize_independent(
         is_4k_or_larger ? 0 : ((!boosted && !is_scc_any && pyr >= 3) ? 1 : 0);
   }
 
+  if (cpi->oxcf.mode == GOOD && speed >= 8) {
+    sf->inter_sf.disable_bawp_non_boosted = 1;
+    sf->lpf_sf.disable_lf_sub_pu = 1;
+  }
+
   if (enable_motion_mode_search_in_winner_mode(&sf->inter_sf)) {
     sf->winner_mode_sf.motion_mode_for_winner_cand = 2;
-    if (speed == 7) sf->winner_mode_sf.motion_mode_for_winner_cand = 3;
+    if (speed >= 7) sf->winner_mode_sf.motion_mode_for_winner_cand = 3;
   }
 
   if (sf->mv_sf.fast_mv_search) sf->mv_sf.search_method = DIAMOND;
@@ -1653,6 +1658,7 @@ static AVM_INLINE void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
   inter_sf->enable_fast_bawp = 0;
   inter_sf->prune_bawp_by_gop_usage = 0;
   inter_sf->disable_bawp = 0;
+  inter_sf->disable_bawp_non_boosted = 0;
   inter_sf->limit_max_ref_mv_idx_lvl = 0;
   inter_sf->prune_drl_candidates = 0;
   inter_sf->limit_single_ref_mv_idx = 0;
@@ -1767,6 +1773,7 @@ static AVM_INLINE void init_lpf_sf(LOOP_FILTER_SPEED_FEATURES *lpf_sf) {
   lpf_sf->lpf_pick = LPF_PICK_FROM_FULL_IMAGE;
   lpf_sf->cdef_pick_method = CDEF_FULL_SEARCH;
   lpf_sf->disable_lr_filter = 0;
+  lpf_sf->disable_lf_sub_pu = 0;
   lpf_sf->wienerns_refine_iters = 2;
   lpf_sf->enable_deblock_for_partition_search = 0;
   // Off by default: keep full RU-size search for all pyramid levels.
@@ -2388,7 +2395,7 @@ static AVM_INLINE void set_post_none_early_term_level(AV2_COMP *cpi,
                 cm->current_frame.pyramid_level <= 2)
                    ? 5
                    : 8);
-  } else if (cpi->oxcf.mode == GOOD && speed == 7) {
+  } else if (cpi->oxcf.mode == GOOD && speed >= 7) {
     const int low_q = cm->quant_params.base_qindex <= 113 + qindex_offset;
     const int key_boost_p2 = frame_is_intra_only(cm) || frame_is_boosted(cpi) ||
                              cm->current_frame.pyramid_level <= 2;
@@ -2419,14 +2426,14 @@ static AVM_INLINE void set_sms_term_none_level(AV2_COMP *cpi, int speed) {
   }
 }
 
-// Faster inter-frame mode search at speed 7. Set after all other
+// Faster inter-frame mode search at speed >= 7. Set after all other
 // qindex-dependent speed features. Key frames and intra-only frames do not
 // change.
 static AVM_INLINE void set_inter_frame_speed_features(AV2_COMP *cpi,
                                                       int speed) {
   const AV2_COMMON *const cm = &cpi->common;
   SPEED_FEATURES *const sf = &cpi->sf;
-  if (cpi->oxcf.mode != GOOD || speed != 7 || frame_is_intra_only(cm)) return;
+  if (cpi->oxcf.mode != GOOD || speed < 7 || frame_is_intra_only(cm)) return;
 
   // Let the adaptive RD thresholds grow to 4 times the level-1 cap, and give
   // the full transform search to the best 6 of the 11 candidates of the full
@@ -2912,11 +2919,11 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
   set_sms_term_none_level(cpi, speed);
 
   // Set the predict_dc level to { 2, 2, 0 } at speeds 3-5 (and >=720p at speed
-  // 7) for high qindex frames.
+  // >= 7) for high qindex frames.
   if (((speed == 3 || (cpi->oxcf.mode == GOOD && speed == 4)) &&
        sf->winner_mode_sf.dc_blk_pred_level == 0) ||
       speed == 5 ||
-      (cpi->oxcf.mode == GOOD && speed == 7 && is_720p_or_larger)) {
+      (cpi->oxcf.mode == GOOD && speed >= 7 && is_720p_or_larger)) {
     const int dc_blk_pred_qmin = 113 + qindex_offset;
     if (cm->quant_params.base_qindex > dc_blk_pred_qmin) {
       sf->winner_mode_sf.dc_blk_pred_level = 3;
@@ -2932,7 +2939,7 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
   const int qindex_le_185 = cm->quant_params.base_qindex <= 185 + qindex_offset;
   const int qindex_ge_160 = cm->quant_params.base_qindex >= 160 + qindex_offset;
 
-  if (speed >= 1 && (speed <= 7 || cpi->oxcf.mode == REALTIME)) {
+  if (speed >= 1 && (speed <= 8 || cpi->oxcf.mode == REALTIME)) {
     sf->part_sf.use_square_partition_only_threshold = BLOCK_LARGEST;
     if ((speed >= 1 && speed <= 2)) {
       if (is_2160p_or_larger && !boosted && qindex_le_185) {
@@ -2998,7 +3005,7 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
   set_inter_frame_speed_features(cpi, speed);
   set_faster_speed_features(cpi, speed);
 
-  if (cpi->oxcf.mode == GOOD && speed == 7) {
+  if (cpi->oxcf.mode == GOOD && speed >= 7) {
     const int pyr = cm->current_frame.pyramid_level;
     const int low_qindex = !frame_is_intra_only(cm) && !boosted &&
                            cm->quant_params.base_qindex <= 113 + qindex_offset;

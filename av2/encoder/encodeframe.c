@@ -2675,6 +2675,9 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
   if (cpi->sf.inter_sf.prune_bawp_by_gop_usage &&
       should_prune_bawp_by_gop_usage(cpi))
     features->enable_bawp = 0;
+  if (features->enable_bawp && cpi->sf.inter_sf.disable_bawp_non_boosted &&
+      !frame_is_kf_gf_arf(cpi))
+    features->enable_bawp = 0;
   if (features->enable_bawp && cpi->sf.inter_sf.enable_fast_bawp)
     features->enable_bawp = av2_set_on_bawp_picture_level(cpi);
 
@@ -2705,7 +2708,8 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
       SUB_PU_QTHR + (cm->seq_params.bit_depth - AVM_BITS_8) * SUB_PU_BD_FACTOR;
   if (cm->seq_params.enable_lf_sub_pu &&
       (cm->quant_params.base_qindex >= sub_pu_qp_thr) &&
-      (cm->current_frame.frame_type == INTER_FRAME || frame_is_sframe(cm)))
+      (cm->current_frame.frame_type == INTER_FRAME || frame_is_sframe(cm)) &&
+      !cpi->sf.lpf_sf.disable_lf_sub_pu)
     cm->features.allow_lf_sub_pu = 1;
   else
     cm->features.allow_lf_sub_pu = 0;
