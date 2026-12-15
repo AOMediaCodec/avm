@@ -399,6 +399,7 @@ static void set_good_speed_features_lowdelay_framesize_independent(
   if (speed >= 7) {
     sf->inter_sf.enable_skip_mode_wet_pass_ld = true;
     sf->inter_sf.disable_bawp = 1;
+    sf->rd_sf.enable_tcq_coeff_opt_threshold = true;
   }
 }
 
@@ -1743,6 +1744,7 @@ static AVM_INLINE void init_rd_sf(RD_CALC_SPEED_FEATURES *rd_sf,
   rd_sf->tx_domain_dist_thres_level = 0;
   rd_sf->perform_coeff_opt = 0;
   rd_sf->perform_coeff_opt_based_on_satd = 0;
+  rd_sf->enable_tcq_coeff_opt_threshold = false;
 }
 
 static AVM_INLINE void init_winner_mode_sf(
