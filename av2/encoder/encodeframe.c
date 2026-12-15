@@ -2524,7 +2524,18 @@ static void build_intrabc_hash_tables(AV2_COMP *cpi) {
   intrabc_hash_info->table_rows = table_rows;
 
   const int num_workers = AVMMIN(mt_info->num_workers, num_tables);
-  if (!av2_build_intrabc_hash_tables_mt(cpi, num_workers)) {
+  bool build_ok = true;
+  if (num_workers > 1) {
+    build_ok = av2_build_intrabc_hash_tables_mt(cpi, num_workers);
+  } else {
+    for (int i = 0; i < num_tables; ++i) {
+      if (!av2_build_intrabc_hash_table(cpi, i)) {
+        build_ok = false;
+        break;
+      }
+    }
+  }
+  if (!build_ok) {
     av2_hash_tables_destroy(intrabc_hash_info);
     avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
                        "Error adding data to intrabc_hash_table");

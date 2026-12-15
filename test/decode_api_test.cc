@@ -118,4 +118,17 @@ TEST(DecodeAPI, MultiTileGroupKeyFrameWithoutRepeatedHeader) {
 }
 #endif
 
+#if CONFIG_AV2_DECODER && !CONFIG_MULTITHREAD
+TEST(DecodeAPI, ClampThreadsWhenSingleThreaded) {
+  avm_codec_dec_cfg_t cfg = {};
+  cfg.threads = 4;
+
+  avm_codec_ctx_t dec;
+  ASSERT_EQ(AVM_CODEC_OK,
+            avm_codec_dec_init(&dec, avm_codec_av2_dx(), &cfg, 0));
+  EXPECT_EQ(dec.config.dec->threads, 1u);
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_destroy(&dec));
+}
+#endif  // CONFIG_AV2_DECODER && !CONFIG_MULTITHREAD
+
 }  // namespace

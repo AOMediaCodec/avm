@@ -111,6 +111,9 @@ static avm_codec_err_t decoder_init(avm_codec_ctx_t *ctx) {
 
     if (ctx->config.dec) {
       priv->cfg = *ctx->config.dec;
+#if !CONFIG_MULTITHREAD
+      if (priv->cfg.threads > 1) priv->cfg.threads = 1;
+#endif  // !CONFIG_MULTITHREAD
       ctx->config.dec = &priv->cfg;
     }
     priv->num_grain_image_frame_buffers = 0;

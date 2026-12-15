@@ -853,8 +853,9 @@ static int main_loop(int argc, const char **argv_) {
       cfg.threads = arg_parse_uint(&arg);
 #if !CONFIG_MULTITHREAD
       if (cfg.threads > 1) {
-        die("Error: --threads=%d is not supported when CONFIG_MULTITHREAD = "
-            "0.\n",
+        warn(
+            "--threads=%u is not supported with CONFIG_MULTITHREAD=0; "
+            "setting threads to 1.",
             cfg.threads);
       }
 #endif
