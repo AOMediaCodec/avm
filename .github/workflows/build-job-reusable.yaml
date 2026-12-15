@@ -10,12 +10,12 @@ on:
         required: true
       runner:
         type: string
-        default: '["self-hosted"]'
+        default: '["ubuntu-24.04"]'
         required: false
-      container-image:
+      apt-packages:
         type: string
-        default: docker-registry-internal.aom-infra.org/aomediacodec/aom-testing/ubuntu2404:20260116205104
         required: false
+        default: ""
       show-github-context:
         type: boolean
         required: false
@@ -35,7 +35,7 @@ on:
       timeout-minutes:
         type: number
         required: false
-        default: 660
+        default: 90
 
 defaults:
   run:
@@ -47,8 +47,6 @@ jobs:
     if: (!cancelled())
     timeout-minutes: ${{ inputs.timeout-minutes }}
     runs-on: ${{ fromJson(inputs.runner) }}
-    container:
-      image: ${{ inputs.container-image }}
     env:
       CMAKE_FLAGS: -DENABLE_CCACHE=1 -DENABLE_WERROR=1 -DENABLE_DOCS=0
       INSTALLROOT_FOLDER: installroot
@@ -63,6 +61,32 @@ jobs:
           fetch-depth: 50
           lfs: true
           persist-credentials: false
+
+      - name: Install build dependencies
+        env:
+          EXTRA_APT_PACKAGES: ${{ inputs.apt-packages }}
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 ccache yasm nasm ${EXTRA_APT_PACKAGES}
+          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 20
+          sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-14 20
+          sudo update-alternatives --set gcc /usr/bin/gcc-14
+          sudo update-alternatives --set g++ /usr/bin/g++-14
+          for cross in aarch64-linux-gnu arm-linux-gnueabihf powerpc64le-linux-gnu; do
+            if [ -x "/usr/bin/${cross}-gcc-14" ]; then
+              sudo update-alternatives --install "/usr/bin/${cross}-gcc" "${cross}-gcc" "/usr/bin/${cross}-gcc-14" 20
+              sudo update-alternatives --install "/usr/bin/${cross}-g++" "${cross}-g++" "/usr/bin/${cross}-g++-14" 20
+            fi
+          done
+          # gcc-14-multilib omits the /usr/include/asm symlink provided by the gcc-multilib (gcc-13) metapackage.
+          case " ${EXTRA_APT_PACKAGES} " in
+            *"-multilib"*)
+              if [ ! -e /usr/include/asm ] && [ -d /usr/include/x86_64-linux-gnu/asm ]; then
+                sudo ln -s x86_64-linux-gnu/asm /usr/include/asm
+              fi
+              ;;
+          esac
 
       - uses: ./.github/actions/common-setup
         with:
@@ -156,11 +180,11 @@ jobs:
           echo "Configuration:     ${AVM_BUILD_CONFIG}"
           printf -- "---------------------------------------------------\n\n"
 
-          export CMAKE_BUILD_PARALLEL_LEVEL=24
+          export CMAKE_BUILD_PARALLEL_LEVEL=$(nproc)
 
           exit_code=0
           time cmake -B avm_build -S . -GNinja -DCMAKE_BUILD_TYPE=Release ${CMAKE_FLAGS} ${EXTRA_CMAKE_FLAGS}
-          time cmake --build avm_build -j 24 || exit_code=$?
+          time cmake --build avm_build -j "$(nproc)" || exit_code=$?
 
           # TODO: fix wiki URL
           if [ ${exit_code} -ne 0 ]; then

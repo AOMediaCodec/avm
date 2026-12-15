@@ -20,7 +20,6 @@ jobs:
     outputs:
       runner: self-hosted
       container-image: docker-registry-internal.aom-infra.org/aomediacodec/aom-testing/ubuntu2404:20260116205104
-      container-image-multilib: docker-registry-internal.aom-infra.org/aomediacodec/aom-testing/ubuntu2404-multilib:20260116205104
       timeout-minutes: 660
     steps:
       - name: Do nothing
@@ -77,12 +76,8 @@ jobs:
 
   pr-checks:
     name: PR Checks
-    needs:
-      - vars
-    timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
-    runs-on: ${{ needs.vars.outputs.runner }}
-    container:
-      image: ${{ needs.vars.outputs.container-image }}
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
     env:
       DIFF_REF: ${{ github.event.pull_request.base.sha }}
     steps:
@@ -116,12 +111,8 @@ jobs:
 
   test-data-checks:
     name: Test Data Checks
-    needs:
-      - vars
-    timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
-    runs-on: ${{ needs.vars.outputs.runner }}
-    container:
-      image: ${{ needs.vars.outputs.container-image }}
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
     env:
       DIFF_REF: ${{ github.event.pull_request.base.sha }}
     steps:
@@ -152,13 +143,9 @@ jobs:
   previous-build-x86_64-linux-gcc:
     name: Previous Build (x86_64-linux-gcc)
     uses: ./.github/workflows/build-job-reusable.yaml
-    needs:
-      - vars
     with:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: previous-build-x86_64-linux-gcc
-      runner: '["${{ needs.vars.outputs.runner }}"]'
-      container-image: ${{ needs.vars.outputs.container-image }}
       show-github-context: true
       extra-env-vars: |
         DIFF_REF=${{ github.event.pull_request.base.sha }}
@@ -177,43 +164,24 @@ jobs:
   test-data:
     name: Test Data
     uses: ./.github/workflows/common-test-data-reusable.yaml
-    needs:
-      - vars
-    with:
-      runner: '["${{ needs.vars.outputs.runner }}"]'
-      container-image: ${{ needs.vars.outputs.container-image }}
 
   common-builds:
     name: Common Builds
     uses: ./.github/workflows/common-builds-reusable.yaml
-    needs:
-      - vars
-    with:
-      runner: '["${{ needs.vars.outputs.runner }}"]'
-      container-image: ${{ needs.vars.outputs.container-image }}
-      container-image-multilib: ${{ needs.vars.outputs.container-image-multilib }}
 
   build-x86_64-linux-gcc-shared:
     name: Build (x86_64-linux-gcc, shared)
     uses: ./.github/workflows/build-job-reusable.yaml
-    needs:
-      - vars
     with:
       avm-build-config: shared
       parent-job-name: build-x86_64-linux-gcc
-      runner: '["${{ needs.vars.outputs.runner }}"]'
-      container-image: ${{ needs.vars.outputs.container-image }}
       show-github-context: true
       artifact-paths: installroot
 
   example-build-x86_64-gcc:
     name: Example Build (x86_64-gcc)
     uses: ./.github/workflows/example-build-job-reusable.yaml
-    needs:
-      - vars
     with:
-      runner: '["${{ needs.vars.outputs.runner }}"]'
-      container-image: ${{ needs.vars.outputs.container-image }}
       upload-artifact: true
 
   build-x86_64-windows-msvc:
@@ -338,11 +306,8 @@ jobs:
     needs:
       - example-build-x86_64-gcc
       - test-data
-      - vars
-    timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
-    runs-on: ${{ needs.vars.outputs.runner }}
-    container:
-      image: ${{ needs.vars.outputs.container-image }}
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
     env:
       LIBAVM_TEST_DATA_PATH: ${{ github.workspace }}/libavm-test-data
     steps:
@@ -504,11 +469,8 @@ jobs:
     needs:
       - example-build-x86_64-gcc
       - previous-build-x86_64-linux-gcc
-      - vars
-    timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
-    runs-on: ${{ needs.vars.outputs.runner }}
-    container:
-      image: ${{ needs.vars.outputs.container-image }}
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
     env:
       AVMENC_OUTPUT: ${{ matrix.avm-enc-output }}
       AVMENC_LIMIT: ${{ matrix.avm-enc-limit }}
@@ -807,11 +769,8 @@ jobs:
     name: SO checks
     needs:
       - build-x86_64-linux-gcc-shared
-      - vars
-    timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
-    runs-on: ${{ needs.vars.outputs.runner }}
-    container:
-      image: ${{ needs.vars.outputs.container-image }}
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
     steps:
       - name: Pull build
         uses: actions/download-artifact@v8
@@ -823,6 +782,7 @@ jobs:
           for so in $(find -name '*.so*'); do
             echo "Checking ${so} for textrels..."
             if readelf -dW ${so} | grep TEXTREL; then
+              command -v eu-findtextrel >/dev/null || (sudo rm -f /etc/apt/sources.list.d/microsoft* && sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 elfutils)
               textrels=$(eu-findtextrel ${so} | sort | uniq)
               if [ -n "${textrels}" ]; then
                 echo "${textrels}"

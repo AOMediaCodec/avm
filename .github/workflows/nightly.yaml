@@ -21,7 +21,6 @@ jobs:
     outputs:
       runner: self-hosted
       container-image: docker-registry-internal.aom-infra.org/aomediacodec/aom-testing/ubuntu2404:20260116205104
-      container-image-multilib: docker-registry-internal.aom-infra.org/aomediacodec/aom-testing/ubuntu2404-multilib:20260116205104
       timeout-minutes: 660
     steps:
       - name: Do nothing
@@ -31,42 +30,23 @@ jobs:
   test-data:
     name: Test Data
     uses: ./.github/workflows/common-test-data-reusable.yaml
-    needs:
-      - vars
-    with:
-      runner: '["${{ needs.vars.outputs.runner }}"]'
-      container-image: ${{ needs.vars.outputs.container-image }}
 
   common-builds:
     name: Common Builds
     uses: ./.github/workflows/common-builds-reusable.yaml
-    needs:
-      - vars
-    with:
-      runner: '["${{ needs.vars.outputs.runner }}"]'
-      container-image: ${{ needs.vars.outputs.container-image }}
-      container-image-multilib: ${{ needs.vars.outputs.container-image-multilib }}
 
   build-x86_64-linux-gcc-shared:
     name: Build (x86_64-linux-gcc, shared)
     uses: ./.github/workflows/build-job-reusable.yaml
-    needs:
-      - vars
     with:
       avm-build-config: shared
       parent-job-name: build-x86_64-linux-gcc
-      runner: '["${{ needs.vars.outputs.runner }}"]'
-      container-image: ${{ needs.vars.outputs.container-image }}
       show-github-context: true
 
   example-build-x86_64-gcc:
     name: Example Build (x86_64-gcc)
     uses: ./.github/workflows/example-build-job-reusable.yaml
-    needs:
-      - vars
     with:
-      runner: '["${{ needs.vars.outputs.runner }}"]'
-      container-image: ${{ needs.vars.outputs.container-image }}
       upload-artifact: false
 
   linux-build-nightly:
