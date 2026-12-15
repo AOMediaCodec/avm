@@ -4,11 +4,7 @@ on:
     inputs:
       runner:
         type: string
-        default: '["self-hosted"]'
-        required: false
-      container-image:
-        type: string
-        default: docker-registry-internal.aom-infra.org/aomediacodec/aom-testing/ubuntu2404:20260116205104
+        default: '["ubuntu-24.04"]'
         required: false
       upload-artifact:
         type: boolean
@@ -17,7 +13,7 @@ on:
       timeout-minutes:
         type: number
         required: false
-        default: 660
+        default: 90
 
 defaults:
   run:
@@ -28,8 +24,6 @@ jobs:
     name: Example Build (x86_64-gcc)
     timeout-minutes: ${{ inputs.timeout-minutes }}
     runs-on: ${{ fromJson(inputs.runner) }}
-    container:
-      image: ${{ inputs.container-image }}
     env:
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_DIR: ${{ github.workspace }}/ccache
@@ -41,6 +35,16 @@ jobs:
           fetch-tags: true
           lfs: true
           persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 ccache yasm
+          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 20
+          sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-14 20
+          sudo update-alternatives --set gcc /usr/bin/gcc-14
+          sudo update-alternatives --set g++ /usr/bin/g++-14
 
       - uses: ./.github/actions/common-setup
 
@@ -60,9 +64,10 @@ jobs:
         run: |
           cmake --version
 
-          export CMAKE_BUILD_PARALLEL_LEVEL=24
+          export CMAKE_BUILD_PARALLEL_LEVEL=$(nproc)
 
           cmake -B avm_example_build \
+            -DENABLE_CCACHE=1 \
             -DENABLE_ASSERTS=1 \
             -DENABLE_EXAMPLES=1 \
             -DBUILD_SHARED_LIBS=0
