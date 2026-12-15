@@ -144,6 +144,7 @@ if(NOT BUILD_SHARED_LIBS)
       "${AVM_ROOT}/test/kf_test.cc"
       "${AVM_ROOT}/test/lcr_test.cc"
       "${AVM_ROOT}/test/lossless_test.cc"
+      "${AVM_ROOT}/test/metadata_persistence_test.cc"
       "${AVM_ROOT}/test/mfh_test.cc"
       "${AVM_ROOT}/test/multi_layer_test.cc"
       "${AVM_ROOT}/test/multiple_sequence_header_test.cc"

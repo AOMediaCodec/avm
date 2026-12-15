@@ -471,7 +471,9 @@ void av2_decoder_remove(AV2Decoder *pbi) {
   avm_img_metadata_array_free(pbi->metadata);
   for (int xlayer = 0; xlayer < MAX_NUM_XLAYERS; xlayer++) {
     for (i = 0; i < NUM_OBU_METADATA_TYPES; i++) {
-      avm_img_metadata_free(pbi->persistent_metadata[xlayer][i]);
+      for (int mlayer = 0; mlayer < MAX_NUM_MLAYERS; mlayer++) {
+        avm_img_metadata_free(pbi->persistent_metadata[xlayer][i][mlayer]);
+      }
     }
   }
 

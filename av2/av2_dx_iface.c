@@ -1288,9 +1288,12 @@ static int img_has_metadata_type(const avm_image_t *img, uint32_t type) {
 //    then applies to c the same way Temporal persistence does.
 //  - Otherwise it does not apply.
 // Persistent metadata is scoped per xlayer, so only entries persisted on
-// img's own xlayer are considered.
-static void apply_persistent_metadata_to_img(AV2Decoder *pbi,
-                                             avm_image_t *img) {
+// img's own xlayer are considered. More than one originating mlayer can
+// have a currently-active persisted unit of the same type; among those
+// that apply, the one signaled most recently wins, so an override from an
+// intermediate layer does not clobber an earlier unit that still applies
+// to layers the override does not reach.
+void apply_persistent_metadata_to_img(AV2Decoder *pbi, avm_image_t *img) {
   const AV2_COMMON *const cm = &pbi->common;
   const int m = img->mlayer_id;
   const int c = img->tlayer_id;
@@ -1308,34 +1311,48 @@ static void apply_persistent_metadata_to_img(AV2Decoder *pbi,
   }
 
   for (int type = 0; type < NUM_OBU_METADATA_TYPES; type++) {
-    const avm_metadata_t *const persisted = pbi->persistent_metadata[x][type];
-    if (!persisted) continue;
-
     // Signaled for this frame already; don't attach the persistent copy too.
-    if (img_has_metadata_type(img, persisted->type)) continue;
+    if (img_has_metadata_type(img, (OBU_METADATA_TYPE)type)) continue;
 
-    const int k = persisted->mlayer_id;
-    const int t = persisted->tlayer_id;
-    int applies;
-    if (m == k) {
-      // Temporal persistence.
-      applies = is_tlayer_transitively_dependent(seq, k, c, t);
-    } else if (m > k && persisted->layer_idc == AVM_LAYER_VALUES &&
-               m < MAX_NUM_MLAYERS && x < GLOBAL_XLAYER_ID &&
-               (persisted->mlayer_map[x] & (1u << m)) != 0 &&
-               is_mlayer_transitively_dependent(seq, m, k)) {
-      // Multi-layer persistence gates Combined persistence.
-      applies = is_tlayer_transitively_dependent(seq, m, c, t);
-    } else {
-      applies = 0;
+    // More than one originating mlayer can have a currently-active
+    // persisted unit of this type; pick the one that applies to this frame
+    // and was signaled most recently (highest sequence number).
+    const avm_metadata_t *winner = NULL;
+    uint64_t winner_seq = 0;
+    for (int k = 0; k < MAX_NUM_MLAYERS; k++) {
+      const avm_metadata_t *const persisted =
+          pbi->persistent_metadata[x][type][k];
+      if (!persisted) continue;
+
+      const int t = persisted->tlayer_id;
+      int applies;
+      if (m == k) {
+        // Temporal persistence.
+        applies = is_tlayer_transitively_dependent(seq, k, c, t);
+      } else if (m > k && persisted->layer_idc == AVM_LAYER_VALUES &&
+                 m < MAX_NUM_MLAYERS && x < GLOBAL_XLAYER_ID &&
+                 (persisted->mlayer_map[x] & (1u << m)) != 0 &&
+                 is_mlayer_transitively_dependent(seq, m, k)) {
+        // Multi-layer persistence gates Combined persistence.
+        applies = is_tlayer_transitively_dependent(seq, m, c, t);
+      } else {
+        applies = 0;
+      }
+      if (!applies) continue;
+
+      const uint64_t seq_num = pbi->persistent_metadata_seq[x][type][k];
+      if (!winner || seq_num > winner_seq) {
+        winner = persisted;
+        winner_seq = seq_num;
+      }
     }
-    if (!applies) continue;
+    if (!winner) continue;
 
-    if (avm_img_add_metadata(img, persisted->type, persisted->payload,
-                             persisted->sz, persisted->insert_flag) == 0) {
+    if (avm_img_add_metadata(img, winner->type, winner->payload, winner->sz,
+                             winner->insert_flag) == 0) {
       avm_metadata_t *const dst =
           img->metadata->metadata_array[img->metadata->sz - 1];
-      avm_copy_metadata_persistence_fields(dst, persisted);
+      avm_copy_metadata_persistence_fields(dst, winner);
     }
   }
 }
