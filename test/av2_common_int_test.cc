@@ -40,3 +40,20 @@ TEST(AV2CommonInt, TestIsTlayerTransitivelyDependent) {
   EXPECT_EQ(is_tlayer_transitively_dependent(&seq, 0, 2, 2), 1);
   EXPECT_EQ(is_tlayer_transitively_dependent(&seq, 0, 0, 2), 0);
 }
+
+// M2 depends directly on M1, M1 on M0, but M2 has no direct edge to M0.
+TEST(AV2CommonInt, TestIsMlayerTransitivelyDependent) {
+  SequenceHeader seq;
+  memset(&seq, 0, sizeof(seq));
+  seq.mlayer_dependency_present_flag = 1;
+  seq.max_mlayer_id = 2;
+
+  seq.mlayer_dependency_map[1][0] = 1;
+  seq.mlayer_dependency_map[2][1] = 1;
+  ASSERT_EQ(seq.mlayer_dependency_map[2][0], 0);
+
+  EXPECT_EQ(is_mlayer_transitively_dependent(&seq, 2, 0), 1);
+  EXPECT_EQ(is_mlayer_transitively_dependent(&seq, 1, 0), 1);
+  EXPECT_EQ(is_mlayer_transitively_dependent(&seq, 2, 2), 1);
+  EXPECT_EQ(is_mlayer_transitively_dependent(&seq, 0, 2), 0);
+}
