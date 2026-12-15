@@ -94,15 +94,16 @@ void avm_copy_metadata_persistence_fields(avm_metadata_t *dst,
                                           const avm_metadata_t *src);
 
 // Records 'src' as a persistent metadata candidate.
-void store_persistent_metadata(AV2Decoder *const pbi,
-                               const avm_metadata_t *src);
+void avm_store_persistent_metadata(AV2Decoder *const pbi,
+                                   const avm_metadata_t *src);
 
 // Clears the persistent metadata unit(s) of type 'type'.
-void clear_persistent_metadata(AV2Decoder *const pbi, OBU_METADATA_TYPE type);
+void avm_clear_persistent_metadata(AV2Decoder *const pbi,
+                                   OBU_METADATA_TYPE type);
 
 // Appends persistent metadata that applies to this frame's
 // embedded/temporal layer onto 'img'.
-void apply_persistent_metadata_to_img(AV2Decoder *pbi, avm_image_t *img);
+void avm_apply_persistent_metadata_to_img(AV2Decoder *pbi, avm_image_t *img);
 
 #ifdef __cplusplus
 }  // extern "C"
