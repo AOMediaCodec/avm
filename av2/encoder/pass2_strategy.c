@@ -3293,6 +3293,7 @@ void av2_init_second_pass(AV2_COMP *cpi) {
   // Reset the vbr bits off target counters
   cpi->rc.vbr_bits_off_target = 0;
   cpi->rc.vbr_bits_off_target_fast = 0;
+  cpi->rc.frame_level_fast_extra_bits = 0;
 
   cpi->rc.rate_error_estimate = 0;
 
@@ -3324,6 +3325,7 @@ void av2_init_single_pass_lap(AV2_COMP *cpi) {
   // Reset the vbr bits off target counters
   cpi->rc.vbr_bits_off_target = 0;
   cpi->rc.vbr_bits_off_target_fast = 0;
+  cpi->rc.frame_level_fast_extra_bits = 0;
 
   cpi->rc.rate_error_estimate = 0;
 
@@ -3347,6 +3349,16 @@ void av2_twopass_postencode_update(AV2_COMP *cpi) {
   RATE_CONTROL *const rc = &cpi->rc;
   const int bits_used = rc->base_frame_target;
   const RateControlCfg *const rc_cfg = &cpi->oxcf.rc_cfg;
+
+  // Consume the fast-redistribution bits that vbr_rate_correction()
+  // assigned to this frame. The subtraction is deferred to post-encode
+  // because av2_set_target_rate() can run more than once for the same
+  // frame (e.g. temporal filtering and frame-size setup of a filtered
+  // INTNL_ARF), which would otherwise drain vbr_bits_off_target_fast
+  // more than once.
+  rc->vbr_bits_off_target_fast =
+      AVMMAX(0, rc->vbr_bits_off_target_fast - rc->frame_level_fast_extra_bits);
+  rc->frame_level_fast_extra_bits = 0;
 
   // VBR correction is done through rc->vbr_bits_off_target. Based on the
   // sign of this value, a limited % adjustment is made to the target rate
