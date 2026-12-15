@@ -46,6 +46,30 @@ static void read_ops_mlayer_info(int xLId,
   ops_mlayer_info->OPMLayerCount[xLId] = mCount;
 }
 
+// Conformance check for ops_mlayer_count_minus_1: OpsMlayerCount shall be
+// greater than or equal to the number of distinct obu_mlayer_id values of the
+// extended layer in the operating point, i.e. the number of bits set in
+// ops_mlayer_map (when it is present).
+static void check_ops_mlayer_count(struct AV2Decoder *pbi, int ops_id,
+                                   int op_index, int xlayer_id,
+                                   const struct OperatingPoint *op) {
+  const int ops_mlayer_count = op->ops_mlayer_count_minus_1[xlayer_id] + 1;
+  int num_mlayers_in_map = 0;
+  for (int m = 0; m < MAX_NUM_MLAYERS; m++) {
+    if (op->mlayer_info.ops_mlayer_map[xlayer_id] & (1 << m)) {
+      num_mlayers_in_map++;
+    }
+  }
+  if (num_mlayers_in_map > ops_mlayer_count) {
+    avm_internal_error(
+        &pbi->common.error, AVM_CODEC_UNSUP_BITSTREAM,
+        "OpsMlayerCount (%d) of extended layer %d in operating point %d of "
+        "OPS %d is smaller than the number of embedded layers (%d) in "
+        "ops_mlayer_map.",
+        ops_mlayer_count, xlayer_id, op_index, ops_id, num_mlayers_in_map);
+  }
+}
+
 static void read_ops_color_info(struct OpsColorInfo *opsColInfo,
                                 struct avm_read_bit_buffer *rb) {
   av2_read_color_info(&opsColInfo->ops_color_description_idc,
@@ -245,6 +269,9 @@ uint32_t av2_read_operating_point_set_obu(struct AV2Decoder *pbi,
                 }
               }
             }
+            if (ops->ops_ptl_present_flag && ops->ops_mlayer_info_idc != 0) {
+              check_ops_mlayer_count(pbi, ops_id, i, j, op);
+            }
           }
         }
         op->XCount = k;
@@ -253,6 +280,9 @@ uint32_t av2_read_operating_point_set_obu(struct AV2Decoder *pbi,
         op->OpsxLayerID[0] = obu_xlayer_id;
         assert(ops->ops_mlayer_info_idc == 1);
         read_ops_mlayer_info(obu_xlayer_id, &op->mlayer_info, rb);
+        if (ops->ops_ptl_present_flag) {
+          check_ops_mlayer_count(pbi, ops_id, i, obu_xlayer_id, op);
+        }
       }
 
       // Byte alignment at end of each operating point iteration
