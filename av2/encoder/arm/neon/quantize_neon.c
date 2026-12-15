@@ -39,13 +39,13 @@ static AVM_FORCE_INLINE int32x4_t opaque_s32(int32x4_t v) {
 
 // ceil(dq / (9 * 2^s)) == ceil(ceil(dq / 2^s) / 9): a 32-bit divide by 9.
 static AVM_FORCE_INLINE int32_t zbin_threshold(int32_t dequant, int log_scale,
-                                               int use_tcq_deadzone_boost) {
+                                               int use_deadzone_boost) {
   const int s = 1 + log_scale + QUANT_TABLE_BITS;
   int64_t dq = dequant;
-  if (use_tcq_deadzone_boost == 1) dq *= 10;
+  if (use_deadzone_boost == 1) dq *= 10;
   int32_t t = (int32_t)((dq + ((int64_t)1 << s) - 1) >> s);
   if (t < 0) t = 0;
-  if (use_tcq_deadzone_boost == 1) t = (int32_t)(((uint32_t)t + 8) / 9);
+  if (use_deadzone_boost == 1) t = (int32_t)(((uint32_t)t + 8) / 9);
   return t;
 }
 
@@ -132,7 +132,7 @@ static AVM_FORCE_INLINE void quantize_ac_loop(
 }
 
 void av2_highbd_quantize_fp_neon(
-    const int use_tcq_deadzone_boost, const tran_low_t *coeff_ptr,
+    const int use_deadzone_boost, const tran_low_t *coeff_ptr,
     intptr_t n_coeffs, const int32_t *zbin_ptr, const int32_t *round_ptr,
     const int32_t *quant_ptr, const int32_t *quant_shift_ptr,
     tran_low_t *qcoeff_ptr, tran_low_t *dqcoeff_ptr, const int32_t *dequant_ptr,
@@ -157,9 +157,9 @@ void av2_highbd_quantize_fp_neon(
   const int32_t quant_dc = quant_ptr[0] << quant_pre_shift;
   const int32_t quant_ac = quant_ptr[1] << quant_pre_shift;
   const int32_t thresh_dc =
-      zbin_threshold(dequant_ptr[0], log_scale, use_tcq_deadzone_boost);
+      zbin_threshold(dequant_ptr[0], log_scale, use_deadzone_boost);
   const int32_t thresh_ac =
-      zbin_threshold(dequant_ptr[1], log_scale, use_tcq_deadzone_boost);
+      zbin_threshold(dequant_ptr[1], log_scale, use_deadzone_boost);
 
   const int32x4_t round_v = vdupq_n_s32(round_ac);
   const int32x4_t quant_v = vdupq_n_s32(quant_ac);

@@ -35,7 +35,7 @@ typedef struct QUANT_PARAM {
   int xform_quant_idx;
 } QUANT_PARAM;
 
-typedef void (*AV2_QUANT_FACADE)(const int use_tcq_deadzone_boost,
+typedef void (*AV2_QUANT_FACADE)(const int use_deadzone_boost,
                                  const tran_low_t *coeff_ptr, intptr_t n_coeffs,
                                  const MACROBLOCK_PLANE *p,
                                  tran_low_t *qcoeff_ptr,
@@ -128,7 +128,7 @@ int av2_qindex_to_quantizer(int qindex, avm_bit_depth_t bit_depth);
 
 void av2_quantize_skip(uint16_t *eob_ptr);
 
-void av2_highbd_quantize_fp_facade(const int use_tcq_deadzone_boost,
+void av2_highbd_quantize_fp_facade(const int use_deadzone_boost,
                                    const tran_low_t *coeff_ptr,
                                    intptr_t n_coeffs, const MACROBLOCK_PLANE *p,
                                    tran_low_t *qcoeff_ptr,
@@ -136,7 +136,7 @@ void av2_highbd_quantize_fp_facade(const int use_tcq_deadzone_boost,
                                    const SCAN_ORDER *sc,
                                    const QUANT_PARAM *qparam);
 
-void av2_highbd_quantize_b_facade(const int use_tcq_deadzone_boost,
+void av2_highbd_quantize_b_facade(const int use_deadzone_boost,
                                   const tran_low_t *coeff_ptr,
                                   intptr_t n_coeffs, const MACROBLOCK_PLANE *p,
                                   tran_low_t *qcoeff_ptr,
@@ -144,7 +144,7 @@ void av2_highbd_quantize_b_facade(const int use_tcq_deadzone_boost,
                                   const SCAN_ORDER *sc,
                                   const QUANT_PARAM *qparam);
 
-void av2_highbd_quantize_dc_facade(const int use_tcq_deadzone_boost,
+void av2_highbd_quantize_dc_facade(const int use_deadzone_boost,
                                    const tran_low_t *coeff_ptr,
                                    intptr_t n_coeffs, const MACROBLOCK_PLANE *p,
                                    tran_low_t *qcoeff_ptr,
