@@ -951,12 +951,23 @@ static void alloc_read_metadata(AV2Decoder *const pbi,
   pbi->metadata->sz++;
 }
 
-// Clears the persistent metadata unit of type 'type', if any.
+// Clears the persistent metadata unit of type 'type', if any. Scoped to the
+// xlayer the cancel OBU was signaled on (cm->xlayer_id), or to all xlayers
+// if that is GLOBAL_XLAYER_ID, per AV2 spec 6.16.3 (muh_cancel_flag). Per
+// the same spec section (GLOBAL_PERSISTENCE), the cancel flag does not
+// affect AVM_GLOBAL_PERSISTENCE entries.
 static void clear_persistent_metadata(AV2Decoder *const pbi,
                                       OBU_METADATA_TYPE type) {
-  if (type < NUM_OBU_METADATA_TYPES) {
-    avm_img_metadata_free(pbi->persistent_metadata[type]);
-    pbi->persistent_metadata[type] = NULL;
+  if (type >= NUM_OBU_METADATA_TYPES) return;
+  const AV2_COMMON *const cm = &pbi->common;
+  const int first_xlayer = cm->xlayer_id == GLOBAL_XLAYER_ID ? 0 : cm->xlayer_id;
+  const int last_xlayer =
+      cm->xlayer_id == GLOBAL_XLAYER_ID ? MAX_NUM_XLAYERS - 1 : cm->xlayer_id;
+  for (int xlayer = first_xlayer; xlayer <= last_xlayer; xlayer++) {
+    avm_metadata_t *const entry = pbi->persistent_metadata[xlayer][type];
+    if (entry && entry->persistence_idc == AVM_GLOBAL_PERSISTENCE) continue;
+    avm_img_metadata_free(entry);
+    pbi->persistent_metadata[xlayer][type] = NULL;
   }
 }
 
@@ -979,19 +990,52 @@ void avm_copy_metadata_persistence_fields(avm_metadata_t *dst,
   dst->tlayer_id = src->tlayer_id;
 }
 
-// Records 'src' as the persistent metadata unit of its type.
+// Records 'src' as the persistent metadata unit of its type, scoped to the
+// xlayer it was signaled on (cm->xlayer_id).
 static void store_persistent_metadata(AV2Decoder *const pbi,
                                       const avm_metadata_t *src) {
-  if (src->persistence_idc == AVM_NO_PERSISTENCE) return;
+  if (src->persistence_idc != AVM_GLOBAL_PERSISTENCE &&
+      src->persistence_idc != AVM_BASIC_PERSISTENCE &&
+      src->persistence_idc != AVM_ENHANCED_PERSISTENCE) {
+    return;
+  }
   if (src->type >= NUM_OBU_METADATA_TYPES) return;
+  AV2_COMMON *const cm = &pbi->common;
+  if (cm->xlayer_id < 0 || cm->xlayer_id >= MAX_NUM_XLAYERS) return;
 
   avm_metadata_t *const dst = avm_img_metadata_alloc(src->type, src->payload,
                                                      src->sz, src->insert_flag);
-  if (!dst) return;
+  if (!dst) {
+    avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
+                       "Error allocating persistent metadata");
+    return;
+  }
   avm_copy_metadata_persistence_fields(dst, src);
 
-  avm_img_metadata_free(pbi->persistent_metadata[src->type]);
-  pbi->persistent_metadata[src->type] = dst;
+  avm_img_metadata_free(pbi->persistent_metadata[cm->xlayer_id][src->type]);
+  pbi->persistent_metadata[cm->xlayer_id][src->type] = dst;
+}
+
+// Copies the metadata-unit-header fields parsed by read_metadata_short() for
+// the current OBU onto the most-recently-appended metadata unit, if it
+// matches 'metadata_type', and persists it. Must be called only after the
+// current OBU's own unit has already been appended via alloc_read_metadata()
+// (directly or through a type-specific reader), not before.
+static void finish_metadata_short_unit(AV2Decoder *const pbi,
+                                       OBU_METADATA_TYPE metadata_type,
+                                       uint8_t metadata_is_suffix,
+                                       uint8_t muh_layer_idc,
+                                       uint8_t muh_cancel_flag,
+                                       uint8_t muh_persistence_idc) {
+  if (!pbi->metadata || pbi->metadata->sz == 0) return;
+  avm_metadata_t *const last_metadata =
+      pbi->metadata->metadata_array[pbi->metadata->sz - 1];
+  if (!last_metadata || last_metadata->type != metadata_type) return;
+  last_metadata->is_suffix = metadata_is_suffix;
+  last_metadata->layer_idc = muh_layer_idc;
+  last_metadata->cancel_flag = muh_cancel_flag;
+  last_metadata->persistence_idc = muh_persistence_idc;
+  store_persistent_metadata(pbi, last_metadata);
 }
 
 // On failure, calls avm_internal_error() and does not return.
@@ -1581,12 +1625,9 @@ static size_t read_metadata_obu(AV2Decoder *pbi, const uint8_t *data, size_t sz,
         avm_metadata_t *const last_metadata =
             pbi->metadata->metadata_array[pbi->metadata->sz - 1];
         if (last_metadata && last_metadata->type == metadata.type) {
-          last_metadata->layer_idc = metadata.layer_idc;
-          last_metadata->persistence_idc = metadata.persistence_idc;
-          last_metadata->priority = metadata.priority;
-          last_metadata->xlayer_map = metadata.xlayer_map;
-          memcpy(last_metadata->mlayer_map, metadata.mlayer_map,
-                 sizeof(last_metadata->mlayer_map));
+          metadata.mlayer_id = (uint8_t)obu_header->obu_mlayer_id;
+          metadata.tlayer_id = (uint8_t)obu_header->obu_tlayer_id;
+          avm_copy_metadata_persistence_fields(last_metadata, &metadata);
           store_persistent_metadata(pbi, last_metadata);
         }
       }
@@ -1644,19 +1685,6 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
     return sz;
   }
 
-  // Update the metadata with the header fields we read
-  if (pbi->metadata && pbi->metadata->sz > 0) {
-    avm_metadata_t *last_metadata =
-        pbi->metadata->metadata_array[pbi->metadata->sz - 1];
-    if (last_metadata && last_metadata->type == OBU_METADATA_TYPE_ITUT_T35) {
-      last_metadata->is_suffix = metadata_is_suffix;
-      last_metadata->layer_idc = muh_layer_idc;
-      last_metadata->cancel_flag = muh_cancel_flag;
-      last_metadata->persistence_idc = muh_persistence_idc;
-      store_persistent_metadata(pbi, last_metadata);
-    }
-  }
-
   const bool known_metadata_type =
       (metadata_type > OBU_METADATA_TYPE_AVM_RESERVED_0) &&
       (metadata_type < NUM_OBU_METADATA_TYPES);
@@ -1672,18 +1700,9 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
   if (metadata_type == OBU_METADATA_TYPE_ITUT_T35) {
     // read_metadata_itut_t35() checks trailing bits.
     read_metadata_itut_t35_short(pbi, data + type_length, sz - type_length);
-    // Update the metadata with the header fields we read
-    if (pbi->metadata && pbi->metadata->sz > 0) {
-      avm_metadata_t *last_metadata =
-          pbi->metadata->metadata_array[pbi->metadata->sz - 1];
-      if (last_metadata && last_metadata->type == OBU_METADATA_TYPE_ITUT_T35) {
-        last_metadata->is_suffix = metadata_is_suffix;
-        last_metadata->layer_idc = muh_layer_idc;
-        last_metadata->cancel_flag = muh_cancel_flag;
-        last_metadata->persistence_idc = muh_persistence_idc;
-        store_persistent_metadata(pbi, last_metadata);
-      }
-    }
+    finish_metadata_short_unit(pbi, metadata_type, metadata_is_suffix,
+                               muh_layer_idc, muh_cancel_flag,
+                               muh_persistence_idc);
     return sz;
   } else if (metadata_type == OBU_METADATA_TYPE_HDR_CLL) {
     size_t bytes_read =
@@ -1694,17 +1713,9 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
       return 0;
     }
     // Update the metadata with the header fields we read
-    if (pbi->metadata && pbi->metadata->sz > 0) {
-      avm_metadata_t *last_metadata =
-          pbi->metadata->metadata_array[pbi->metadata->sz - 1];
-      if (last_metadata && last_metadata->type == OBU_METADATA_TYPE_HDR_CLL) {
-        last_metadata->is_suffix = metadata_is_suffix;
-        last_metadata->layer_idc = muh_layer_idc;
-        last_metadata->cancel_flag = muh_cancel_flag;
-        last_metadata->persistence_idc = muh_persistence_idc;
-        store_persistent_metadata(pbi, last_metadata);
-      }
-    }
+    finish_metadata_short_unit(pbi, metadata_type, metadata_is_suffix,
+                               muh_layer_idc, muh_cancel_flag,
+                               muh_persistence_idc);
     return sz;
   } else if (metadata_type == OBU_METADATA_TYPE_HDR_MDCV) {
     size_t bytes_read =
@@ -1715,17 +1726,9 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
       return 0;
     }
     // Update the metadata with the header fields we read
-    if (pbi->metadata && pbi->metadata->sz > 0) {
-      avm_metadata_t *last_metadata =
-          pbi->metadata->metadata_array[pbi->metadata->sz - 1];
-      if (last_metadata && last_metadata->type == OBU_METADATA_TYPE_HDR_MDCV) {
-        last_metadata->is_suffix = metadata_is_suffix;
-        last_metadata->layer_idc = muh_layer_idc;
-        last_metadata->cancel_flag = muh_cancel_flag;
-        last_metadata->persistence_idc = muh_persistence_idc;
-        store_persistent_metadata(pbi, last_metadata);
-      }
-    }
+    finish_metadata_short_unit(pbi, metadata_type, metadata_is_suffix,
+                               muh_layer_idc, muh_cancel_flag,
+                               muh_persistence_idc);
     return sz;
   } else if (metadata_type == OBU_METADATA_TYPE_SCAN_TYPE) {
     const size_t kMinScanTypeHeaderSize = 1;
@@ -1735,6 +1738,9 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
     }
     av2_init_read_bit_buffer(pbi, &rb, data + type_length, data + sz);
     read_metadata_scan_type(pbi, &rb);
+    finish_metadata_short_unit(pbi, metadata_type, metadata_is_suffix,
+                               muh_layer_idc, muh_cancel_flag,
+                               muh_persistence_idc);
     return sz;
   } else if (metadata_type == OBU_METADATA_TYPE_TEMPORAL_POINT_INFO) {
     const size_t kMinTemporalPointInfoHeaderSize = 1;
@@ -1762,18 +1768,9 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
     // Banding hints metadata is variable bits, not byte-aligned
     read_metadata_banding_hints_from_rb(pbi, &rb);
     // Update the metadata with the header fields we read
-    if (pbi->metadata && pbi->metadata->sz > 0) {
-      avm_metadata_t *last_metadata =
-          pbi->metadata->metadata_array[pbi->metadata->sz - 1];
-      if (last_metadata &&
-          last_metadata->type == OBU_METADATA_TYPE_BANDING_HINTS) {
-        last_metadata->is_suffix = metadata_is_suffix;
-        last_metadata->layer_idc = muh_layer_idc;
-        last_metadata->cancel_flag = muh_cancel_flag;
-        last_metadata->persistence_idc = muh_persistence_idc;
-        store_persistent_metadata(pbi, last_metadata);
-      }
-    }
+    finish_metadata_short_unit(pbi, metadata_type, metadata_is_suffix,
+                               muh_layer_idc, muh_cancel_flag,
+                               muh_persistence_idc);
   } else if (metadata_type == OBU_METADATA_TYPE_ICC_PROFILE) {
     // ICC profile is byte-aligned binary data
     // Find the last nonzero byte (should be 0x80 trailing byte)
@@ -1786,6 +1783,9 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
     // ICC payload size excludes the trailing 0x80 byte
     const size_t icc_payload_size = last_nonzero_idx;
     read_metadata_icc_profile(pbi, data + type_length, icc_payload_size);
+    finish_metadata_short_unit(pbi, metadata_type, metadata_is_suffix,
+                               muh_layer_idc, muh_cancel_flag,
+                               muh_persistence_idc);
     return sz;
   } else if (metadata_type == OBU_METADATA_TYPE_USER_DATA_UNREGISTERED) {
     // User data unregistered is byte-aligned binary data
@@ -1800,6 +1800,9 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
     const size_t user_data_payload_size = last_nonzero_idx;
     read_metadata_user_data_unregistered(pbi, data + type_length,
                                          user_data_payload_size);
+    finish_metadata_short_unit(pbi, metadata_type, metadata_is_suffix,
+                               muh_layer_idc, muh_cancel_flag,
+                               muh_persistence_idc);
     return sz;
   } else {
     assert(metadata_type == OBU_METADATA_TYPE_TIMECODE);
@@ -3308,6 +3311,12 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
     }
 
     decoder_model_record_obu(pbi, &obu_header, bytes_read, payload_size);
+
+    // Suffix metadata OBUs are scanned in a separate pass after the main
+    // per-OBU loop has moved on, so cm->mlayer_id/tlayer_id (last set there)
+    // would otherwise be stale for this OBU's own layer.
+    cm->tlayer_id = obu_header.obu_tlayer_id;
+    cm->mlayer_id = obu_header.obu_mlayer_id;
 
     if (obu_header.type == OBU_PADDING) {
       decoded_payload_size = read_padding(cm, data, payload_size);
