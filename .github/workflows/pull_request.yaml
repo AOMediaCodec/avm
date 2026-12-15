@@ -199,6 +199,16 @@ jobs:
       container-image: ${{ needs.vars.outputs.container-image }}
       container-image-multilib: ${{ needs.vars.outputs.container-image-multilib }}
 
+  example-build-x86_64-gcc:
+    name: Example Build (x86_64-gcc)
+    uses: ./.github/workflows/example-build-job-reusable.yaml
+    needs:
+      - vars
+    with:
+      runner: '["${{ needs.vars.outputs.runner }}"]'
+      container-image: ${{ needs.vars.outputs.container-image }}
+      upload-artifact: true
+
   build-x86_64-windows-msvc:
     name: Build (x86_64-windows-msvc)
     timeout-minutes: 90
@@ -319,7 +329,7 @@ jobs:
   example-test-x86_64-gcc:
     name: Example Test (x86_64-gcc)
     needs:
-      - common-builds
+      - example-build-x86_64-gcc
       - test-data
       - vars
     if: (!cancelled())
@@ -421,7 +431,7 @@ jobs:
   encdec-run:
     name: Enc/Dec
     needs:
-      - common-builds
+      - example-build-x86_64-gcc
       - previous-build-x86_64-linux-gcc
       - vars
     if: (!cancelled())

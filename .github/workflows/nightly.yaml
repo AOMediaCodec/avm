@@ -49,6 +49,16 @@ jobs:
       container-image: ${{ needs.vars.outputs.container-image }}
       container-image-multilib: ${{ needs.vars.outputs.container-image-multilib }}
 
+  example-build-x86_64-gcc:
+    name: Example Build (x86_64-gcc)
+    uses: ./.github/workflows/example-build-job-reusable.yaml
+    needs:
+      - vars
+    with:
+      runner: '["${{ needs.vars.outputs.runner }}"]'
+      container-image: ${{ needs.vars.outputs.container-image }}
+      upload-artifact: false
+
   linux-build-nightly:
     name: Linux Build Nightly
     needs:
