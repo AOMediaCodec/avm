@@ -7332,6 +7332,25 @@ static void check_lcr_mlayer_tlayer_conformance(
   }
 }
 
+// This function provides the conformance check for the embedded layer count in
+// lcr_seq_profile_tier_level_info( ): SeqMaxMlayerCnt of the activated sequence
+// header shall be less than or equal to LcrMaxMlayerCount, which is
+// lcr_max_mlayer_count_minus_1 + 1.
+static void check_lcr_max_mlayer_count_conformance(
+    const struct SequenceHeader *const seq_header,
+    const struct LcrSeqProfileTierLevelInfo *const ptl, int xlayer_id,
+    struct avm_internal_error_info *info) {
+  const int lcr_max_mlayer_count = ptl->lcr_max_mlayer_count_minus_1 + 1;
+  if (seq_header->seq_max_mlayer_cnt > lcr_max_mlayer_count) {
+    avm_internal_error(
+        info, AVM_CODEC_UNSUP_BITSTREAM,
+        "Inconsistent embedded layer count: SeqMaxMlayerCnt (%d) of the "
+        "activated sequence header of extended layer %d is greater than "
+        "LcrMaxMlayerCount (%d) signaled in the activated LCR.",
+        seq_header->seq_max_mlayer_cnt, xlayer_id, lcr_max_mlayer_count);
+  }
+}
+
 // This function calls check_lcr_mlayer_tlayer_conformance function to perform
 // conformance checks accross the LCRs and xlayers present in the bitstream.
 static void check_lcr_layer_map_conformance(struct AV2Decoder *pbi,
@@ -7356,6 +7375,12 @@ static void check_lcr_layer_map_conformance(struct AV2Decoder *pbi,
       lcr_xlayer_info = &glb_lcr->xlayer_info[xLId];
       check_lcr_mlayer_tlayer_conformance(
           seq_header, &lcr_xlayer_info->mlayer_params, &cm->error);
+      // seq_ptl[ i ] is present for the i-th extended layer of the global LCR.
+      if (glb_lcr->lcr_seq_profile_tier_level_info_present_flag &&
+          xLId == xlayer_id) {
+        check_lcr_max_mlayer_count_conformance(seq_header, &glb_lcr->seq_ptl[i],
+                                               xlayer_id, &cm->error);
+      }
     }
   } else {
     const LocalLayerConfigurationRecord *loc_lcr = &lcr_params->local_lcr;
@@ -7363,6 +7388,10 @@ static void check_lcr_layer_map_conformance(struct AV2Decoder *pbi,
     lcr_xlayer_info = &loc_lcr->xlayer_info;
     check_lcr_mlayer_tlayer_conformance(
         seq_header, &lcr_xlayer_info->mlayer_params, &cm->error);
+    if (loc_lcr->lcr_profile_tier_level_info_present_flag) {
+      check_lcr_max_mlayer_count_conformance(seq_header, &loc_lcr->seq_ptl,
+                                             xlayer_id, &cm->error);
+    }
   }
 }
 
