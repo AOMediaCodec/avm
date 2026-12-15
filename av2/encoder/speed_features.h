@@ -1457,6 +1457,10 @@ typedef struct RD_CALC_SPEED_FEATURES {
   // 0    : Do not disable coeff R-D opt.
   // 1, 2 : Disable coeff R-D opt with progressively increasing aggressiveness.
   int perform_coeff_opt_based_on_satd;
+
+  // Apply the mse / qstep^2 based coeff R-D optimization threshold to TCQ
+  // blocks as well, instead of always optimizing their coefficients.
+  bool enable_tcq_coeff_opt_threshold;
 } RD_CALC_SPEED_FEATURES;
 
 typedef struct WINNER_MODE_SPEED_FEATURES {
