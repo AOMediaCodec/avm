@@ -2276,8 +2276,14 @@ static void compute_wienerns_stats_mt(RestSearchCtxt *rsc) {
   pthread_mutex_init(&jobs.mutex, NULL);
 #endif
   const int num_workers = AVMMIN(rsc->num_workers, jobs.num_units);
-  lr_run_workers(rsc, num_workers, wienerns_stats_worker, &jobs,
-                 rsc->stats_scratch, sizeof(*rsc->stats_scratch));
+  if (num_workers > 1) {
+    lr_run_workers(rsc, num_workers, wienerns_stats_worker, &jobs,
+                   rsc->stats_scratch, sizeof(*rsc->stats_scratch));
+  } else {
+    for (int unit = 0; unit < jobs.num_units; ++unit) {
+      compute_unit_stats_wienerns(rsc, &jobs.stats[unit], rsc->stats_scratch);
+    }
+  }
 #if CONFIG_MULTITHREAD
   pthread_mutex_destroy(&jobs.mutex);
 #endif
@@ -3702,10 +3708,22 @@ static void compute_unit_errors_mt(const RestSearchCtxt *rsc,
 #endif
   const int num_workers =
       rsc->worker_stripe_bufs ? AVMMIN(rsc->num_workers, jobs.num_units) : 1;
-  uint16_t *const stripe_bufs =
-      num_workers > 1 ? rsc->worker_stripe_bufs : rsc->stripe_buf;
-  lr_run_workers(rsc, num_workers, unit_error_worker, &jobs, stripe_bufs,
-                 LR_STRIPE_BUF_STRIDE * sizeof(*stripe_bufs));
+  if (num_workers > 1) {
+    lr_run_workers(rsc, num_workers, unit_error_worker, &jobs,
+                   rsc->worker_stripe_bufs,
+                   LR_STRIPE_BUF_STRIDE * sizeof(*rsc->worker_stripe_bufs));
+  } else {
+    RestorationUnitInfo local_rui = *rui;
+    for (int unit = 0; unit < jobs.num_units; ++unit) {
+      const RstUnitStats *unit_stats = &jobs.stats[unit];
+      if (rsc->rusi[unit_stats->ru_idx].bru_unit_skipped) continue;
+      set_rui_mbmi_index(rsc, &unit_stats->limits, &local_rui);
+      // Uses the last tile's rect for every RU, as the serial search did.
+      rsc->unit_errors[unit] = try_restoration_unit_with_buf(
+          rsc, &unit_stats->limits, &rsc->tile_rect, &local_rui,
+          rsc->stripe_buf);
+    }
+  }
 #if CONFIG_MULTITHREAD
   pthread_mutex_destroy(&jobs.mutex);
 #endif

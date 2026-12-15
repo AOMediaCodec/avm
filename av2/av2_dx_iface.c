@@ -11,6 +11,7 @@
  */
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -106,6 +107,14 @@ static avm_codec_err_t decoder_init(avm_codec_ctx_t *ctx) {
 
     if (ctx->config.dec) {
       priv->cfg = *ctx->config.dec;
+#if !CONFIG_MULTITHREAD
+      if (priv->cfg.threads > 1) {
+        fprintf(stderr,
+                "Warning: automatically setting threads to 1 since "
+                "CONFIG_MULTITHREAD is 0.\n");
+        priv->cfg.threads = 1;
+      }
+#endif  // !CONFIG_MULTITHREAD
       ctx->config.dec = &priv->cfg;
     }
     priv->num_grain_image_frame_buffers = 0;

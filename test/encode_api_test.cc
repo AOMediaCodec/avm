@@ -1214,4 +1214,28 @@ TEST(EncodeAPI, DryPassSuperblockRecodeNoAbort) {
   EXPECT_EQ(avm_codec_destroy(&enc), AVM_CODEC_OK);
 }
 
+#if !CONFIG_MULTITHREAD
+TEST(EncodeAPI, ClampThreadsWhenSingleThreaded) {
+  avm_codec_iface_t *iface = avm_codec_av2_cx();
+  avm_codec_enc_cfg_t cfg;
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_enc_config_default(iface, &cfg, 0));
+  cfg.g_threads = 4;
+
+  avm_codec_ctx_t enc;
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_enc_init(&enc, iface, &cfg, 0));
+  EXPECT_EQ(enc.config.enc->g_threads, 1u);
+
+  // Also verify avm_codec_enc_config_set() clamps g_threads to 1.
+  cfg.g_threads = 2;
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_enc_config_set(&enc, &cfg));
+  EXPECT_EQ(enc.config.enc->g_threads, 1u);
+
+  // Values above MAX_NUM_THREADS are still rejected.
+  cfg.g_threads = 65;
+  EXPECT_EQ(AVM_CODEC_INVALID_PARAM, avm_codec_enc_config_set(&enc, &cfg));
+
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_destroy(&enc));
+}
+#endif  // !CONFIG_MULTITHREAD
+
 }  // namespace
