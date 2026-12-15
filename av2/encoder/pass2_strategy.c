@@ -1660,25 +1660,38 @@ static INLINE void set_baseline_gf_interval(AV2_COMP *cpi, int arf_position,
     // should also count the last KF when considering MIN_FWD_KF_INTERVAL.
     const int adj_frames_to_key =
         rc->frames_to_key + (cpi->gf_state.olk_overlay_last == 1);
+    const int min_last_gf_interval =
+        AVMMAX(MIN_FWD_KF_INTERVAL, rc->min_gf_interval);
     if (arf_position == rc->frames_to_key) {
       rc->baseline_gf_interval = arf_position;
       if (curr_frame_type != KEY_FRAME)
         rc->baseline_gf_interval = rc->baseline_gf_interval + 1;
-      // if the last gf group will be smaller than MIN_FWD_KF_INTERVAL
-    } else if ((adj_frames_to_key - arf_position <
-                AVMMAX(MIN_FWD_KF_INTERVAL, rc->min_gf_interval)) &&
+      // if the last gf group will be smaller than min_last_gf_interval
+    } else if ((adj_frames_to_key - arf_position < min_last_gf_interval) &&
                (adj_frames_to_key != arf_position)) {
+      const int merged_gf_interval =
+          adj_frames_to_key + (curr_frame_type != KEY_FRAME);
+      // The merged group's ARF (the forward key frame) is coded from source
+      // offset merged_gf_interval - 1, which must fit in the lookahead.
+      // Otherwise the encoder waits forever for a source that never arrives.
+      // LAP mode caps baseline_gf_interval against the lookahead below.
+      const int merge_fits_lookahead =
+          cpi->lap_enabled ||
+          merged_gf_interval <= cpi->oxcf.gf_cfg.lag_in_frames;
       // if possible, merge the last two gf groups
-      if (adj_frames_to_key <= active_max_gf_interval) {
-        rc->baseline_gf_interval = adj_frames_to_key;
-        if (curr_frame_type != KEY_FRAME)
-          rc->baseline_gf_interval = rc->baseline_gf_interval + 1;
+      if (adj_frames_to_key <= active_max_gf_interval && merge_fits_lookahead) {
+        rc->baseline_gf_interval = merged_gf_interval;
         rc->intervals_till_gf_calculate_due = 0;
-        // if merging the last two gf groups creates a group that is too long,
-        // split them and force the last gf group to be the MIN_FWD_KF_INTERVAL
+        // if merging the last two gf groups creates a group that is too long
+        // or does not fit in the lookahead, split them and force the last gf
+        // group to be min_last_gf_interval. This shortens the current group
+        // (adj_frames_to_key - arf_position < min_last_gf_interval), so it
+        // never grows past arf_position or the lookahead.
+      } else if (adj_frames_to_key > min_last_gf_interval) {
+        rc->baseline_gf_interval = adj_frames_to_key - min_last_gf_interval;
+        rc->intervals_till_gf_calculate_due = 0;
       } else {
-        rc->baseline_gf_interval = adj_frames_to_key - MIN_FWD_KF_INTERVAL;
-        rc->intervals_till_gf_calculate_due = 0;
+        rc->baseline_gf_interval = arf_position;
       }
     } else {
       rc->baseline_gf_interval = arf_position;
