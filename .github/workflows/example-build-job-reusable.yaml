@@ -1,0 +1,92 @@
+name: Example build job reusable
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: '["self-hosted"]'
+        required: false
+      container-image:
+        type: string
+        default: docker-registry-internal.aom-infra.org/aomediacodec/aom-testing/ubuntu2404:20260116205104
+        required: false
+      upload-artifact:
+        type: boolean
+        required: false
+        default: true
+      timeout-minutes:
+        type: number
+        required: false
+        default: 660
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  example-build-x86_64-gcc:
+    name: Example Build (x86_64-gcc)
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    runs-on: ${{ fromJson(inputs.runner) }}
+    container:
+      image: ${{ inputs.container-image }}
+    env:
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_DIR: ${{ github.workspace }}/ccache
+      CCACHE_COMPILERCHECK: content
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 50
+          fetch-tags: true
+          lfs: true
+          persist-credentials: false
+
+      - uses: ./.github/actions/common-setup
+
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ccache
+          key: non-existent
+          restore-keys: |
+            ${{ github.job }}-
+
+      - name: Clear ccache stats
+        run: |
+          ccache --zero-stats
+          ccache --show-stats
+
+      - name: Build example
+        run: |
+          cmake --version
+
+          export CMAKE_BUILD_PARALLEL_LEVEL=24
+
+          cmake -B avm_example_build \
+            -DENABLE_ASSERTS=1 \
+            -DENABLE_EXAMPLES=1 \
+            -DBUILD_SHARED_LIBS=0
+
+          cmake --build avm_example_build
+
+      - name: Show ccache stats
+        run: |
+          ccache --show-stats
+
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ccache
+          key: ${{ github.job }}-${{ github.run_id }}
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        if: ${{ success() && inputs.upload-artifact }}
+        with:
+          name: example-build
+          retention-days: 1
+          path: |
+            avm_example_build/avmenc
+            avm_example_build/avmdec
+            avm_example_build/config
+            avm_example_build/examples
+            avm_example_build/tools
