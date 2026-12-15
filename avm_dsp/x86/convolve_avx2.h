@@ -970,4 +970,10 @@ static INLINE __m256i highbd_convolve_rounding(
   return res_round;
 }
 
+void av2_highbd_convolve_2d_sr_12tap_avx2(
+    const uint16_t *src, int src_stride, uint16_t *dst, int dst_stride, int w,
+    int h, const InterpFilterParams *filter_params_x,
+    const InterpFilterParams *filter_params_y, int subpel_x_qn, int subpel_y_qn,
+    ConvolveParams *conv_params, int bd);
+
 #endif  // AVM_AVM_DSP_X86_CONVOLVE_AVX2_H_

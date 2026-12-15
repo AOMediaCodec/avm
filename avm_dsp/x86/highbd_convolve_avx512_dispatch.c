@@ -45,6 +45,12 @@ void av2_highbd_convolve_x_sr_avx512(const uint16_t *src, int src_stride,
                                      const InterpFilterParams *filter_params_x,
                                      const int subpel_x_qn,
                                      ConvolveParams *conv_params, int bd) {
+  if (filter_params_x->taps > SUBPEL_TAPS) {
+    av2_highbd_convolve_x_sr_avx2(src, src_stride, dst, dst_stride, w, h,
+                                  filter_params_x, subpel_x_qn, conv_params,
+                                  bd);
+    return;
+  }
   /* Kernel pick (speed-test winners, not a completeness table of every (w,h)):
    *   w <= 8 and h <= 4  -> AVX2 shuffle
    *   w == 16            -> AVX2 load-only
@@ -76,7 +82,7 @@ void av2_highbd_convolve_y_sr_avx512(const uint16_t *src, int src_stride,
                                      int h,
                                      const InterpFilterParams *filter_params_y,
                                      const int subpel_y_qn, int bd) {
-  if (w >= 16) {
+  if (filter_params_y->taps <= SUBPEL_TAPS && w >= 16) {
     highbd_convolve_y_sr_avx512(src, src_stride, dst, dst_stride, w, h,
                                 filter_params_y, subpel_y_qn, bd);
     return;
