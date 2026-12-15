@@ -168,7 +168,7 @@ jobs:
       before-script: |
         #TODO: git fetch --unshallow
         git checkout "${DIFF_REF}"
-      artifact-paths: /installroot_old
+      artifact-paths: installroot_old
     strategy:
       matrix:
         avm-build-config:
@@ -204,7 +204,7 @@ jobs:
       runner: '["${{ needs.vars.outputs.runner }}"]'
       container-image: ${{ needs.vars.outputs.container-image }}
       show-github-context: true
-      artifact-paths: /installroot
+      artifact-paths: installroot
 
   example-build-x86_64-gcc:
     name: Example Build (x86_64-gcc)
