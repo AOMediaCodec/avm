@@ -35,7 +35,9 @@ class MetadataPersistenceTest : public ::testing::Test {
     for (int x = 0; x < MAX_NUM_XLAYERS; x++) {
       for (int t = 0; t < NUM_OBU_METADATA_TYPES; t++) {
         for (int m = 0; m < MAX_NUM_MLAYERS; m++) {
-          avm_img_metadata_free(pbi_->persistent_metadata[x][t][m]);
+          for (int tl = 0; tl < MAX_NUM_TLAYERS; tl++) {
+            avm_img_metadata_free(pbi_->persistent_metadata[x][t][m][tl]);
+          }
         }
       }
     }
@@ -61,7 +63,7 @@ class MetadataPersistenceTest : public ::testing::Test {
     src.layer_idc = layer_idc;
     src.mlayer_map[0] = mlayer_map_byte;
     src.persistence_idc = persistence_idc;
-    store_persistent_metadata(pbi_, &src);
+    avm_store_persistent_metadata(pbi_, &src);
   }
 
   // Returns the payload byte of the metadata entry of 'type' attached to
@@ -80,7 +82,7 @@ class MetadataPersistenceTest : public ::testing::Test {
     img_.mlayer_id = mlayer_id;
     img_.tlayer_id = tlayer_id;
     img_.xlayer_id = xlayer_id;
-    apply_persistent_metadata_to_img(pbi_, &img_);
+    avm_apply_persistent_metadata_to_img(pbi_, &img_);
   }
 
   AV2Decoder *pbi_;
@@ -153,20 +155,21 @@ TEST_F(MetadataPersistenceTest, CancelFlagSkipsGlobalPersistence) {
   Persist(OBU_METADATA_TYPE_HDR_CLL, /*mlayer_id=*/0, /*tlayer_id=*/0,
           AVM_LAYER_UNSPECIFIED, /*mlayer_map_byte=*/0, AVM_BASIC_PERSISTENCE,
           basic_payload, sizeof(basic_payload));
-  ASSERT_NE(pbi_->persistent_metadata[0][OBU_METADATA_TYPE_HDR_CLL][0],
+  ASSERT_NE(pbi_->persistent_metadata[0][OBU_METADATA_TYPE_HDR_CLL][0][0],
             nullptr);
-  clear_persistent_metadata(pbi_, OBU_METADATA_TYPE_HDR_CLL);
-  EXPECT_EQ(pbi_->persistent_metadata[0][OBU_METADATA_TYPE_HDR_CLL][0], nullptr)
+  avm_clear_persistent_metadata(pbi_, OBU_METADATA_TYPE_HDR_CLL);
+  EXPECT_EQ(pbi_->persistent_metadata[0][OBU_METADATA_TYPE_HDR_CLL][0][0],
+            nullptr)
       << "BASIC_PERSISTENCE must be cleared by muh_cancel_flag";
 
   const uint8_t global_payload[1] = { 0x22 };
   Persist(OBU_METADATA_TYPE_HDR_MDCV, /*mlayer_id=*/0, /*tlayer_id=*/0,
           AVM_LAYER_UNSPECIFIED, /*mlayer_map_byte=*/0, AVM_GLOBAL_PERSISTENCE,
           global_payload, sizeof(global_payload));
-  ASSERT_NE(pbi_->persistent_metadata[0][OBU_METADATA_TYPE_HDR_MDCV][0],
+  ASSERT_NE(pbi_->persistent_metadata[0][OBU_METADATA_TYPE_HDR_MDCV][0][0],
             nullptr);
-  clear_persistent_metadata(pbi_, OBU_METADATA_TYPE_HDR_MDCV);
-  EXPECT_NE(pbi_->persistent_metadata[0][OBU_METADATA_TYPE_HDR_MDCV][0],
+  avm_clear_persistent_metadata(pbi_, OBU_METADATA_TYPE_HDR_MDCV);
+  EXPECT_NE(pbi_->persistent_metadata[0][OBU_METADATA_TYPE_HDR_MDCV][0][0],
             nullptr)
       << "GLOBAL_PERSISTENCE must not be affected by muh_cancel_flag";
 }
@@ -182,11 +185,11 @@ TEST_F(MetadataPersistenceTest, IntermediateLayerOverrideDoesNotClobberLower) {
   seq->mlayer_dependency_map[1][0] = 1;
   seq->mlayer_dependency_map[2][1] = 1;
 
-  // A: persisted from embedded layer 0, explicitly reaching m = 1 and m = 2
-  // in addition to its own layer (m = 0) via Temporal persistence.
+  // A: persisted from embedded layer 0, explicitly reaching its own layer
+  // (m = 0) and m = 1, m = 2 via Temporal/Multi-layer persistence.
   const uint8_t payload_a[1] = { 0xA0 };
   Persist(OBU_METADATA_TYPE_HDR_CLL, /*mlayer_id=*/0, /*tlayer_id=*/0,
-          AVM_LAYER_VALUES, /*mlayer_map_byte=*/0x06 /* bits 1, 2 */,
+          AVM_LAYER_VALUES, /*mlayer_map_byte=*/0x07 /* bits 0, 1, 2 */,
           AVM_BASIC_PERSISTENCE, payload_a, sizeof(payload_a));
 
   // B: a later override from the intermediate embedded layer 1, explicitly
@@ -205,6 +208,32 @@ TEST_F(MetadataPersistenceTest, IntermediateLayerOverrideDoesNotClobberLower) {
   EXPECT_EQ(AttachedPayloadByte(OBU_METADATA_TYPE_HDR_CLL), 0xB0)
       << "both A and B reach m = 2; the most recently signaled one (B) "
          "must win";
+}
+
+// Temporal persistence (m == k) must evaluate the source layer's own
+// TlayerDependencyMap transitively, not just directly: T2 depends directly
+// on T1, T1 on T0, but T2 has no direct edge to T0.
+TEST_F(MetadataPersistenceTest, TemporalPersistenceIsTransitive) {
+  SequenceHeader *const seq = &pbi_->common.seq_params;
+  seq->tlayer_dependency_present_flag = 1;
+  seq->max_tlayer_id = 2;
+  seq->tlayer_dependency_map[0][1][0] = 1;
+  seq->tlayer_dependency_map[0][2][1] = 1;
+  ASSERT_EQ(seq->tlayer_dependency_map[0][2][0], 0);  // Not transitively
+                                                      // closed.
+
+  const uint8_t payload[1] = { 0xCC };
+  Persist(OBU_METADATA_TYPE_HDR_MDCV, /*mlayer_id=*/0, /*tlayer_id=*/0,
+          AVM_LAYER_UNSPECIFIED, /*mlayer_map_byte=*/0, AVM_BASIC_PERSISTENCE,
+          payload, sizeof(payload));
+
+  ApplyTo(/*mlayer_id=*/0, /*tlayer_id=*/2, /*xlayer_id=*/0);
+  EXPECT_EQ(AttachedPayloadByte(OBU_METADATA_TYPE_HDR_MDCV), 0xCC)
+      << "tlayer 2 transitively depends on tlayer 0 through tlayer 1";
+
+  ApplyTo(/*mlayer_id=*/0, /*tlayer_id=*/1, /*xlayer_id=*/0);
+  EXPECT_EQ(AttachedPayloadByte(OBU_METADATA_TYPE_HDR_MDCV), 0xCC)
+      << "tlayer 1 depends directly on tlayer 0";
 }
 
 }  // namespace

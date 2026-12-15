@@ -956,21 +956,23 @@ static void alloc_read_metadata(AV2Decoder *const pbi,
 // if that is GLOBAL_XLAYER_ID, per AV2 spec 6.16.3 (muh_cancel_flag). Per
 // the same spec section (GLOBAL_PERSISTENCE), the cancel flag does not
 // affect AVM_GLOBAL_PERSISTENCE entries.
-void clear_persistent_metadata(AV2Decoder *const pbi, OBU_METADATA_TYPE type) {
+void avm_clear_persistent_metadata(AV2Decoder *const pbi,
+                                   OBU_METADATA_TYPE type) {
   if (type >= NUM_OBU_METADATA_TYPES) return;
   const AV2_COMMON *const cm = &pbi->common;
+  if (cm->xlayer_id < 0 || cm->xlayer_id >= MAX_NUM_XLAYERS) return;
+  if (cm->mlayer_id < 0 || cm->mlayer_id >= MAX_NUM_MLAYERS) return;
+  if (cm->tlayer_id < 0 || cm->tlayer_id >= MAX_NUM_TLAYERS) return;
   const int first_xlayer =
       cm->xlayer_id == GLOBAL_XLAYER_ID ? 0 : cm->xlayer_id;
   const int last_xlayer =
-      cm->xlayer_id == GLOBAL_XLAYER_ID ? MAX_NUM_XLAYERS - 1 : cm->xlayer_id;
+      cm->xlayer_id == GLOBAL_XLAYER_ID ? GLOBAL_XLAYER_ID - 1 : cm->xlayer_id;
   for (int xlayer = first_xlayer; xlayer <= last_xlayer; xlayer++) {
-    for (int mlayer = 0; mlayer < MAX_NUM_MLAYERS; mlayer++) {
-      avm_metadata_t *const entry =
-          pbi->persistent_metadata[xlayer][type][mlayer];
-      if (entry && entry->persistence_idc == AVM_GLOBAL_PERSISTENCE) continue;
-      avm_img_metadata_free(entry);
-      pbi->persistent_metadata[xlayer][type][mlayer] = NULL;
-    }
+    avm_metadata_t *const entry =
+        pbi->persistent_metadata[xlayer][type][cm->mlayer_id][cm->tlayer_id];
+    if (entry && entry->persistence_idc == AVM_GLOBAL_PERSISTENCE) continue;
+    avm_img_metadata_free(entry);
+    pbi->persistent_metadata[xlayer][type][cm->mlayer_id][cm->tlayer_id] = NULL;
   }
 }
 
@@ -993,14 +995,15 @@ void avm_copy_metadata_persistence_fields(avm_metadata_t *dst,
   dst->tlayer_id = src->tlayer_id;
 }
 
-// Records 'src' as a persistent metadata candidate, scoped to the xlayer
-// and originating mlayer it was signaled on (cm->xlayer_id, src->mlayer_id).
-// Keeping one slot per originating mlayer, rather than one slot per type,
-// means a later unit signaled from a different embedded layer does not
+// Records 'src' as a persistent metadata candidate, scoped to the xlayer,
+// originating mlayer and originating tlayer it was signaled on
+// (cm->xlayer_id, src->mlayer_id, src->tlayer_id). Keeping one slot per
+// originating (mlayer, tlayer), rather than one slot per type, means a
+// later unit signaled from a different embedded/temporal layer does not
 // clobber an earlier one that still applies to layers the later unit does
 // not reach; see 'persistent_metadata_seq' in decoder.h.
-void store_persistent_metadata(AV2Decoder *const pbi,
-                               const avm_metadata_t *src) {
+void avm_store_persistent_metadata(AV2Decoder *const pbi,
+                                   const avm_metadata_t *src) {
   if (src->persistence_idc != AVM_GLOBAL_PERSISTENCE &&
       src->persistence_idc != AVM_BASIC_PERSISTENCE &&
       src->persistence_idc != AVM_ENHANCED_PERSISTENCE) {
@@ -1008,23 +1011,37 @@ void store_persistent_metadata(AV2Decoder *const pbi,
   }
   if (src->type >= NUM_OBU_METADATA_TYPES) return;
   if (src->mlayer_id >= MAX_NUM_MLAYERS) return;
+  if (src->tlayer_id >= MAX_NUM_TLAYERS) return;
   AV2_COMMON *const cm = &pbi->common;
   if (cm->xlayer_id < 0 || cm->xlayer_id >= MAX_NUM_XLAYERS) return;
 
-  avm_metadata_t *const dst = avm_img_metadata_alloc(src->type, src->payload,
-                                                     src->sz, src->insert_flag);
-  if (!dst) {
-    avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
-                       "Error allocating persistent metadata");
-    return;
-  }
-  avm_copy_metadata_persistence_fields(dst, src);
+  // A unit signaled on GLOBAL_XLAYER_ID applies across every real xlayer
+  // (0..GLOBAL_XLAYER_ID - 1); apply_persistent_metadata_to_img() only ever
+  // looks up a real xlayer, so storing it only at GLOBAL_XLAYER_ID's own
+  // slot would make it unreachable.
+  const int first_xlayer =
+      cm->xlayer_id == GLOBAL_XLAYER_ID ? 0 : cm->xlayer_id;
+  const int last_xlayer =
+      cm->xlayer_id == GLOBAL_XLAYER_ID ? GLOBAL_XLAYER_ID - 1 : cm->xlayer_id;
+  for (int xlayer = first_xlayer; xlayer <= last_xlayer; xlayer++) {
+    avm_metadata_t *const dst = avm_img_metadata_alloc(
+        src->type, src->payload, src->sz, src->insert_flag);
+    if (!dst) {
+      avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
+                         "Error allocating persistent metadata");
+      return;
+    }
+    avm_copy_metadata_persistence_fields(dst, src);
 
-  avm_img_metadata_free(
-      pbi->persistent_metadata[cm->xlayer_id][src->type][src->mlayer_id]);
-  pbi->persistent_metadata[cm->xlayer_id][src->type][src->mlayer_id] = dst;
-  pbi->persistent_metadata_seq[cm->xlayer_id][src->type][src->mlayer_id] =
-      ++pbi->persistent_metadata_seq_counter;
+    avm_img_metadata_free(
+        pbi->persistent_metadata[xlayer][src->type][src->mlayer_id]
+                                [src->tlayer_id]);
+    pbi->persistent_metadata[xlayer][src->type][src->mlayer_id]
+                            [src->tlayer_id] = dst;
+    pbi->persistent_metadata_seq[xlayer][src->type][src->mlayer_id]
+                                [src->tlayer_id] =
+        ++pbi->persistent_metadata_seq_counter;
+  }
 }
 
 // Copies the metadata-unit-header fields parsed by read_metadata_short() for
@@ -1046,7 +1063,7 @@ static void finish_metadata_short_unit(AV2Decoder *const pbi,
   last_metadata->layer_idc = muh_layer_idc;
   last_metadata->cancel_flag = muh_cancel_flag;
   last_metadata->persistence_idc = muh_persistence_idc;
-  store_persistent_metadata(pbi, last_metadata);
+  avm_store_persistent_metadata(pbi, last_metadata);
 }
 
 // On failure, calls avm_internal_error() and does not return.
@@ -1622,7 +1639,7 @@ static size_t read_metadata_obu(AV2Decoder *pbi, const uint8_t *data, size_t sz,
     }
     bytes_read += muh_size;
     if (metadata.cancel_flag) {
-      clear_persistent_metadata(pbi, (OBU_METADATA_TYPE)metadata.type);
+      avm_clear_persistent_metadata(pbi, (OBU_METADATA_TYPE)metadata.type);
     } else {
       if (sz - bytes_read < metadata.sz) {
         cm->error.error_code = AVM_CODEC_CORRUPT_FRAME;
@@ -1639,7 +1656,7 @@ static size_t read_metadata_obu(AV2Decoder *pbi, const uint8_t *data, size_t sz,
           metadata.mlayer_id = (uint8_t)obu_header->obu_mlayer_id;
           metadata.tlayer_id = (uint8_t)obu_header->obu_tlayer_id;
           avm_copy_metadata_persistence_fields(last_metadata, &metadata);
-          store_persistent_metadata(pbi, last_metadata);
+          avm_store_persistent_metadata(pbi, last_metadata);
         }
       }
     }
@@ -1692,7 +1709,7 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
   // before the type
   ++type_length;
   if (muh_cancel_flag) {
-    clear_persistent_metadata(pbi, metadata_type);
+    avm_clear_persistent_metadata(pbi, metadata_type);
     return sz;
   }
 
@@ -3323,12 +3340,6 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
 
     decoder_model_record_obu(pbi, &obu_header, bytes_read, payload_size);
 
-    // Suffix metadata OBUs are scanned in a separate pass after the main
-    // per-OBU loop has moved on, so cm->mlayer_id/tlayer_id (last set there)
-    // would otherwise be stale for this OBU's own layer.
-    cm->tlayer_id = obu_header.obu_tlayer_id;
-    cm->mlayer_id = obu_header.obu_mlayer_id;
-
     if (obu_header.type == OBU_PADDING) {
       decoded_payload_size = read_padding(cm, data, payload_size);
       obu_info *const curr_obu_info = &obu_list[count_obus_with_frame_unit];
@@ -3340,6 +3351,15 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
       count_obus_with_frame_unit++;
       if (cm->error.error_code != AVM_CODEC_OK) return -1;
     } else if (is_metadata_obu(obu_header.type)) {
+      // Suffix metadata OBUs are scanned in a separate pass after the main
+      // per-OBU loop has moved on, and consecutive suffix metadata OBUs can
+      // themselves span different layers (including GLOBAL_XLAYER_ID), so
+      // cm->xlayer_id/mlayer_id/tlayer_id (last set by the main loop) would
+      // otherwise be stale for this OBU's own layer.
+      cm->xlayer_id = obu_header.obu_xlayer_id;
+      cm->tlayer_id = obu_header.obu_tlayer_id;
+      cm->mlayer_id = obu_header.obu_mlayer_id;
+
       // check whether it is a suffix metadata OBU
       if (payload_size == 0) {
         avm_internal_error(&cm->error, AVM_CODEC_CORRUPT_FRAME,
