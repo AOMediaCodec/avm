@@ -49,14 +49,13 @@ get_faster_search_method(SEARCH_METHODS search_method) {
   //  1. NSTEP
   //  2. DIAMOND
   //  3. BIGDIA
-  //  4. HEX.
-  //  5. FAST_HEX \approx FAST_DIAMOND
+  //  4. HEX
+  //  5. FAST_DIAMOND
   switch (search_method) {
     case NSTEP: return DIAMOND;
     case DIAMOND: return BIGDIA;
     case BIGDIA: return HEX;
-    case HEX: return FAST_HEX;
-    case FAST_HEX: return FAST_HEX;
+    case HEX: return FAST_DIAMOND;
     case FAST_DIAMOND: return FAST_DIAMOND;
     case FAST_BIGDIA: return FAST_BIGDIA;
     default: assert(0 && "Invalid search method!"); return DIAMOND;
@@ -884,7 +883,7 @@ void av2_init_motion_compensation_bigdia(search_site_config *cfg,
   cfg->num_search_steps = max_search_steps;
 }
 
-// Search site initialization for HEX / FAST_HEX search methods.
+// Search site initialization for HEX search method.
 void av2_init_motion_compensation_hex(search_site_config *cfg,
                                       int enable_high_motion, int stride) {
   cfg->stride = stride;
@@ -1641,15 +1640,6 @@ static int bigdia_search(const FULLPEL_MV start_mv,
                          int *cost_list, FULLPEL_MV *best_mv) {
   return pattern_search(start_mv, ms_params, search_step, do_init_search,
                         cost_list, best_mv);
-}
-
-static int fast_hex_search(const FULLPEL_MV start_mv,
-                           const FULLPEL_MOTION_SEARCH_PARAMS *ms_params,
-                           const int search_step, const int do_init_search,
-                           int *cost_list, FULLPEL_MV *best_mv) {
-  return hex_search(start_mv, ms_params,
-                    AVMMAX(MAX_MVSEARCH_STEPS - 2, search_step), do_init_search,
-                    cost_list, best_mv);
 }
 
 static int fast_dia_search(const FULLPEL_MV start_mv,
@@ -2904,10 +2894,6 @@ int av2_full_pixel_search(const FULLPEL_MV start_mv,
       break;
     case FAST_DIAMOND:
       var = fast_dia_search(start_mv, ms_params, step_param, 0, cost_list,
-                            best_mv);
-      break;
-    case FAST_HEX:
-      var = fast_hex_search(start_mv, ms_params, step_param, 0, cost_list,
                             best_mv);
       break;
     case HEX:

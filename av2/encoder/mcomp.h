@@ -143,12 +143,10 @@ enum {
   // up to 11 search stages. First stage consists of 4 search
   // points and the rest with 8 search points each.
   BIGDIA = 3,
-  // HEX search with up to 2 stages.
-  FAST_HEX = 4,
   // BIGDIA search with up to 2 stages.
-  FAST_DIAMOND = 5,
+  FAST_DIAMOND = 4,
   // BIGDIA search with up to 3 stages.
-  FAST_BIGDIA = 6,
+  FAST_BIGDIA = 5,
   // Total number of search methods.
   NUM_SEARCH_METHODS,
   // Number of distinct search methods.
@@ -239,7 +237,7 @@ void av2_init_motion_compensation_nstep(search_site_config *cfg,
 // motion search method.
 void av2_init_motion_compensation_bigdia(search_site_config *cfg,
                                          int enable_high_motion, int stride);
-// Sets up configs for HEX or FAST_HEX motion search method.
+// Sets up configs for HEX motion search method.
 void av2_init_motion_compensation_hex(search_site_config *cfg,
                                       int enable_high_motion, int stride);
 
@@ -255,7 +253,6 @@ static INLINE void av2_set_mv_search_method(
     NSTEP,    // NSTEP
     HEX,      // HEX
     BIGDIA,   // BIGDIA
-    HEX,      // FAST_HEX
     BIGDIA,   // FAST_DIAMOND
     BIGDIA    // FAST_BIGDIA
   };
