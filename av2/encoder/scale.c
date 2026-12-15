@@ -129,6 +129,13 @@
 #define RESIZE_DYN_EXTREME_MC_D9_STRONG_MULT 3.40
 #define RESIZE_DYN_EXTREME_MC_D9_MULT 2.35
 #define RESIZE_DYN_EXTREME_MC_D10_MULT 1.72
+#define RESIZE_DYN_COARSE_HIGH_ACT_QRAT_SQ_MIN 15.0
+#define RESIZE_DYN_COARSE_HIGH_ACT_ACR_MIN 0.50
+#define RESIZE_DYN_COARSE_HIGH_ACT_NZ_MIN 300.0
+#define RESIZE_DYN_COARSE_HIGH_ACT_P50_MIN 50.0
+#define RESIZE_DYN_COARSE_HIGH_ACT_MAX_DENOM (SCALE_NUMERATOR + 4)
+#define RESIZE_DYN_COARSE_HIGH_ACT_Q_MULT 7.2
+#define RESIZE_DYN_COARSE_HIGH_ACT_CONTENT_MULT 1.65
 #define RESIZE_DYN_HIGHRES_HIGH_ACR_Q_BOOST 1.90
 #define RESIZE_DYN_UNLOCK_KF_MAX_Q_NORM 0.95
 #define RESIZE_DYN_SMOOTH_ROLLOFF_MAX 2.42
@@ -143,9 +150,9 @@
 #define RESIZE_DYN_SMOOTH_SYN_QCAP_MID 1.55
 #define RESIZE_DYN_SMOOTH_SYN_QREF_MID 5.80
 #define RESIZE_DYN_SMOOTH_SYN_MAX_MID 60.0
-#define RESIZE_DYN_SMOOTH_SYN_Q_BOOST_COARSE 1.40
-#define RESIZE_DYN_SMOOTH_SYN_QCAP_COARSE 0.60
-#define RESIZE_DYN_SMOOTH_SYN_QREF_COARSE 1.80
+#define RESIZE_DYN_SMOOTH_SYN_Q_BOOST_COARSE 1.45
+#define RESIZE_DYN_SMOOTH_SYN_QCAP_COARSE 1.45
+#define RESIZE_DYN_SMOOTH_SYN_QREF_COARSE 4.00
 #define RESIZE_DYN_SMOOTH_SYN_MAX_COARSE 15.0
 #define RESIZE_DYN_FLAT_BG_UNI_MAX 0.040
 #define RESIZE_DYN_FLAT_BG_NZ_P50_MIN 10.0
@@ -211,6 +218,12 @@
 #define RESIZE_DYN_HIGHRES_MID_SPATIAL_REL_THRESH 0.14
 #define RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_ENTRY 2.40
 #define RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_HOLD 2.55
+#define RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_MINQP 180
+#define RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ACR_ENTRY 0.075
+#define RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ACR_HOLD 0.045
+#define RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_REL_THRESH 0.145
+#define RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ROLLOFF_ENTRY 2.15
+#define RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ROLLOFF_HOLD 2.30
 #define RESIZE_DYN_LOWRES_SOFT_MINQP 230
 #define RESIZE_DYN_LOWRES_SOFT_DIST10_MIN 0.5
 #define RESIZE_DYN_LOWRES_SOFT_ROLLOFF_ENTRY 2.35
@@ -1474,8 +1487,19 @@ static uint8_t evaluate_calibrated_resize_segment(
                             mc_acr > RESIZE_DYN_EXTREME_MC_ACR_MIN &&
                             mc_p50 > RESIZE_DYN_EXTREME_MC_P50_MIN * bds2 &&
                             mc_uni > RESIZE_DYN_EXTREME_MC_UNI_MIN;
+  // At coarse QPs (qstep_ratio_sq > 15), high-activity 1080p content with
+  // dense non-uniform motion can benefit from scaling up to 2/3x (d <= 12)
+  // even when uniformity falls below the is_extreme_mc gate.
+  const int is_coarse_high_act =
+      have_mc && (double)pel_count >= RESIZE_DYNAMIC_REF_PELS &&
+      pel_ratio <= 1.0 &&
+      qstep_ratio_sq > RESIZE_DYN_COARSE_HIGH_ACT_QRAT_SQ_MIN &&
+      mc_acr > RESIZE_DYN_COARSE_HIGH_ACT_ACR_MIN &&
+      mc_nz > RESIZE_DYN_COARSE_HIGH_ACT_NZ_MIN * bds2 &&
+      mc_p50 > RESIZE_DYN_COARSE_HIGH_ACT_P50_MIN * bds2;
   const int is_sharp_non_extreme =
-      !is_extreme_mc && max_eval_d >= SCALE_NUMERATOR + 1 &&
+      !is_extreme_mc && !is_coarse_high_act &&
+      max_eval_d >= SCALE_NUMERATOR + 1 &&
       avg_dist_arr[SCALE_NUMERATOR + 1] > RESIZE_DYN_D9_SHARP_DIST_MAX * bds2 &&
       rolloff >= RESIZE_DYN_D9_SHARP_ROLLOFF_MIN;
 
@@ -1720,6 +1744,15 @@ static uint8_t evaluate_calibrated_resize_segment(
         q_thresh_d =
             AVMMAX(q_thresh_d, RESIZE_DYN_EXTREME_MC_D10_MULT * base_thresh);
       }
+    }
+    if (!is_low_qp_sub && is_coarse_high_act &&
+        d <= RESIZE_DYN_COARSE_HIGH_ACT_MAX_DENOM) {
+      q_thresh_d =
+          AVMMAX(q_thresh_d, RESIZE_DYN_COARSE_HIGH_ACT_Q_MULT * base_thresh);
+      content_thresh_d =
+          AVMMAX(content_thresh_d,
+                 RESIZE_DYN_COARSE_HIGH_ACT_CONTENT_MULT * base_content_thresh);
+      if (avg_ratio >= seg_thresh) unlock_q_boosted[d] = 1;
     }
 
     const double syn_q_cap_d =
@@ -3245,17 +3278,30 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
     }
   }
 
-  // Coarse-QP >1080p (4K+) mild 4/5x (d=10) spatial-floor fallback: when
+  // Mid/coarse-QP >1080p (4K+) mild 4/5x (d=10) spatial-floor fallback: when
   // static-background MC gates and the 1/2x (d=16) floor both stay native,
   // allow GOP-coherent d=10 scaling if d=10 round-trip distortion is a small
   // fraction of base_thresh_pre * Qstep^2(d=10) and d12/d10 spectral rolloff
-  // is non-cliff, excluding screen content.
+  // is non-cliff, excluding screen content. For mid-QPs (q8 in [180, 205)),
+  // additionally require non-trivial motion (with Schmitt hysteresis on hold)
+  // and tighter spectral rolloff so crisp static/near-static 4K stays native.
   const int mid_coscaled_reval =
       !from_keyframe && prev_denom_raw == 0 && cpi->resize_dyn_gop_coscaled;
+  const int is_hr_mid_entry = from_keyframe || mid_coscaled_reval;
+  const int hr_mid_qp_ok =
+      (max_grp_qindex >= RESIZE_DYN_HALF_SPATIAL_MINQP + qp_offset_pre);
+  const double hr_ext_acr_min =
+      is_hr_mid_entry ? RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ACR_ENTRY
+                      : RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ACR_HOLD;
+  const int hr_ext_cand =
+      !hr_mid_qp_ok &&
+      max_grp_qindex >=
+          RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_MINQP + qp_offset_pre &&
+      full_thresh.have_mc && full_thresh.mc_acr > hr_ext_acr_min;
   if (chosen_L == SCALE_NUMERATOR && chosen_R == SCALE_NUMERATOR &&
       chosen_L_v == SCALE_NUMERATOR && chosen_R_v == SCALE_NUMERATOR &&
       pel_ratio >= RESIZE_DYNAMIC_HIGHRES_PEL_RATIO &&
-      max_grp_qindex >= RESIZE_DYN_HALF_SPATIAL_MINQP + qp_offset_pre &&
+      (hr_mid_qp_ok || hr_ext_cand) &&
       !cm->features.allow_screen_content_tools &&
       (from_keyframe || prev_denom == SCALE_NUMERATOR + 2 ||
        mid_coscaled_reval)) {
@@ -3263,11 +3309,13 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
     double dist10 = 0.0, ratio10 = 0.0;
     const int have_10 = get_or_eval_subgop_iso_denom(
         &eval_ctx, d_mid, max_eval_d, d_eval, d_pruned, &dist10, &ratio10);
-    const int is_entry = from_keyframe || mid_coscaled_reval;
-    const double entry_thr =
-        RESIZE_DYN_HIGHRES_MID_SPATIAL_REL_THRESH * base_thresh_pre;
+    const double rel_thr = hr_ext_cand
+                               ? RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_REL_THRESH
+                               : RESIZE_DYN_HIGHRES_MID_SPATIAL_REL_THRESH;
+    const double entry_thr = rel_thr * base_thresh_pre;
     const double eff_thr =
-        is_entry ? entry_thr : (entry_thr * RESIZE_DYN_HALF_SPATIAL_HOLD_MULT);
+        is_hr_mid_entry ? entry_thr
+                        : (entry_thr * RESIZE_DYN_HALF_SPATIAL_HOLD_MULT);
     if (have_10 && dist10 > 1e-6 && ratio10 < eff_thr) {
       double dist12 = 0.0;
       const int have_12 = get_or_eval_subgop_iso_denom(
@@ -3275,9 +3323,13 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
           NULL);
       const double roll_mid =
           (have_12 && dist12 > dist10) ? (dist12 / dist10) : 3.0;
-      const double roll_lim = is_entry
-                                  ? RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_ENTRY
-                                  : RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_HOLD;
+      const double roll_lim =
+          hr_ext_cand
+              ? (is_hr_mid_entry
+                     ? RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ROLLOFF_ENTRY
+                     : RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ROLLOFF_HOLD)
+              : (is_hr_mid_entry ? RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_ENTRY
+                                 : RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_HOLD);
       if (roll_mid < roll_lim) {
         chosen_L = chosen_R = (uint8_t)d_mid;
         chosen_L_v = chosen_R_v = (uint8_t)d_mid;
