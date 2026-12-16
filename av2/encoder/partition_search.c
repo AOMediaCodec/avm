@@ -933,6 +933,12 @@ static void pick_sb_modes(AV2_COMP *const cpi, ThreadData *td,
   }
 
   const int is_inter = is_inter_block(mbmi, xd->tree_type);
+  // Dry pass: remember whether this block chose intra. A block that found no
+  // mode says nothing, so it keeps the value of its enclosing block.
+  if (x->two_pass.apply_dry_pass_shortcuts && rd_cost->rate != INT_MAX &&
+      is_bsize_geq(bsize, x->two_pass.dry_pass_lite_below)) {
+    x->two_pass.dry_pass_lite_parent_intra = !is_inter;
+  }
   if (cm->seq_params.enable_refmvbank && is_inter) {
     av2_update_ref_mv_bank(cm, xd, 1, mbmi);
   } else {
@@ -3881,16 +3887,20 @@ static AVM_INLINE int rd_try_subblock_partition(
   av2_rd_stats_subtraction(x->rdmult, &best_rdcost, sum_rdc, &rdcost_remaining);
 
   av2_init_rd_stats(this_rdc);
-  if (!av2_rd_pick_partition(cpi, td, tile_data, tp, mi_row, mi_col, bsize,
-                             rdo_args->parent_partition, this_rdc,
-                             rdcost_remaining, rdo_args->pc_tree,
-                             rdo_args->ptree_luma, rdo_args->template_tree,
-                             max_recursion_depth, NULL, none_rd, multi_pass_mode
+  // The sub-block's own choice must not reach the rest of this block.
+  const bool lite_parent_intra = x->two_pass.dry_pass_lite_parent_intra;
+  const bool found = av2_rd_pick_partition(
+      cpi, td, tile_data, tp, mi_row, mi_col, bsize, rdo_args->parent_partition,
+      this_rdc, rdcost_remaining, rdo_args->pc_tree, rdo_args->ptree_luma,
+      rdo_args->template_tree, max_recursion_depth, NULL, none_rd,
+      multi_pass_mode
 #if CONFIG_ML_PART_SPLIT
-                             ,
-                             force_prune_flags
+      ,
+      force_prune_flags
 #endif  // CONFIG_ML_PART_SPLIT
-                             )) {
+  );
+  x->two_pass.dry_pass_lite_parent_intra = lite_parent_intra;
+  if (!found) {
     av2_invalid_rd_stats(this_rdc);
     av2_invalid_rd_stats(sum_rdc);
     x->rdmult = orig_mult;

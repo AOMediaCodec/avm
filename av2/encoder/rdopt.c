@@ -10118,6 +10118,14 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
       dry_pass_cfg.inter_mode_mask &= ~((1u << WARPMV) | (1u << WARP_NEWMV));
     }
   }
+  // Dry-pass block that the wet pass searches again: lighter search.
+  assert(bsize < BLOCK_SIZES_ALL);
+  const bool dry_pass_lite =
+      apply_dry_pass_shortcuts &&
+      !is_bsize_geq(bsize, x->two_pass.dry_pass_lite_below);
+  if (dry_pass_lite) {
+    dry_pass_cfg.inter_mode_mask &= (1u << NEARMV) | (1u << NEWMV);
+  }
   AV2_COMMON *const cm = &cpi->common;
   const FeatureFlags *const features = &cm->features;
   const int num_planes = av2_num_planes(cm);
@@ -10800,6 +10808,9 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
   }
   // The dry pass coded this block as inter: no intra, palette or IntraBC.
   if (dry_reuse) is_intra_mode_allowed = 0;
+  if (dry_pass_lite && cpi->sf.part_sf.dry_pass_lite_below_trust >= 2 &&
+      !x->two_pass.dry_pass_lite_parent_intra)
+    is_intra_mode_allowed = 0;
   av2_evaluate_intra_modes_in_inter_frame(
       cpi, x, bsize, ctx, inter_cost, intra_cost, &search_state, rd_cost,
       intra_ref_frame_cost, is_intra_mode_allowed,

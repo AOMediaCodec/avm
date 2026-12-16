@@ -989,8 +989,22 @@ static AVM_INLINE void perform_two_pass_partition_search(
   // are in the dry pass's rdmult units, which the wet pass must not recompute.
   if (fast_two_pass) av2_zero(x->two_pass.unit_dry_rd);
   x->two_pass.dry_static_256 = false;
+  // Trust the dry-pass shape for >= (eff_dry_floor << 1) blocks; re-search
+  // smaller ones. The trust boundary moves with the dry-pass floor.
+  const BLOCK_SIZE trust_min_bsize = (eff_dry_floor == BLOCK_256X256)
+                                         ? BLOCK_256X256
+                                         : get_larger_sqr_bsize(eff_dry_floor);
+  // The wet pass searches the blocks below trust_min_bsize again, so the dry
+  // pass can search them more lightly.
+  const bool dry_pass_lite = fast_two_pass && !is_intra_only &&
+                             cpi->sf.part_sf.dry_pass_lite_below_trust > 0;
+  x->two_pass.dry_pass_lite_below = dry_pass_lite ? trust_min_bsize : BLOCK_4X4;
+  // Keep intra in the lighter search until a larger block of this superblock
+  // says otherwise.
+  x->two_pass.dry_pass_lite_parent_intra = true;
   perform_one_partition_pass(cpi, td, tile_data, tp, tp_chroma, mi_row, mi_col,
                              SB_DRY_PASS, NULL, 0);
+  x->two_pass.dry_pass_lite_below = BLOCK_4X4;
   PARTITION_TREE *part_ref = xd->sbi->ptree_root[0];
   // Set this to NULL otherwise part_ref will get freed in the second pass.
   xd->sbi->ptree_root[0] = NULL;
@@ -1000,11 +1014,6 @@ static AVM_INLINE void perform_two_pass_partition_search(
        cm->current_frame.pyramid_level >= WET_PASS_KEEP_SKIP_MIN_PYRAMID_LEVEL)
           ? cm
           : NULL;
-  // Trust the dry-pass shape for >= (eff_dry_floor << 1) blocks; re-search
-  // smaller ones. The trust boundary moves with the dry-pass floor.
-  const BLOCK_SIZE trust_min_bsize = (eff_dry_floor == BLOCK_256X256)
-                                         ? BLOCK_256X256
-                                         : get_larger_sqr_bsize(eff_dry_floor);
   const int keep_skip_min_side =
       cpi->sf.part_sf.wet_pass_keep_skip_none_min_side;
   const bool reuse_dry_mode =

@@ -79,6 +79,9 @@ typedef struct {
    * the wet pass then only re-evaluates NEARMV.
    */
   bool dry_static_256;
+  /*! \brief Blocks not at least this size on both sides get a lighter
+   * dry-pass mode search. BLOCK_4X4 turns it off. */
+  BLOCK_SIZE dry_pass_lite_below;
   /*! \brief Blocks whose dry-pass refs the wet pass reuses. */
   DRY_PASS_BLOCK dry_reuse_blocks[TWO_PASS_DRY_RD_GRID];
   /*! \brief Number of entries in dry_reuse_blocks. */
@@ -90,6 +93,10 @@ typedef struct {
   /*! \brief The dry pass's best rdcost of the block being searched in the wet
    * pass, or 0 when absent. Set by pick_sb_modes(). */
   int64_t cur_dry_pass_rd;
+  /*! \brief The smallest enclosing dry-pass block at or above
+   * dry_pass_lite_below chose intra, so the lighter search keeps intra modes.
+   */
+  bool dry_pass_lite_parent_intra;
   /*! \brief The entry of dry_reuse_blocks for this block, or NULL. */
   const DRY_PASS_BLOCK *dry_reuse;
   /**@}*/
