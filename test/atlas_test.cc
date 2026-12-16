@@ -715,8 +715,8 @@ TEST_F(AtlasTest, EnhancedAtlas4x4) {
   EXPECT_EQ(pbi_->atlas_list[0][0].ats_reg_params.NumRegionsInAtlas, 16);
 }
 
-// Verifies uniform ENHANCED_ATLAS roundtrips max uvlc() region dimensions
-// ((1 << 32) - 2) on a 64x64 grid and derives 64-bit AtlasWidth/AtlasHeight.
+// Verifies uniform ENHANCED_ATLAS roundtrips max uvlc() + 1 region dimensions
+// ((1 << 32) - 1) on a 64x64 grid and derives 64-bit AtlasWidth/AtlasHeight.
 TEST_F(AtlasTest, EnhancedAtlasUniformSpecMaxUvlc) {
   const uint32_t kMaxUvlc = UINT32_MAX - 1u;
   AtlasSegmentInfo src;
@@ -725,7 +725,7 @@ TEST_F(AtlasTest, EnhancedAtlasUniformSpecMaxUvlc) {
   src.atlas_segment_id = 1;
   src.atlas_segment_mode_idc = ENHANCED_ATLAS;
 
-  // 64x64 uniform grid with max uvlc() region dimensions -> 64 * 2^32
+  // 64x64 uniform grid with max uvlc() + 1 region dimensions -> 64 * (2^32 - 1)
   // AtlasWidth/AtlasHeight.
   src.ats_reg_params.ats_num_region_columns_minus_1 = MAX_ATLAS_REGIONS - 1;
   src.ats_reg_params.ats_num_region_rows_minus_1 = MAX_ATLAS_REGIONS - 1;
@@ -773,7 +773,7 @@ TEST_F(AtlasTest, EnhancedAtlasNonUniformAndMappingSpecMaxUvlc) {
   src.atlas_segment_id = 1;
   src.atlas_segment_mode_idc = ENHANCED_ATLAS;
 
-  // 2x2 non-uniform grid with max uvlc() column widths and row heights.
+  // 2x2 non-uniform grid with max uvlc() + 1 column widths and row heights.
   src.ats_reg_params.ats_num_region_columns_minus_1 = 1;
   src.ats_reg_params.ats_num_region_rows_minus_1 = 1;
   src.ats_reg_params.ats_uniform_spacing_flag = 0;
