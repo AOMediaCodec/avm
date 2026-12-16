@@ -8069,8 +8069,12 @@ static AVM_INLINE void init_mode_skip_mask(mode_skip_mask_t *mask,
       // modes.
       disable_reference(ref_frame, mask->ref_combo);
     } else {
-      // Skip fixed mv modes for poor references
-      if ((x->pred_mv_sad[ref_frame] >> 2) > min_pred_mv_sad) {
+      // Skip fixed mv modes for poor references unless retrying to guarantee a
+      // valid partition (mask_says_skip() runs before the
+      // must_find_valid_partition bypass in
+      // inter_mode_search_order_independent_skip()).
+      if (!x->must_find_valid_partition &&
+          (x->pred_mv_sad[ref_frame] >> 2) > min_pred_mv_sad) {
         mask->pred_modes[ref_frame] |= INTER_NEAR_GLOBAL;
       }
     }
@@ -9473,8 +9477,10 @@ static void av2_evaluate_intra_modes_in_inter_frame(
   TxfmSearchInfo *txfm_info = &x->txfm_search_info;
 
   // Gate intra mode evaluation if best of inter is skip except when source
-  // variance is extremely low
+  // variance is extremely low. Never skip intra fallback when no valid mode
+  // (or finite parent RD bound) has been found yet.
   if (sf->intra_sf.skip_intra_in_interframe &&
+      search_state->best_rd < (INT64_MAX / 2) &&
       (x->source_variance > sf->intra_sf.src_var_thresh_intra_skip)) {
     if (inter_cost >= 0 && intra_cost >= 0) {
       avm_clear_system_state();
@@ -9501,8 +9507,7 @@ static void av2_evaluate_intra_modes_in_inter_frame(
       if (probs[1] > 0.8) search_state->intra_search_state.skip_intra_modes = 1;
     } else if (cpi->oxcf.mode == GOOD &&
                sf->intra_sf.skip_intra_in_interframe >= 2) {
-      if (search_state->best_rd < (INT64_MAX / 2) &&
-          is_inter_mode(search_state->best_mbmode.mode)) {
+      if (is_inter_mode(search_state->best_mbmode.mode)) {
         const int lvl = sf->intra_sf.skip_intra_in_interframe;
         const MB_MODE_INFO *const best_mbmi = &search_state->best_mbmode;
         const PREDICTION_MODE best_mode = best_mbmi->mode;
