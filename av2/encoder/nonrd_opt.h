@@ -248,7 +248,9 @@ void av2_populate_ref_mv_stack_nonrd(const AV2_COMMON *cm, MACROBLOCK *x,
                                      MB_MODE_INFO *mbmi,
                                      MV_REFERENCE_FRAME ref_frame);
 
-/*!\brief Finds predicted motion vectors for a block in non-RD pickmode.
+/*!\brief Finds predicted motion vectors for a block in non-RD pickmode,
+ * merging av2_mv_pred() SAD scans and optionally deferring single-candidate
+ * SAD evaluation via \p deferred_pred_sad_fmv.
  *
  * \ingroup nonrd_mode_search
  */
@@ -256,7 +258,8 @@ void av2_find_best_ref_mvs_from_stack(
     MACROBLOCK *x, const AV2_COMMON *cm, const AV2_COMP *cpi,
     MB_MODE_INFO *mbmi, MV_REFERENCE_FRAME ref_frame,
     int_mv frame_mv[MB_MODE_COUNT][INTER_REFS_PER_FRAME],
-    struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE], BLOCK_SIZE bsize);
+    struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE], BLOCK_SIZE bsize,
+    FULLPEL_MV *deferred_pred_sad_fmv);
 
 /*!\brief Fast Hadamard / model-RD luma transform block RD estimation.
  *
@@ -268,6 +271,19 @@ void av2_find_best_ref_mvs_from_stack(
 void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *this_rdc,
                    int *skippable, BLOCK_SIZE bsize, TX_SIZE tx_size,
                    PRIMARY_TX_TYPE primary_tx_type);
+
+/*!\brief Non-RD variant of av2_block_yrd() with monotonic RD-bound early exit
+ * and known-SSE reuse (including Parseval 8x8 shortcut).
+ *
+ * Populates x->txfm_search_info.blk_skip[AVM_PLANE_Y] only when
+ * primary_tx_type == IDTX; blk_skip is left untouched for DCT_DCT.
+ *
+ * \ingroup nonrd_mode_search
+ */
+void av2_block_yrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *this_rdc,
+                         int *skippable, BLOCK_SIZE bsize, TX_SIZE tx_size,
+                         PRIMARY_TX_TYPE primary_tx_type, int base_rate,
+                         int64_t rd_thresh, int64_t known_sse);
 
 /*!\brief Selects the best CCTX type for the winning non-RD mode.
  *

@@ -22,6 +22,7 @@
 #include "av2/encoder/block.h"
 #include "av2/encoder/encoder.h"
 #include "av2/encoder/nonrd_opt.h"
+#include "av2/encoder/rd.h"
 #include "avm_mem/avm_mem.h"
 
 namespace {
@@ -178,6 +179,225 @@ TEST_F(NonRdOptTest, BlockYrdBoundsAndFallback) {
                       /*expect_skip=*/true);
       RunBlockYrdCase(bsize, tx_size, 200, 100, kSrcDiffPoison,
                       kBlkSkipSentinel1, /*expect_skip=*/false);
+    }
+  }
+}
+
+int64_t ComputeBlockSse(const uint16_t *src, const uint16_t *dst, int stride,
+                        int bw, int bh) {
+  int64_t sse = 0;
+  for (int r = 0; r < bh; ++r) {
+    for (int c = 0; c < bw; ++c) {
+      const int d = static_cast<int>(src[r * stride + c]) -
+                    static_cast<int>(dst[r * stride + c]);
+      sse += static_cast<int64_t>(d) * d;
+    }
+  }
+  return sse;
+}
+
+void ExpectRdStatsEq(const RD_STATS &got, int got_skip, const RD_STATS &ref,
+                     int ref_skip) {
+  EXPECT_EQ(got.rate, ref.rate);
+  EXPECT_EQ(got.dist, ref.dist);
+  EXPECT_EQ(got.sse, ref.sse);
+  EXPECT_EQ(got.rdcost, ref.rdcost);
+  EXPECT_EQ(got.skip_txfm, ref.skip_txfm);
+  EXPECT_EQ(got_skip, ref_skip);
+}
+
+// Verify av2_block_yrd_nonrd() matches av2_block_yrd() across the
+// use_8x8_parseval and known_sse fast paths, as well as the exact rd_thresh
+// early-exit boundary for both all-skip and non-skip partial prefixes.
+TEST_F(NonRdOptTest, BlockYrdNonRdFastPathsAndEarlyExit) {
+  MACROBLOCK *const x = &cpi_->td.mb;
+  constexpr int kBaseRate = 500;
+
+  // 1. use_8x8_parseval (TX_8X8 + DCT_DCT + bd==8 + known_sse>=0) across
+  // single-TU and multi-TU blocks with varied residuals (zero, sub-quant skip,
+  // structured non-uniform, and large residuals).
+  for (BLOCK_SIZE bsize : { BLOCK_8X8, BLOCK_16X8, BLOCK_16X16, BLOCK_32X32 }) {
+    const int bw = block_size_wide[bsize];
+    const int bh = block_size_high[bsize];
+    for (int pattern = 0; pattern < 4; ++pattern) {
+      SCOPED_TRACE(::testing::Message()
+                   << "parseval bsize=" << static_cast<int>(bsize)
+                   << " pattern=" << pattern);
+      for (int r = 0; r < bh; ++r) {
+        for (int c = 0; c < bw; ++c) {
+          dst_buf_[r * kBufStride + c] = 128;
+          int diff = 0;
+          if (pattern == 1) {
+            diff = ((r + c) & 1) ? 2 : -1;  // Small non-zero (quantizes to 0)
+          } else if (pattern == 2) {
+            diff = ((r * 7 + c * 13) % 41) - 20;  // Mixed small/medium EOB
+          } else if (pattern == 3) {
+            diff = (((r * 11 + c * 5) & 7) * 14) - 49;  // High EOB
+          }
+          src_buf_[r * kBufStride + c] = static_cast<uint16_t>(128 + diff);
+        }
+      }
+      const int64_t known_sse =
+          ComputeBlockSse(src_buf_, dst_buf_, kBufStride, bw, bh);
+
+      RD_STATS ref;
+      int ref_skip = -1;
+      av2_block_yrd(cpi_, x, &ref, &ref_skip, bsize, TX_8X8, DCT_DCT);
+
+      const int64_t full_skip_rd = RDCOST(x->rdmult, kBaseRate, known_sse << 4);
+      const int64_t full_rd = RDCOST(x->rdmult, kBaseRate + ref.rate, ref.dist);
+      // Test INT64_MAX (parseval on), just above full_skip_rd (parseval on at
+      // boundary), and just above full_rd (non-exit boundary with parseval off
+      // whenever full_rd < full_skip_rd).
+      for (int64_t thresh : { INT64_MAX, full_skip_rd + 1, full_rd + 1 }) {
+        RD_STATS got;
+        int got_skip = -1;
+        av2_block_yrd_nonrd(cpi_, x, &got, &got_skip, bsize, TX_8X8, DCT_DCT,
+                            kBaseRate, thresh, known_sse);
+        ExpectRdStatsEq(got, got_skip, ref, ref_skip);
+      }
+    }
+  }
+
+  // 2. known_sse single-TU eob==0 fast path (IDTX and even-residual TX_16X16)
+  // and !use_hadamard model-RD fallback path.
+  std::fill_n(src_buf_, kBufSize, 128);
+  std::fill_n(dst_buf_, kBufSize, 128);
+  // Zero-mean +-2 quad: quantizes to eob==0 for both IDTX and Hadamard 8x8 /
+  // 16x16 while keeping every 8x8 Hadamard coefficient a multiple of 8 (no
+  // shift rounding in hadamard_16x16).
+  src_buf_[0 * kBufStride + 0] = 130;
+  src_buf_[0 * kBufStride + 1] = 126;
+  src_buf_[1 * kBufStride + 0] = 126;
+  src_buf_[1 * kBufStride + 1] = 130;
+  struct SingleTuCase {
+    BLOCK_SIZE bsize;
+    TX_SIZE tx_size;
+    PRIMARY_TX_TYPE tx_type;
+  };
+  const SingleTuCase kSingleTuCases[] = {
+    { BLOCK_8X8, TX_8X8, IDTX },
+    { BLOCK_16X16, TX_16X16, IDTX },
+    { BLOCK_16X16, TX_16X16, DCT_DCT },
+  };
+  for (const SingleTuCase &tc : kSingleTuCases) {
+    SCOPED_TRACE(::testing::Message()
+                 << "single_tu_skip bsize=" << static_cast<int>(tc.bsize)
+                 << " tx_size=" << static_cast<int>(tc.tx_size)
+                 << " tx_type=" << static_cast<int>(tc.tx_type));
+    const int64_t known_sse =
+        ComputeBlockSse(src_buf_, dst_buf_, kBufStride,
+                        block_size_wide[tc.bsize], block_size_high[tc.bsize]);
+    ASSERT_GT(known_sse, 0);
+    RD_STATS ref, got;
+    int ref_skip = -1, got_skip = -1;
+    av2_block_yrd(cpi_, x, &ref, &ref_skip, tc.bsize, tc.tx_size, tc.tx_type);
+    ASSERT_EQ(ref_skip, 1);
+    av2_block_yrd_nonrd(cpi_, x, &got, &got_skip, tc.bsize, tc.tx_size,
+                        tc.tx_type, kBaseRate, INT64_MAX, known_sse);
+    ExpectRdStatsEq(got, got_skip, ref, ref_skip);
+  }
+  // Non-Hadamard fallback (!use_hadamard): known_sse matches vf SSE.
+  std::fill_n(src_buf_, kBufSize, 150);
+  std::fill_n(dst_buf_, kBufSize, 128);
+  struct FallbackCase {
+    BLOCK_SIZE bsize;
+    TX_SIZE tx_size;
+  };
+  const FallbackCase kFallbackCases[] = {
+    { BLOCK_4X4, TX_4X4 },
+    { BLOCK_8X4, TX_8X4 },
+    { BLOCK_8X8, TX_16X16 },
+  };
+  for (const FallbackCase &tc : kFallbackCases) {
+    unsigned int vf_sse = 0;
+    cpi_->fn_ptr[tc.bsize].vf(src_buf_, kBufStride, dst_buf_, kBufStride,
+                              &vf_sse);
+    RD_STATS ref, got;
+    int ref_skip = -1, got_skip = -1;
+    av2_block_yrd(cpi_, x, &ref, &ref_skip, tc.bsize, tc.tx_size, DCT_DCT);
+    av2_block_yrd_nonrd(cpi_, x, &got, &got_skip, tc.bsize, tc.tx_size, DCT_DCT,
+                        kBaseRate, INT64_MAX, static_cast<int64_t>(vf_sse));
+    ExpectRdStatsEq(got, got_skip, ref, ref_skip);
+  }
+
+  // 3. Exact rd_thresh early-exit boundary on 2-TU blocks:
+  //    (a) TU 0 skips (all_skip branch) while TU 1 is non-skip
+  //    (b) TU 0 is non-skip (partial_rate branch) and TU 1 is non-skip
+  struct EarlyExitCase {
+    BLOCK_SIZE bsize;
+    BLOCK_SIZE tu0_bsize;
+    TX_SIZE tx_size;
+    PRIMARY_TX_TYPE tx_type;
+    bool expect_tu0_skip;
+  };
+  const EarlyExitCase kEarlyExitCases[] = {
+    { BLOCK_16X8, BLOCK_8X8, TX_8X8, DCT_DCT, true },
+    { BLOCK_16X8, BLOCK_8X8, TX_8X8, DCT_DCT, false },
+    { BLOCK_16X8, BLOCK_8X8, TX_8X8, IDTX, true },
+    { BLOCK_16X8, BLOCK_8X8, TX_8X8, IDTX, false },
+    { BLOCK_32X16, BLOCK_16X16, TX_16X16, DCT_DCT, true },
+    { BLOCK_32X16, BLOCK_16X16, TX_16X16, DCT_DCT, false },
+  };
+  for (const EarlyExitCase &tc : kEarlyExitCases) {
+    SCOPED_TRACE(::testing::Message()
+                 << "early_exit bsize=" << static_cast<int>(tc.bsize)
+                 << " tx_size=" << static_cast<int>(tc.tx_size)
+                 << " tx_type=" << static_cast<int>(tc.tx_type)
+                 << " tu0_skip=" << tc.expect_tu0_skip);
+    const int bw = block_size_wide[tc.bsize];
+    const int bh = block_size_high[tc.bsize];
+    const int tu_w = block_size_wide[tc.tu0_bsize];
+    std::fill_n(src_buf_, kBufSize, 128);
+    std::fill_n(dst_buf_, kBufSize, 128);
+    for (int r = 0; r < bh; ++r) {
+      for (int c = 0; c < bw; ++c) {
+        if (c >= tu_w) {
+          src_buf_[r * kBufStride + c] = 168;
+        } else if (!tc.expect_tu0_skip) {
+          src_buf_[r * kBufStride + c] = 178;
+        }
+      }
+    }
+    if (tc.expect_tu0_skip) {
+      // Non-zero TU 0 residual that quantizes to eob==0.
+      src_buf_[0 * kBufStride + 0] = 130;
+      src_buf_[0 * kBufStride + 1] = 126;
+      src_buf_[1 * kBufStride + 0] = 126;
+      src_buf_[1 * kBufStride + 1] = 130;
+    }
+    const int64_t known_sse =
+        ComputeBlockSse(src_buf_, dst_buf_, kBufStride, bw, bh);
+
+    RD_STATS tu0_ref, full_ref;
+    int tu0_skip = -1, full_skip = -1;
+    av2_block_yrd(cpi_, x, &tu0_ref, &tu0_skip, tc.tu0_bsize, tc.tx_size,
+                  tc.tx_type);
+    ASSERT_EQ(tu0_skip, tc.expect_tu0_skip ? 1 : 0);
+    av2_block_yrd(cpi_, x, &full_ref, &full_skip, tc.bsize, tc.tx_size,
+                  tc.tx_type);
+
+    const int64_t tu0_bound =
+        tc.expect_tu0_skip
+            ? RDCOST(x->rdmult, kBaseRate, tu0_ref.sse)
+            : RDCOST(x->rdmult, kBaseRate + tu0_ref.rate, tu0_ref.dist);
+    ASSERT_GT(tu0_bound, 0);
+
+    for (int64_t sse_arg : { static_cast<int64_t>(-1), known_sse }) {
+      // Exact boundary: rd_thresh == tu0_bound triggers early exit after TU 0.
+      RD_STATS pruned;
+      int pruned_skip = -1;
+      av2_block_yrd_nonrd(cpi_, x, &pruned, &pruned_skip, tc.bsize, tc.tx_size,
+                          tc.tx_type, kBaseRate, tu0_bound, sse_arg);
+      EXPECT_EQ(pruned.rdcost, INT64_MAX);
+
+      // One above TU 0's lower bound: must not prune after TU 0 and must match
+      // av2_block_yrd() identically across the full 2-TU block.
+      RD_STATS kept;
+      int kept_skip = -1;
+      av2_block_yrd_nonrd(cpi_, x, &kept, &kept_skip, tc.bsize, tc.tx_size,
+                          tc.tx_type, kBaseRate, tu0_bound + 1, sse_arg);
+      ExpectRdStatsEq(kept, kept_skip, full_ref, full_skip);
     }
   }
 }

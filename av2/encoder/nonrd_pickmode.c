@@ -26,6 +26,7 @@
 #include "av2/common/blockd.h"
 #include "av2/common/bru.h"
 #include "av2/common/cfl.h"
+#include "av2/common/idct.h"
 #include "av2/common/mvref_common.h"
 #include "av2/common/pred_common.h"
 #include "av2/common/reconinter.h"
@@ -38,6 +39,7 @@
 #include "av2/encoder/encodemv.h"
 #include "av2/encoder/encoder.h"
 #include "av2/encoder/encodetxb.h"
+#include "av2/encoder/hybrid_fwd_txfm.h"
 #include "av2/encoder/intra_mode_search.h"
 #include "av2/encoder/intra_mode_search_utils.h"
 #include "av2/encoder/mcomp.h"
@@ -277,6 +279,20 @@ static AVM_INLINE void init_mbmi_nonrd(
   set_default_interp_filters(mbmi, cm, xd, cm->features.interp_filter);
 }
 
+static AVM_INLINE void reset_chroma_maps_nonrd(
+    uint8_t *blk_skip_u, uint8_t *blk_skip_v, CctxType *cctx_type_map,
+    int num_planes, int num_4x4_blk_chroma, uint8_t skip_val) {
+  if (num_planes > AVM_PLANE_U) {
+    memset(blk_skip_u, skip_val, sizeof(uint8_t) * num_4x4_blk_chroma);
+  }
+  if (num_planes > AVM_PLANE_V) {
+    memset(blk_skip_v, skip_val, sizeof(uint8_t) * num_4x4_blk_chroma);
+  }
+  for (int i = 0; i < num_4x4_blk_chroma; ++i) {
+    cctx_type_map[i] = CCTX_NONE;
+  }
+}
+
 static void save_best_mode_context(const AV2_COMMON *cm, MACROBLOCK *x,
                                    PICK_MODE_CONTEXT *ctx,
                                    const RD_STATS *this_rdc, int this_skip,
@@ -435,6 +451,804 @@ void av2_select_cctx_for_winner_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
 }
 
 // =============================================================================
+// Winner-Only Inter Transform Partition and Transform Type Selection
+// =============================================================================
+
+typedef struct {
+  int blk_row;
+  int blk_col;
+  TX_SIZE tx_size;
+  PRIMARY_TX_TYPE best_tx;
+  uint16_t eob;
+  uint16_t raw_dct_eob;
+  uint16_t cand_mask;
+  uint8_t ent_ctx;
+  bool both_hi_freq;
+  bool raw_dct_zero;
+  int64_t dct_rd;
+  int64_t dct_dist;
+} NonrdYTu;
+
+static AVM_INLINE int64_t tx_domain_dist_nonrd(const tran_low_t *coeff,
+                                               const tran_low_t *dqcoeff,
+                                               int eob, TX_SIZE tx_size, int bd,
+                                               int64_t *sse_out) {
+  const int shift = (MAX_TX_SCALE - av2_get_tx_scale(tx_size)) * 2;
+  int64_t this_sse = 0;
+  const int64_t err = av2_highbd_block_error(
+      coeff, eob ? dqcoeff : coeff, av2_get_max_eob(tx_size), &this_sse, bd);
+  const int64_t sse = RIGHT_SIGNED_SHIFT(this_sse, shift);
+  if (sse_out) *sse_out = sse;
+  return eob ? RIGHT_SIGNED_SHIFT(err, shift) : sse;
+}
+
+static uint16_t get_nonrd_cand_tx_mask(const AV2_COMP *cpi, TX_SIZE tx_size) {
+  const AV2_COMMON *const cm = &cpi->common;
+  const TxSetType tx_set_type = av2_get_ext_tx_set_type(
+      tx_size, /*is_inter=*/1, cm->features.reduced_tx_set_used);
+  uint16_t ext_tx_used_flag = av2_ext_tx_used_flag[tx_set_type];
+  if (tx_set_type == EXT_TX_SET_LONG_SIDE_32 ||
+      tx_set_type == EXT_TX_SET_LONG_SIDE_64) {
+    adjust_ext_tx_used_flag(tx_size, tx_set_type, &ext_tx_used_flag);
+  }
+  if (cpi->oxcf.txfm_cfg.enable_flip_idtx == 0) {
+    ext_tx_used_flag &= DCT_ADST_TX_MASK;
+  }
+  return ext_tx_used_flag & ~(1 << DCT_DCT);
+}
+
+static AVM_INLINE uint16_t prune_nonrd_cand_tx_mask(
+    TX_SIZE tx_size, const tran_low_t *dct_qcoeff, uint16_t dct_eob,
+    uint16_t legal_mask, bool *both_hi_freq_out, int *r_ac_out, int *c_ac_out) {
+  *both_hi_freq_out = false;
+  if (r_ac_out) *r_ac_out = 0;
+  if (c_ac_out) *c_ac_out = 0;
+  if (dct_eob <= 1) return 0;
+  const bool need_ac = (r_ac_out != NULL || c_ac_out != NULL);
+  const bool need_hi = legal_mask != 0 && tx_size != TX_32X32;
+  if (!need_ac && !need_hi) return 0;
+
+  const int tw = tx_size_wide[tx_size];
+  const int th = tx_size_high[tx_size];
+  const int16_t *const scan = get_scan(tx_size, DCT_DCT)->scan;
+  const int bwl = get_txb_bwl(tx_size);
+  const int col_mask = (1 << bwl) - 1;
+  const int lc = (tw >= 32) ? 8 : ((tw >= 16) ? 3 : 2);
+  const int lr = (th >= 32) ? 8 : ((th >= 16) ? 3 : 2);
+  const int lr_pos = lr << bwl;
+  int tot_a = 0, hi_c = 0, hi_r = 0, r_ac = 0, c_ac = 0;
+  for (int k = need_hi ? 0 : 1; k < dct_eob; ++k) {
+    const int pos = scan[k];
+    const int v = abs(dct_qcoeff[pos]);
+    if (need_hi) {
+      tot_a += v;
+      if ((pos & col_mask) >= lc) hi_c += v;
+      if (pos >= lr_pos) hi_r += v;
+    }
+    if (need_ac) {
+      if (pos >= tw) r_ac += v;
+      if (pos & col_mask) c_ac += v;
+    }
+  }
+  if (r_ac_out) *r_ac_out = r_ac;
+  if (c_ac_out) *c_ac_out = c_ac;
+  if (!need_hi) return 0;
+
+  const bool allow_v_idtx = (hi_c * 8 >= tot_a * 3);
+  const bool allow_h_idtx = (hi_r * 8 >= tot_a * 3);
+  *both_hi_freq_out = (hi_c * 2 >= tot_a) && (hi_r * 2 >= tot_a);
+
+  uint16_t mask = 0;
+  if (allow_v_idtx && tw <= 16) mask |= (1 << V_DCT);
+  if (allow_h_idtx && th <= 16) mask |= (1 << H_DCT);
+  if (allow_v_idtx && allow_h_idtx && tw <= 16 && th <= 16) mask |= (1 << IDTX);
+  return legal_mask & mask;
+}
+
+static AVM_INLINE void fwd_xform_quant_tu_nonrd(
+    const AV2_COMP *cpi, MACROBLOCK *x, int plane, TX_SIZE tx_size,
+    PRIMARY_TX_TYPE tx_type, int quant_idx, int skip_ent_ctx,
+    const int16_t *src_diff, int diff_stride) {
+  const AV2_COMMON *const cm = &cpi->common;
+  struct macroblock_plane *const p = &x->plane[plane];
+  TxfmParam txfm_param;
+  QUANT_PARAM quant_param;
+  av2_setup_xform(cm, x, plane, tx_size,
+                  MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(tx_type), CCTX_NONE,
+                  &txfm_param);
+  av2_fwd_txfm(src_diff, p->coeff, diff_stride, &txfm_param);
+  av2_setup_quant(tx_size, /*use_optimize_b=*/skip_ent_ctx, quant_idx,
+                  cpi->oxcf.q_cfg.quant_b_adapt, &quant_param);
+  av2_setup_qmatrix(&cm->quant_params, &x->e_mbd, plane, tx_size, tx_type,
+                    &quant_param);
+  av2_quant(0, x, plane, /*block=*/0, &txfm_param, &quant_param);
+}
+
+// Evaluates exact DCT_DCT luma RD for the TU currently in p->coeff/qcoeff/
+// dqcoeff against zero-skip RD, updates tu's DCT stats and eob, and returns
+// the winning TU rate.
+static int eval_dct_tu_vs_zero_nonrd(const AV2_COMMON *cm, MACROBLOCK *x,
+                                     int rdmult, int red_tx_set,
+                                     const TXB_CTX *txb_ctx, NonrdYTu *tu) {
+  const struct macroblock_plane *const p = &x->plane[AVM_PLANE_Y];
+  const TX_SIZE tx_size = tu->tx_size;
+  int64_t sse = 0;
+  const int64_t dist = tx_domain_dist_nonrd(
+      p->coeff, p->dqcoeff, tu->raw_dct_eob, tx_size, x->e_mbd.bd, &sse);
+  const int zero_rate =
+      av2_cost_skip_txb(&x->coeff_costs, txb_ctx, AVM_PLANE_Y, tx_size, x, 0);
+  const int64_t zero_rd = RDCOST(rdmult, zero_rate, sse);
+  if (tu->raw_dct_eob > 0 && RDCOST(rdmult, 0, dist) < zero_rd) {
+    const int rate =
+        av2_cost_coeffs_txb(cm, x, AVM_PLANE_Y, /*block=*/0, tx_size,
+                            MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(DCT_DCT),
+                            CCTX_NONE, txb_ctx, red_tx_set);
+    const int64_t dct_rd = RDCOST(rdmult, rate, dist);
+    if (dct_rd < zero_rd) {
+      tu->raw_dct_zero = false;
+      tu->eob = tu->raw_dct_eob;
+      tu->dct_rd = dct_rd;
+      tu->dct_dist = dist;
+      return rate;
+    }
+  }
+  tu->raw_dct_zero = true;
+  tu->eob = 0;
+  tu->dct_rd = zero_rd;
+  tu->dct_dist = sse;
+  return zero_rate;
+}
+
+static void eval_uv_rd_for_winner_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
+                                        int rdmult, int uv_qidx, bool force_dct,
+                                        bool skip_subtract, int64_t *uv_rd_out,
+                                        int64_t *uv_zero_rd_out,
+                                        bool *uv_skip_out) {
+  const AV2_COMMON *const cm = &cpi->common;
+  MACROBLOCKD *const xd = &x->e_mbd;
+  const MB_MODE_INFO *const mbmi = xd->mi[0];
+  const int red_tx_set = cm->features.reduced_tx_set_used;
+  const int num_planes = av2_num_planes(cm);
+  const TX_TYPE dct_tx_type = MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(DCT_DCT);
+
+  int total_rate = 0;
+  int64_t total_dist = 0;
+  int total_zero_rate = 0;
+  int64_t total_zero_dist = 0;
+  bool all_skip = true;
+
+  ENTROPY_CONTEXT ta[MAX_MB_PLANE][MAX_MIB_SIZE];
+  ENTROPY_CONTEXT tl[MAX_MB_PLANE][MAX_MIB_SIZE];
+  for (int plane = AVM_PLANE_U; plane < num_planes; ++plane) {
+    const struct macroblockd_plane *const pd = &xd->plane[plane];
+    const BLOCK_SIZE plane_bsize = get_mb_plane_block_size(
+        xd, mbmi, plane, pd->subsampling_x, pd->subsampling_y);
+    av2_get_entropy_contexts(plane_bsize, pd, ta[plane], tl[plane]);
+  }
+
+  // Evaluate U and V in lockstep per TU coordinate so av2_quant() and
+  // av2_cost_coeffs_txb() on plane V see the matching U eob and signs.
+  const struct macroblockd_plane *const pd_u = &xd->plane[AVM_PLANE_U];
+  const BLOCK_SIZE uv_bsize = get_mb_plane_block_size(
+      xd, mbmi, AVM_PLANE_U, pd_u->subsampling_x, pd_u->subsampling_y);
+  const TX_SIZE uv_tx_size = av2_get_tx_size(AVM_PLANE_U, xd);
+  const int max_blocks_wide = max_block_wide(xd, uv_bsize, AVM_PLANE_U);
+  const int max_blocks_high = max_block_high(xd, uv_bsize, AVM_PLANE_U);
+  const int step_w = tx_size_wide_unit[uv_tx_size];
+  const int step_h = tx_size_high_unit[uv_tx_size];
+  const int diff_stride = block_size_wide[uv_bsize];
+  const int red_uv = is_reduced_tx_set_used(cm, PLANE_TYPE_UV);
+  const bool multi_uv_tu =
+      (max_blocks_wide > step_w) || (max_blocks_high > step_h);
+
+  for (int r = 0; r < max_blocks_high; r += step_h) {
+    for (int c = 0; c < max_blocks_wide; c += step_w) {
+      const TX_TYPE inh_tx =
+          av2_get_tx_type(xd, PLANE_TYPE_UV, r, c, uv_tx_size, red_uv);
+      if (inh_tx.primary_tx == DCT_DCT) continue;
+      const TX_TYPE tx_type = force_dct ? dct_tx_type : inh_tx;
+      for (int plane = AVM_PLANE_U; plane < num_planes; ++plane) {
+        struct macroblock_plane *const p = &x->plane[plane];
+        if (!skip_subtract) {
+          av2_subtract_txb(x, plane, uv_bsize, c, r, uv_tx_size, cm->width,
+                           cm->height, tx_type.primary_tx);
+        }
+        const int16_t *const src_diff =
+            &p->src_diff[(r * diff_stride + c) << MI_SIZE_LOG2];
+        fwd_xform_quant_tu_nonrd(cpi, x, plane, uv_tx_size, tx_type.primary_tx,
+                                 uv_qidx, /*skip_ent_ctx=*/!multi_uv_tu,
+                                 src_diff, diff_stride);
+        const uint16_t eob = p->eobs[0];
+        int64_t sse = 0;
+        const int64_t dist = tx_domain_dist_nonrd(p->coeff, p->dqcoeff, eob,
+                                                  uv_tx_size, xd->bd, &sse);
+        TXB_CTX txb_ctx;
+        get_txb_ctx(uv_bsize, uv_tx_size, plane, &ta[plane][c], &tl[plane][r],
+                    &txb_ctx, 0);
+        const int zero_rate = av2_cost_skip_txb(&x->coeff_costs, &txb_ctx,
+                                                plane, uv_tx_size, x, 0);
+        total_zero_rate += zero_rate;
+        total_zero_dist += sse;
+        if (eob == 0) {
+          total_rate += zero_rate;
+          total_dist += sse;
+        } else {
+          const int rate =
+              av2_cost_coeffs_txb(cm, x, plane, /*block=*/0, uv_tx_size,
+                                  tx_type, CCTX_NONE, &txb_ctx, red_tx_set);
+          if (RDCOST(rdmult, rate, dist) >= RDCOST(rdmult, zero_rate, sse)) {
+            p->eobs[0] = 0;
+            p->txb_entropy_ctx[0] = 0;
+            total_rate += zero_rate;
+            total_dist += sse;
+          } else {
+            total_rate += rate;
+            total_dist += dist;
+            all_skip = false;
+          }
+        }
+        if (multi_uv_tu) {
+          av2_set_txb_context(x, plane, /*block=*/0, uv_tx_size, &ta[plane][c],
+                              &tl[plane][r]);
+        }
+      }
+    }
+  }
+  *uv_rd_out = RDCOST(rdmult, total_rate, total_dist);
+  if (uv_zero_rd_out) {
+    *uv_zero_rd_out = RDCOST(rdmult, total_zero_rate, total_zero_dist);
+  }
+  *uv_skip_out = all_skip;
+}
+
+static void search_tu_nondct_winner_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
+                                          BLOCK_SIZE bsize, bool is_border,
+                                          int rdmult, int red_tx_set,
+                                          const TXB_CTX *txb_ctx,
+                                          bool dct_rd_valid, NonrdYTu *tu,
+                                          int64_t *y_gain_out) {
+  const AV2_COMMON *const cm = &cpi->common;
+  MACROBLOCKD *const xd = &x->e_mbd;
+  struct macroblock_plane *const p = &x->plane[AVM_PLANE_Y];
+  const TX_SIZE tx_size = tu->tx_size;
+  const int diff_stride = block_size_wide[bsize];
+  const int16_t *const src_diff =
+      &p->src_diff[(tu->blk_row * diff_stride + tu->blk_col) << MI_SIZE_LOG2];
+
+  if (!dct_rd_valid) {
+    // p->coeff/qcoeff/dqcoeff still hold DCT_DCT results for this TU.
+    eval_dct_tu_vs_zero_nonrd(cm, x, rdmult, red_tx_set, txb_ctx, tu);
+  }
+
+  const int64_t base_dct_rd = tu->dct_rd;
+  int64_t best_rd = base_dct_rd;
+  int64_t best_dist = tu->dct_dist;
+  uint16_t best_eob = tu->eob;
+  PRIMARY_TX_TYPE best_tx = DCT_DCT;
+  uint8_t best_ent_ctx = tu->ent_ctx;
+
+  static const PRIMARY_TX_TYPE kCandTxs[3] = { V_DCT, H_DCT, IDTX };
+  bool v_idtx_helped = false;
+  bool h_idtx_helped = false;
+  for (int idx = 0; idx < 3; ++idx) {
+    const PRIMARY_TX_TYPE cand_tx = kCandTxs[idx];
+    if (!(tu->cand_mask & (1 << cand_tx))) continue;
+    if (cand_tx == IDTX && tx_size > TX_8X8 && !v_idtx_helped &&
+        !h_idtx_helped && !tu->both_hi_freq) {
+      continue;
+    }
+    if (is_border) {
+      av2_subtract_txb(x, AVM_PLANE_Y, bsize, tu->blk_col, tu->blk_row, tx_size,
+                       cm->width, cm->height, cand_tx);
+    }
+    fwd_xform_quant_tu_nonrd(cpi, x, AVM_PLANE_Y, tx_size, cand_tx,
+                             AV2_XFORM_QUANT_B, /*skip_ent_ctx=*/1, src_diff,
+                             diff_stride);
+    if (p->eobs[0] == 0) continue;
+
+    const bool cand_fsc =
+        (cand_tx == IDTX) &&
+        (use_inter_fsc(cm, AVM_PLANE_Y, IDTX, /*is_inter=*/1) != 0);
+    if (cand_fsc) {
+      p->eobs[0] = (uint16_t)av2_get_max_eob(tx_size);
+    }
+    const uint16_t cand_eob = p->eobs[0];
+    const int64_t cand_dist = tx_domain_dist_nonrd(
+        p->coeff, p->dqcoeff, cand_eob, tx_size, xd->bd, NULL);
+    if ((!cand_fsc && cand_dist >= best_dist && cand_eob >= best_eob &&
+         best_eob > 0) ||
+        RDCOST(rdmult, 0, cand_dist) >= best_rd) {
+      continue;
+    }
+
+    const int cand_rate =
+        av2_cost_coeffs_txb(cm, x, AVM_PLANE_Y, /*block=*/0, tx_size,
+                            MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(cand_tx),
+                            CCTX_NONE, txb_ctx, red_tx_set);
+    const int64_t cand_rd = RDCOST(rdmult, cand_rate, cand_dist);
+    if (cand_rd < best_rd) {
+      best_rd = cand_rd;
+      best_dist = cand_dist;
+      best_eob = cand_eob;
+      best_tx = cand_tx;
+      best_ent_ctx = av2_get_txb_entropy_context(
+          p->qcoeff, get_scan(tx_size, cand_tx), cand_eob);
+      if (cand_tx == V_DCT) v_idtx_helped = true;
+      if (cand_tx == H_DCT) h_idtx_helped = true;
+    }
+  }
+
+  tu->best_tx = best_tx;
+  tu->eob = best_eob;
+  tu->ent_ctx = (best_eob > 0) ? best_ent_ctx : 0;
+  *y_gain_out = (best_tx != DCT_DCT && best_rd < base_dct_rd)
+                    ? (base_dct_rd - best_rd)
+                    : 0;
+}
+
+static int select_inter_tx_part_winner_nonrd(
+    const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize, TX_SIZE max_tx_size,
+    bool is_lowres, int rdmult, int red_tx_set, const ENTROPY_CONTEXT *ta_orig,
+    const ENTROPY_CONTEXT *tl_orig, NonrdYTu *best_tus,
+    TX_PARTITION_TYPE *best_part_out, bool *dct_rd_valid_out) {
+  const AV2_COMMON *const cm = &cpi->common;
+  MACROBLOCKD *const xd = &x->e_mbd;
+  const MB_MODE_INFO *const mbmi = xd->mi[0];
+  struct macroblock_plane *const p = &x->plane[AVM_PLANE_Y];
+  const int mi_width = mi_size_wide[bsize];
+  const int mi_height = mi_size_high[bsize];
+  const int diff_stride = block_size_wide[bsize];
+
+  fwd_xform_quant_tu_nonrd(cpi, x, AVM_PLANE_Y, max_tx_size, DCT_DCT,
+                           AV2_XFORM_QUANT_B, /*skip_ent_ctx=*/1, p->src_diff,
+                           diff_stride);
+  const uint16_t none_raw_eob = p->eobs[0];
+
+  const int min_eob_s1 = is_lowres ? 3 : (bsize >= BLOCK_32X32 ? 16 : 8);
+  const int min_eob_nondct = is_lowres ? 3 : 4;
+  bool test_splits = (none_raw_eob >= min_eob_s1);
+  bool none_both_hi = false;
+  int r_ac = 0, c_ac = 0;
+  uint16_t none_cand_mask = 0;
+  if (test_splits || none_raw_eob >= min_eob_nondct) {
+    const uint16_t none_legal_mask = get_nonrd_cand_tx_mask(cpi, max_tx_size);
+    none_cand_mask = prune_nonrd_cand_tx_mask(
+        max_tx_size, p->qcoeff, none_raw_eob, none_legal_mask, &none_both_hi,
+        test_splits ? &r_ac : NULL, test_splits ? &c_ac : NULL);
+  }
+
+  bool skip_horz = false, skip_vert = false;
+  if (test_splits) {
+    const int r_num = is_lowres ? 2 : (bsize >= BLOCK_32X32 ? 4 : 3);
+    const int r_den = is_lowres ? 1 : (bsize >= BLOCK_32X32 ? 3 : 2);
+    skip_horz = (r_ac == 0) || (r_ac * r_num < c_ac * r_den) ||
+                !allow_tx_horz_split(bsize, max_tx_size);
+    skip_vert = (c_ac == 0) || (c_ac * r_num < r_ac * r_den) ||
+                !allow_tx_vert_split(bsize, max_tx_size);
+    const bool split_legal =
+        use_tx_partition(TX_PARTITION_SPLIT, bsize, max_tx_size);
+    if ((r_ac == 0 && c_ac == 0) || (skip_horz && skip_vert && !split_legal)) {
+      test_splits = false;
+    }
+  }
+
+  best_tus[0] = (NonrdYTu){
+    .tx_size = max_tx_size,
+    .best_tx = DCT_DCT,
+    .eob = none_raw_eob,
+    .raw_dct_eob = none_raw_eob,
+    .cand_mask = none_cand_mask,
+    .both_hi_freq = none_both_hi,
+    .raw_dct_zero = (none_raw_eob == 0),
+  };
+  *best_part_out = TX_PARTITION_NONE;
+  *dct_rd_valid_out = test_splits;
+  if (!test_splits) return 1;
+
+  TXB_CTX none_ctx;
+  get_txb_ctx(bsize, max_tx_size, AVM_PLANE_Y, &ta_orig[0], &tl_orig[0],
+              &none_ctx, 0);
+  const int none_rate = eval_dct_tu_vs_zero_nonrd(cm, x, rdmult, red_tx_set,
+                                                  &none_ctx, &best_tus[0]);
+  const int none_part_rate =
+      inter_tx_partition_cost(x, TX_PARTITION_NONE, bsize, max_tx_size) +
+      none_rate;
+  int64_t best_part_rd = RDCOST(rdmult, none_part_rate, best_tus[0].dct_dist);
+
+  const int rect_allowed = is_rect_tx_allowed(xd, mbmi);
+  const bool split_first =
+      (none_raw_eob >= 24) && (r_ac * 3 >= c_ac * 2) && (c_ac * 3 >= r_ac * 2);
+  const TX_PARTITION_TYPE hv0 =
+      (r_ac >= c_ac) ? TX_PARTITION_HORZ : TX_PARTITION_VERT;
+  const TX_PARTITION_TYPE hv1 =
+      (r_ac >= c_ac) ? TX_PARTITION_VERT : TX_PARTITION_HORZ;
+  const TX_PARTITION_TYPE split_order[3] = {
+    split_first ? TX_PARTITION_SPLIT : hv0,
+    split_first ? hv0 : hv1,
+    split_first ? hv1 : TX_PARTITION_SPLIT,
+  };
+
+  TX_PARTITION_TYPE best_part = TX_PARTITION_NONE;
+  int best_n_tus = 1;
+  const bool is_square = (block_size_wide[bsize] == block_size_high[bsize]);
+
+  for (int oi = 0; oi < 3; ++oi) {
+    const TX_PARTITION_TYPE part = split_order[oi];
+    if (part == TX_PARTITION_HORZ && skip_horz) continue;
+    if (part == TX_PARTITION_VERT && skip_vert) continue;
+    if (!is_lowres && is_square && part == hv1) continue;
+    if (part == TX_PARTITION_SPLIT && !split_first &&
+        best_part == TX_PARTITION_NONE) {
+      const int min_split_eob =
+          is_lowres ? 6 : (bsize >= BLOCK_32X32 ? 24 : 16);
+      if (none_raw_eob < min_split_eob) {
+        continue;
+      }
+    }
+    if (!use_tx_partition(part, bsize, max_tx_size)) continue;
+
+    TXB_POS_INFO txb_pos;
+    TX_SIZE sub_txs[MAX_TX_PARTITIONS] = { max_tx_size };
+    get_tx_partition_sizes(part, max_tx_size, &txb_pos, sub_txs,
+                           xd->error_info);
+    if (!rect_allowed && is_rect_tx(sub_txs[0])) continue;
+
+    const int n_part = txb_pos.n_partitions;
+    const TX_SIZE sub_tx0 = sub_txs[0];
+    const uint16_t sub_legal_mask = get_nonrd_cand_tx_mask(cpi, sub_tx0);
+
+    ENTROPY_CONTEXT ta_part[MAX_MIB_SIZE];
+    ENTROPY_CONTEXT tl_part[MAX_MIB_SIZE];
+    memcpy(ta_part, ta_orig, sizeof(ENTROPY_CONTEXT) * mi_width);
+    memcpy(tl_part, tl_orig, sizeof(ENTROPY_CONTEXT) * mi_height);
+
+    int part_rate = inter_tx_partition_cost(x, part, bsize, max_tx_size);
+    int64_t part_dist = 0;
+    bool aborted = false;
+    bool all_zero = true;
+    NonrdYTu cur_tus[MAX_TX_PARTITIONS];
+
+    for (int i = 0; i < n_part; ++i) {
+      const int r = txb_pos.row_offset[i];
+      const int c = txb_pos.col_offset[i];
+      const int16_t *const sub_diff =
+          &p->src_diff[(r * diff_stride + c) << MI_SIZE_LOG2];
+      fwd_xform_quant_tu_nonrd(
+          cpi, x, AVM_PLANE_Y, sub_tx0, DCT_DCT, AV2_XFORM_QUANT_B,
+          /*skip_ent_ctx=*/(i + 1 >= n_part), sub_diff, diff_stride);
+      const uint16_t eob = p->eobs[0];
+      cur_tus[i] = (NonrdYTu){
+        .blk_row = r,
+        .blk_col = c,
+        .tx_size = sub_tx0,
+        .best_tx = DCT_DCT,
+        .raw_dct_eob = eob,
+      };
+      TXB_CTX txb_ctx;
+      get_txb_ctx(bsize, sub_tx0, AVM_PLANE_Y, &ta_part[c], &tl_part[r],
+                  &txb_ctx, 0);
+      part_rate += eval_dct_tu_vs_zero_nonrd(cm, x, rdmult, red_tx_set,
+                                             &txb_ctx, &cur_tus[i]);
+      part_dist += cur_tus[i].dct_dist;
+      if (RDCOST(rdmult, part_rate, part_dist) >= best_part_rd) {
+        aborted = true;
+        break;
+      }
+      if (!cur_tus[i].raw_dct_zero) {
+        all_zero = false;
+        if (i + 1 < n_part) cur_tus[i].ent_ctx = p->txb_entropy_ctx[0];
+        if (eob >= min_eob_nondct) {
+          cur_tus[i].cand_mask =
+              prune_nonrd_cand_tx_mask(sub_tx0, p->qcoeff, eob, sub_legal_mask,
+                                       &cur_tus[i].both_hi_freq, NULL, NULL);
+        }
+      }
+      if (i + 1 < n_part) {
+        p->txb_entropy_ctx[0] = cur_tus[i].ent_ctx;
+        av2_set_txb_context(x, AVM_PLANE_Y, /*block=*/0, sub_tx0, &ta_part[c],
+                            &tl_part[r]);
+      }
+    }
+
+    if (aborted || all_zero) continue;
+
+    const int64_t part_rd = RDCOST(rdmult, part_rate, part_dist);
+    if (part_rd < best_part_rd) {
+      best_part_rd = part_rd;
+      best_part = part;
+      best_n_tus = n_part;
+      memcpy(best_tus, cur_tus, sizeof(NonrdYTu) * n_part);
+    }
+  }
+
+  *best_part_out = best_part;
+  return best_n_tus;
+}
+
+// Selects luma TX partition (NONE/HORZ/VERT/SPLIT), per-TU primary TX type
+// (DCT_DCT/V_DCT/H_DCT/IDTX), and per-TU skip flags for the winning inter
+// block (<= 32x32), after restore_winning_mode_context().
+static void select_tx_for_winner_inter_nonrd(
+    const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
+    const struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE],
+    PICK_MODE_CONTEXT *ctx) {
+  const AV2_COMMON *const cm = &cpi->common;
+  MACROBLOCKD *const xd = &x->e_mbd;
+  MB_MODE_INFO *const mbmi = xd->mi[0];
+
+  if (!is_inter_block(mbmi, xd->tree_type) ||
+      is_intrabc_block(mbmi, xd->tree_type) || xd->tree_type == CHROMA_PART ||
+      xd->lossless[mbmi->segment_id] || mbmi->skip_mode || x->seg_skip_block ||
+      x->txfm_search_info.skip_txfm || cpi->oxcf.txfm_cfg.use_inter_dct_only ||
+      cm->seq_params.enable_inter_ist || cm->features.tcq_mode != TCQ_DISABLE ||
+      is_cctx_allowed(cm, xd)) {
+    return;
+  }
+
+  const int bw = block_size_wide[bsize];
+  const int bh = block_size_high[bsize];
+  if (bw > 32 || bh > 32) return;
+
+  const TX_SIZE max_tx_size = max_txsize_rect_lookup[bsize];
+  if (x->txfm_search_params.tx_mode_search_type != TX_MODE_SELECT &&
+      mbmi->tx_size != max_tx_size) {
+    return;
+  }
+
+  const int mi_width = mi_size_wide[bsize];
+  const int mi_height = mi_size_high[bsize];
+  const int max_blocks_wide = max_block_wide(xd, bsize, AVM_PLANE_Y);
+  const int max_blocks_high = max_block_high(xd, bsize, AVM_PLANE_Y);
+  const bool is_border = ((xd->mi_col << MI_SIZE_LOG2) + bw > cm->width) ||
+                         ((xd->mi_row << MI_SIZE_LOG2) + bh > cm->height);
+  const bool is_lowres = (int64_t)cm->width * cm->height < 640 * 360;
+  const int red_tx_set = cm->features.reduced_tx_set_used;
+  const int rdmult = x->rdmult;
+  const int num_planes = av2_num_planes(cm);
+  const TX_TYPE dct_tx_type = MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(DCT_DCT);
+
+  // Prepare reference plane pointers and build luma residual in p->src_diff.
+  const MV_REFERENCE_FRAME rf0 = mbmi->ref_frame[0];
+  const MV_REFERENCE_FRAME rf1 = mbmi->ref_frame[1];
+  const bool is_comp = has_second_ref(mbmi);
+  for (int i = 0; i < num_planes; ++i) {
+    xd->plane[i].pre[0] = yv12_mb[rf0][i];
+    if (is_comp) xd->plane[i].pre[1] = yv12_mb[rf1][i];
+  }
+
+  struct macroblock_plane *const p = &x->plane[AVM_PLANE_Y];
+  struct macroblockd_plane *const pd = &xd->plane[AVM_PLANE_Y];
+  uint16_t *pred_buf = pd->dst.buf;
+  int pred_stride = pd->dst.stride;
+  if (is_border ||
+      !av2_get_direct_int_mv_pred_nonrd(cm, xd, mbmi, AVM_PLANE_Y, bw, bh,
+                                        &pred_buf, &pred_stride)) {
+    av2_enc_build_inter_predictor(cm, xd, xd->mi_row, xd->mi_col, NULL, bsize,
+                                  AVM_PLANE_Y, AVM_PLANE_Y, x->tip_unit_hooks);
+  }
+  if (!is_border) {
+    avm_highbd_subtract_block(bh, bw, p->src_diff, bw, p->src.buf,
+                              p->src.stride, pred_buf, pred_stride, xd->bd);
+  }
+
+  xd->enable_ist = 0;
+
+  ENTROPY_CONTEXT ta_orig[MAX_MIB_SIZE];
+  ENTROPY_CONTEXT tl_orig[MAX_MIB_SIZE];
+  av2_get_entropy_contexts(bsize, pd, ta_orig, tl_orig);
+
+  const bool do_tx_part_search =
+      !is_border &&
+      x->txfm_search_params.tx_mode_search_type == TX_MODE_SELECT &&
+      cpi->sf.tx_sf.enable_tx_partition && (bw >= 16 || bh >= 16) &&
+      (allow_tx_horz_split(bsize, max_tx_size) ||
+       allow_tx_vert_split(bsize, max_tx_size));
+
+  NonrdYTu tus[MAX_TX_PARTITIONS];
+  int n_tus = 0;
+  TX_PARTITION_TYPE best_part = mbmi->tx_partition_type[0];
+  bool dct_rd_valid = false;
+
+  if (do_tx_part_search) {
+    n_tus = select_inter_tx_part_winner_nonrd(
+        cpi, x, bsize, max_tx_size, is_lowres, rdmult, red_tx_set, ta_orig,
+        tl_orig, tus, &best_part, &dct_rd_valid);
+  } else {
+    get_tx_partition_sizes(best_part, max_tx_size, &mbmi->txb_pos,
+                           mbmi->sub_txs, xd->error_info);
+    for (int i = 0; i < mbmi->txb_pos.n_partitions; ++i) {
+      const int r = mbmi->txb_pos.row_offset[i];
+      const int c = mbmi->txb_pos.col_offset[i];
+      if (r >= max_blocks_high || c >= max_blocks_wide) continue;
+      tus[n_tus++] = (NonrdYTu){
+        .blk_row = r,
+        .blk_col = c,
+        .tx_size = mbmi->sub_txs[i],
+        .best_tx = DCT_DCT,
+      };
+    }
+  }
+
+  // Stage 2: Per-TU primary TX type search and small-EOB zeroing.
+  ENTROPY_CONTEXT ta_cur[MAX_MIB_SIZE];
+  ENTROPY_CONTEXT tl_cur[MAX_MIB_SIZE];
+  memcpy(ta_cur, ta_orig, sizeof(ENTROPY_CONTEXT) * mi_width);
+  memcpy(tl_cur, tl_orig, sizeof(ENTROPY_CONTEXT) * mi_height);
+
+  const int min_eob_for_nondct = is_lowres ? 3 : 4;
+  bool any_nondct = false;
+  int64_t total_y_gain = 0;
+  int64_t tu0_y_gain = 0;
+
+  for (int t = 0; t < n_tus; ++t) {
+    NonrdYTu *const tu = &tus[t];
+    const TX_SIZE tx_size = tu->tx_size;
+    if (!do_tx_part_search) {
+      if (is_border) {
+        av2_subtract_txb(x, AVM_PLANE_Y, bsize, tu->blk_col, tu->blk_row,
+                         tx_size, cm->width, cm->height, DCT_DCT);
+      }
+      const int16_t *const sub_diff =
+          &p->src_diff[(tu->blk_row * bw + tu->blk_col) << MI_SIZE_LOG2];
+      fwd_xform_quant_tu_nonrd(cpi, x, AVM_PLANE_Y, tx_size, DCT_DCT,
+                               AV2_XFORM_QUANT_B,
+                               /*skip_ent_ctx=*/(t + 1 >= n_tus), sub_diff, bw);
+      tu->raw_dct_eob = p->eobs[0];
+      tu->eob = tu->raw_dct_eob;
+      tu->raw_dct_zero = (tu->raw_dct_eob == 0);
+      tu->ent_ctx = (tu->raw_dct_eob > 0) ? p->txb_entropy_ctx[0] : 0;
+      tu->cand_mask =
+          (tu->raw_dct_eob >= min_eob_for_nondct)
+              ? prune_nonrd_cand_tx_mask(tx_size, p->qcoeff, tu->raw_dct_eob,
+                                         get_nonrd_cand_tx_mask(cpi, tx_size),
+                                         &tu->both_hi_freq, NULL, NULL)
+              : 0;
+    }
+
+    const bool try_nondct = (tu->cand_mask != 0);
+    const bool try_small_eob_zero = !try_nondct && !dct_rd_valid &&
+                                    tu->raw_dct_eob > 0 && tu->raw_dct_eob <= 5;
+    if (try_nondct || try_small_eob_zero) {
+      TXB_CTX txb_ctx;
+      get_txb_ctx(bsize, tx_size, AVM_PLANE_Y, &ta_cur[tu->blk_col],
+                  &tl_cur[tu->blk_row], &txb_ctx, 0);
+      if (try_nondct) {
+        int64_t tu_gain = 0;
+        search_tu_nondct_winner_nonrd(cpi, x, bsize, is_border, rdmult,
+                                      red_tx_set, &txb_ctx, dct_rd_valid, tu,
+                                      &tu_gain);
+        if (tu->best_tx != DCT_DCT && tu->eob > 0) {
+          any_nondct = true;
+          total_y_gain += tu_gain;
+          if (t == 0) tu0_y_gain = tu_gain;
+        }
+      } else {
+        (void)eval_dct_tu_vs_zero_nonrd(cm, x, rdmult, red_tx_set, &txb_ctx,
+                                        tu);
+        if (tu->eob == 0) tu->ent_ctx = 0;
+      }
+    }
+
+    update_txk_array(
+        xd, tu->blk_row, tu->blk_col, tx_size,
+        MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(tu->eob > 0 ? tu->best_tx : DCT_DCT));
+    if (t + 1 < n_tus) {
+      p->txb_entropy_ctx[0] = tu->ent_ctx;
+      av2_set_txb_context(x, AVM_PLANE_Y, /*block=*/0, tx_size,
+                          &ta_cur[tu->blk_col], &tl_cur[tu->blk_row]);
+    }
+  }
+
+  // Stage 3: On camera content, guard against inherited non-DCT hurting chroma
+  // U/V RD more than luma gained.
+  const bool has_uv =
+      num_planes > 1 && xd->is_chroma_ref && xd->tree_type != LUMA_PART;
+  if (any_nondct && has_uv && !cm->seq_params.enable_chroma_dctonly) {
+    const struct macroblockd_plane *const pd_u = &xd->plane[AVM_PLANE_U];
+    const BLOCK_SIZE uv_bsize = get_mb_plane_block_size(
+        xd, mbmi, AVM_PLANE_U, pd_u->subsampling_x, pd_u->subsampling_y);
+    if (uv_bsize < BLOCK_SIZES_ALL) {
+      const TX_SIZE uv_tx_size = av2_get_tx_size(AVM_PLANE_U, xd);
+      const bool single_uv_tu =
+          (tx_size_wide[uv_tx_size] == block_size_wide[uv_bsize]) &&
+          (tx_size_high[uv_tx_size] == block_size_high[uv_bsize]);
+      const int red_uv = is_reduced_tx_set_used(cm, PLANE_TYPE_UV);
+      bool any_uv_nondct = !single_uv_tu;
+      if (single_uv_tu) {
+        any_uv_nondct =
+            (tus[0].best_tx != DCT_DCT && tus[0].eob > 0) &&
+            (av2_get_tx_type(xd, PLANE_TYPE_UV, 0, 0, uv_tx_size, red_uv)
+                 .primary_tx != DCT_DCT);
+      }
+      if (any_uv_nondct) {
+        const int plane_from =
+            (mbmi->refinemv_flag || opfl_allowed_cur_pred_mode(cm, xd, mbmi))
+                ? AVM_PLANE_Y
+                : AVM_PLANE_U;
+        av2_enc_build_inter_predictor(cm, xd, xd->mi_row, xd->mi_col, NULL,
+                                      bsize, plane_from, AVM_PLANE_V,
+                                      x->tip_unit_hooks);
+        const int uv_qidx = cpi->optimize_seg_arr[mbmi->segment_id]
+                                ? AV2_XFORM_QUANT_FP
+                                : AV2_XFORM_QUANT_B;
+        const bool is_uv_border =
+            get_visible_dimensions(xd, AVM_PLANE_U, 0, 0,
+                                   block_size_wide[uv_bsize],
+                                   block_size_high[uv_bsize], cm->width,
+                                   cm->height, NULL, NULL) != 0;
+        const int64_t y_rate_margin =
+            RDCOST(rdmult, 1 << AV2_PROB_COST_SHIFT, 0);
+        const int64_t cmp_gain = single_uv_tu ? tu0_y_gain : total_y_gain;
+        const int64_t margin = is_lowres ? 0 : y_rate_margin;
+        const int uv_shift = is_lowres ? 1 : 2;
+        int64_t uv_rd_dct = 0, uv_zero_rd_dct = 0, uv_rd_new = 0;
+        bool uv_skip_dct = false, uv_skip_new = false;
+        eval_uv_rd_for_winner_nonrd(cpi, x, rdmult, uv_qidx,
+                                    /*force_dct=*/true,
+                                    /*skip_subtract=*/false, &uv_rd_dct,
+                                    &uv_zero_rd_dct, &uv_skip_dct);
+        const int64_t max_uv_delta =
+            AVMMAX(0, uv_zero_rd_dct - uv_rd_dct) +
+            (uv_skip_dct ? RDCOST(rdmult, 4 << AV2_PROB_COST_SHIFT, 0) : 0);
+        bool reject = false;
+        if (cmp_gain <= margin + (max_uv_delta << uv_shift)) {
+          eval_uv_rd_for_winner_nonrd(cpi, x, rdmult, uv_qidx,
+                                      /*force_dct=*/false,
+                                      /*skip_subtract=*/!is_uv_border,
+                                      &uv_rd_new, NULL, &uv_skip_new);
+          if (!uv_skip_dct || !uv_skip_new) {
+            const int64_t uv_delta = uv_rd_new - uv_rd_dct;
+            const int64_t uv_pen =
+                (uv_delta > 0) ? (uv_delta << uv_shift) : uv_delta;
+            if (cmp_gain <= margin + uv_pen) reject = true;
+          }
+        }
+        if (reject) {
+          const int t_end = single_uv_tu ? 1 : n_tus;
+          for (int t = 0; t < t_end; ++t) {
+            if (tus[t].best_tx == DCT_DCT) continue;
+            tus[t].best_tx = DCT_DCT;
+            tus[t].eob = tus[t].raw_dct_zero ? 0 : tus[t].raw_dct_eob;
+          }
+        }
+      }
+    }
+  }
+
+  // Commit final TX partition, per-TU tx_type_map, and per-TU blk_skip[Y] to
+  // both x/xd and ctx so unmodified av2_encode_sb() consumes them directly.
+  set_tx_partition_nonrd(xd, mbmi, bsize, best_part, max_tx_size);
+
+  memset(x->txfm_search_info.blk_skip[AVM_PLANE_Y], 0,
+         sizeof(uint8_t) * ctx->num_4x4_blk);
+  for (int i = 0; i < ctx->num_4x4_blk; ++i) {
+    xd->tx_type_map[i] = dct_tx_type;
+  }
+  for (int t = 0; t < n_tus; ++t) {
+    const NonrdYTu *const tu = &tus[t];
+    const int bsw = tx_size_wide_unit[tu->tx_size];
+    const int bsh = tx_size_high_unit[tu->tx_size];
+    const int tu_skip = (tu->eob == 0) ? 1 : 0;
+    const TX_TYPE tu_tx =
+        MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(tu_skip ? DCT_DCT : tu->best_tx);
+    for (int dr = 0; dr < bsh; ++dr) {
+      const int r = tu->blk_row + dr;
+      for (int dc = 0; dc < bsw; ++dc) {
+        const int c = tu->blk_col + dc;
+        set_blk_skip(x->txfm_search_info.blk_skip[AVM_PLANE_Y],
+                     r * mi_width + c, tu_skip);
+        xd->tx_type_map[r * xd->tx_type_map_stride + c] = tu_tx;
+      }
+    }
+  }
+
+  ctx->mic = *mbmi;
+  av2_copy_array(ctx->tx_type_map, xd->tx_type_map, ctx->num_4x4_blk);
+  memcpy(ctx->blk_skip[AVM_PLANE_Y], x->txfm_search_info.blk_skip[AVM_PLANE_Y],
+         sizeof(uint8_t) * ctx->num_4x4_blk);
+}
+
+// =============================================================================
 // Section 2: Reference, Motion, and Interpolation Cost/Search Helpers
 // =============================================================================
 
@@ -478,6 +1292,11 @@ static void estimate_ref_frame_costs_nonrd(
 
   // Determine the cost of each single ref frame.
   const int n_refs = cm->ref_frames_info.num_total_refs;
+  avm_cdf_prob ref_ctx[INTER_REFS_PER_FRAME];
+  for (int j = 0; j < n_refs - 1; ++j) {
+    if (cm->bru.enabled && j == cm->bru.update_ref_idx) continue;
+    ref_ctx[j] = av2_get_ref_pred_context(xd, j, n_refs);
+  }
   for (int i = 0; i < n_refs; ++i) {
     if (cm->bru.enabled && i == cm->bru.update_ref_idx) {
       ref_costs_single[i] = INT_MAX;
@@ -485,9 +1304,8 @@ static void estimate_ref_frame_costs_nonrd(
     }
     for (int j = 0; j <= AVMMIN(i, n_refs - 2); ++j) {
       if (cm->bru.enabled && j == cm->bru.update_ref_idx) continue;
-      const avm_cdf_prob ctx = av2_get_ref_pred_context(xd, j, n_refs);
       const int bit = (i == j);
-      ref_costs_single[i] += mode_costs->single_ref_cost[ctx][j][bit];
+      ref_costs_single[i] += mode_costs->single_ref_cost[ref_ctx[j]][j][bit];
     }
   }
   for (int i = n_refs; i < INTER_REFS_PER_FRAME; ++i) {
@@ -520,10 +1338,9 @@ static void estimate_ref_frame_costs_nonrd(
             j >= n_refs - 2 && j >= cm->ref_frames_info.num_same_ref_compound;
         if (j <= i) {
           if (cm->bru.enabled && j == cm->bru.update_ref_idx) continue;
-          const avm_cdf_prob ctx = av2_get_ref_pred_context(xd, j, n_refs);
           const int bit = (i == j);
           if (!implicit_ref0_bit && !implicit_ref0_ref1_bits) {
-            prev_cost += mode_costs->comp_ref0_cost[ctx][j][bit];
+            prev_cost += mode_costs->comp_ref0_cost[ref_ctx[j]][j][bit];
           }
         }
         if (j > i ||
@@ -536,12 +1353,11 @@ static void estimate_ref_frame_costs_nonrd(
               ref_costs_comp[j][i] = INT_MAX;
               continue;
             }
-            const avm_cdf_prob ctx = av2_get_ref_pred_context(xd, j, n_refs);
             const int bit_type =
                 av2_get_compound_ref_bit_type(&cm->ref_frames_info, i, j);
             ref_costs_comp[i][j] +=
-                mode_costs->comp_ref1_cost[ctx][bit_type][j][1];
-            prev_cost += mode_costs->comp_ref1_cost[ctx][bit_type][j][0];
+                mode_costs->comp_ref1_cost[ref_ctx[j]][bit_type][j][1];
+            prev_cost += mode_costs->comp_ref1_cost[ref_ctx[j]][bit_type][j][0];
           }
         }
       }
@@ -636,23 +1452,20 @@ static int cost_inter_mode_nonrd(const AV2_COMMON *cm, MACROBLOCK *x,
     mode_cost += get_drl_cost(cm->features.max_drl_bits, mbmi, x->mbmi_ext, x);
   }
   if (is_pb_mv_precision_active(cm, mbmi, bsize)) {
-    MB_MODE_INFO tmp_mbmi = *mbmi;
     const int down_ctx = av2_get_pb_mv_precision_down_context(cm, xd);
     const int mpp_flag_context = av2_get_mpp_flag_context(cm, xd);
-    set_precision_set(cm, xd, &tmp_mbmi, bsize);
-    set_most_probable_mv_precision(cm, &tmp_mbmi, bsize);
     const int mpp_flag =
-        (tmp_mbmi.pb_mv_precision == tmp_mbmi.most_probable_pb_mv_precision);
+        (mbmi->pb_mv_precision == mbmi->most_probable_pb_mv_precision);
     mode_cost +=
         mode_costs->pb_block_mv_mpp_flag_costs[mpp_flag_context][mpp_flag];
     if (!mpp_flag) {
-      const int down = av2_get_pb_mv_precision_index(&tmp_mbmi);
+      const int down = av2_get_pb_mv_precision_index(mbmi);
       if (down >= 0) {
         mode_cost +=
             mode_costs
-                ->pb_block_mv_precision_costs[down_ctx]
-                                             [tmp_mbmi.max_mv_precision -
-                                              MV_PRECISION_HALF_PEL][down];
+                ->pb_block_mv_precision_costs[down_ctx][mbmi->max_mv_precision -
+                                                        MV_PRECISION_HALF_PEL]
+                                             [down];
       }
     }
   }
@@ -664,8 +1477,46 @@ static int cost_inter_mode_nonrd(const AV2_COMMON *cm, MACROBLOCK *x,
   return mode_cost;
 }
 
+static AVM_INLINE int resolve_pred_mv_sad_nonrd(const AV2_COMP *cpi,
+                                                MACROBLOCK *x, BLOCK_SIZE bsize,
+                                                MV_REFERENCE_FRAME rf,
+                                                const struct buf_2d *pre_y,
+                                                FULLPEL_MV fmv) {
+  if (x->pred_mv_sad[rf] < 0) {
+    const uint16_t *const ref_y_ptr =
+        &pre_y->buf[pre_y->stride * fmv.row + fmv.col];
+    x->pred_mv_sad[rf] = (int)cpi->fn_ptr[bsize].sdf(
+        x->plane[0].src.buf, x->plane[0].src.stride, ref_y_ptr, pre_y->stride);
+  }
+  return x->pred_mv_sad[rf];
+}
+
+// Returns true when an inter candidate's zero-mean AC variance exceeds 1.25x
+// the current winner's SSE and its AC-modeled block RD is >= 1.5x worse (using
+// AC variance avoids false pruning on DC/illumination offsets).
+static AVM_INLINE bool should_prune_inter_ac_var_nonrd(
+    const AV2_COMP *cpi, const MACROBLOCK *x, BLOCK_SIZE bsize,
+    unsigned int pred_var, int64_t sse, int base_rate, int model_rate,
+    int64_t model_dist, int64_t best_blk_rd, int64_t best_y_sse) {
+  if (best_blk_rd >= (INT64_MAX >> 1) || best_y_sse >= (INT64_MAX >> 1)) {
+    return false;
+  }
+  const int64_t ac_var = AVMMIN((int64_t)pred_var, sse);
+  if ((ac_var << 4) <= (best_y_sse + (best_y_sse >> 2))) return false;
+  int v_rate = model_rate;
+  int64_t v_dist = model_dist;
+  if (v_rate < 0 || ac_var < sse) {
+    const int num_pels = block_size_wide[bsize] * block_size_high[bsize];
+    model_rd_from_sse(cpi, x, bsize, AVM_PLANE_Y, ac_var, num_pels, &v_rate,
+                      &v_dist);
+  }
+  return RDCOST(x->rdmult, base_rate + v_rate, v_dist) >=
+         (best_blk_rd + (best_blk_rd >> 1));
+}
+
 static bool combined_motion_search(const AV2_COMP *cpi, MACROBLOCK *x,
                                    BLOCK_SIZE bsize, bool block_has_color,
+                                   bool is_primary_ref, FULLPEL_MV pred_sad_fmv,
                                    int_mv *tmp_mv, int *rate_mv) {
   const AV2_COMMON *const cm = &cpi->common;
   MACROBLOCKD *const xd = &x->e_mbd;
@@ -718,12 +1569,15 @@ static bool combined_motion_search(const AV2_COMP *cpi, MACROBLOCK *x,
   const MV_REFERENCE_FRAME rf0 = mbmi->ref_frame[0];
   const int num_pels = block_size_wide[bsize] * block_size_high[bsize];
   if (!is_screen_content_nonrd(cpi) && !cm->seq_params.enable_flex_mvres &&
-      !cpi->rc.high_source_sad && !block_has_color &&
-      x->source_sad_level < kHighSad && x->pred_mv_sad[rf0] < INT_MAX &&
-      x->pred_mv_sad[rf0] <= (num_pels << 4)) {
-    av2_set_mv_search_method(&full_ms_params,
-                             cpi->mv_search_params.search_site_cfg[SS_CFG_SRC],
-                             FAST_DIAMOND);
+      !cpi->rc.high_source_sad && (!block_has_color || !is_primary_ref) &&
+      x->source_sad_level < kHighSad && x->pred_mv_sad[rf0] < INT_MAX) {
+    const int pred_sad = resolve_pred_mv_sad_nonrd(
+        cpi, x, bsize, rf0, &xd->plane[AVM_PLANE_Y].pre[0], pred_sad_fmv);
+    if (pred_sad <= (num_pels << 4)) {
+      av2_set_mv_search_method(
+          &full_ms_params, cpi->mv_search_params.search_site_cfg[SS_CFG_SRC],
+          FAST_DIAMOND);
+    }
   }
 
   FULLPEL_MV best_full_mv;
@@ -744,8 +1598,7 @@ static bool combined_motion_search(const AV2_COMP *cpi, MACROBLOCK *x,
                                     cost_list);
   // Keep 1/8-pel refinement only on <= 16x16 blocks when enabled (screen
   // content already caps subpel_force_stop at QUARTER_PEL).
-  if (block_size_wide[bsize] * block_size_high[bsize] >= 32 * 32 &&
-      ms_params.forced_stop == EIGHTH_PEL) {
+  if (num_pels >= 32 * 32 && ms_params.forced_stop == EIGHTH_PEL) {
     ms_params.forced_stop = QUARTER_PEL;
   }
 
@@ -864,13 +1717,12 @@ static int set_default_interp_filter_nonrd(const AV2_COMMON *cm,
 // Note: for integer-pel single-ref MVs, pd->dst may alias a read-only reference
 // buffer on return; callers must not write through pd->dst and should restore
 // orig_dst_buf after luma Y RD evaluation.
-static void search_filter_ref_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
-                                    RD_STATS *this_rdc, unsigned int *pred_var,
-                                    BLOCK_SIZE bsize, bool allow_filter_search,
-                                    InterpFilter fallback_fltr,
-                                    bool block_has_color,
-                                    uint16_t *orig_dst_buf,
-                                    int orig_dst_stride) {
+static void search_filter_ref_nonrd(
+    const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *this_rdc,
+    unsigned int *pred_var, BLOCK_SIZE bsize, bool allow_filter_search,
+    InterpFilter fallback_fltr, bool block_has_color, uint16_t *orig_dst_buf,
+    int orig_dst_stride, int block_rate_base, int64_t best_blk_rd,
+    int64_t best_y_sse, int *model_rate_out, int64_t *model_dist_out) {
   const AV2_COMMON *const cm = &cpi->common;
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *const mbmi = xd->mi[0];
@@ -879,6 +1731,8 @@ static void search_filter_ref_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
   const int bw = block_size_wide[bsize];
   const int bh = block_size_high[bsize];
   const InterpFilter frame_filter = cm->features.interp_filter;
+  *model_rate_out = -1;
+  *model_dist_out = 0;
 
   static const InterpFilter kFilters[3] = { EIGHTTAP_REGULAR, EIGHTTAP_SMOOTH,
                                             MULTITAP_SHARP };
@@ -943,6 +1797,8 @@ static void search_filter_ref_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
         int64_t dist_q = 0;
         model_rd_from_sse(cpi, x, bsize, AVM_PLANE_Y, sse, bw * bh, &rate_q,
                           &dist_q);
+        *model_rate_out = rate_q;
+        *model_dist_out = dist_q;
         int64_t best_rd = INT64_MAX;
         for (int i = 0; i < num_fltrs; ++i) {
           mbmi->interp_fltr = kFilters[i];
@@ -973,10 +1829,15 @@ static void search_filter_ref_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
   int64_t best_sse = INT64_MAX;
   unsigned int best_var = 0;
   int64_t best_rd = INT64_MAX;
+  int best_model_rate = -1;
+  int64_t best_model_dist = 0;
   int64_t sse_reg = 0;
-  int64_t sse_sm = 0;
+  int64_t sse_sm = INT64_MAX;
   bool best_in_tmp = false;
   const bool is_scr = is_screen_content_nonrd(cpi);
+
+  const int fltr_ctx = av2_get_pred_context_switchable_interp(xd);
+  const int *const fltr_costs = x->mode_costs.switchable_interp_costs[fltr_ctx];
 
   for (int i = 0; i < 3; ++i) {
     // Prune MULTITAP_SHARP on screen content (where force_multitap_sharp
@@ -989,7 +1850,13 @@ static void search_filter_ref_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
       break;
     }
     mbmi->interp_fltr = kFilters[i];
-    const int rs = av2_get_switchable_rate(x, xd, frame_filter);
+    const int rs = SWITCHABLE_INTERP_RATE_FACTOR * fltr_costs[kFilters[i]];
+    if (i > 0 &&
+        (RDCOST(x->rdmult, rs, 0) >= best_rd ||
+         (best_blk_rd < INT64_MAX &&
+          RDCOST(x->rdmult, block_rate_base + rs, 0) >= best_blk_rd))) {
+      continue;
+    }
     // Ping-pong between orig_dst_buf and tmp_pred_buf to avoid intermediate
     // row-by-row copies.
     const bool write_to_tmp = (i > 0) && !best_in_tmp;
@@ -1019,7 +1886,15 @@ static void search_filter_ref_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
       best_rs = rs;
       best_sse = sse;
       best_var = var_u;
+      best_model_rate = rate_q;
+      best_model_dist = dist_q;
       best_in_tmp = write_to_tmp;
+    }
+    if (i == 0 && cpi->sf.rt_sf.nonrd_prune_inter_ac_var &&
+        should_prune_inter_ac_var_nonrd(cpi, x, bsize, var_u, sse,
+                                        block_rate_base + rs, rate_q, dist_q,
+                                        best_blk_rd, best_y_sse)) {
+      break;
     }
   }
 
@@ -1034,6 +1909,8 @@ static void search_filter_ref_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
   pd->dst.stride = orig_dst_stride;
   mbmi->interp_fltr = best_fltr;
   *pred_var = best_var;
+  *model_rate_out = best_model_rate;
+  *model_dist_out = best_model_dist;
   this_rdc->sse = best_sse;
   this_rdc->dist = best_sse << 4;
   this_rdc->rate = best_rs;
@@ -1077,13 +1954,13 @@ static void model_rd_uv_plane_nonrd(const MACROBLOCK *x, int plane,
 // evaluation on this block.
 static void set_color_sensitivity_nonrd(
     const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
-    MV_REFERENCE_FRAME rf0, int y_sad,
+    MV_REFERENCE_FRAME rf0,
     const struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE],
-    uint8_t out_sens[2]) {
+    const FULLPEL_MV pred_sad_fmv[INTER_REFS_PER_FRAME], uint8_t out_sens[2]) {
   const AV2_COMMON *const cm = &cpi->common;
   const MACROBLOCKD *const xd = &x->e_mbd;
   if (rf0 < 0 || rf0 >= INTER_REFS_PER_FRAME ||
-      !is_inter_ref_frame(x->vbp_ref_frame) || y_sad == INT_MAX) {
+      !is_inter_ref_frame(x->vbp_ref_frame) || x->pred_mv_sad[rf0] == INT_MAX) {
     out_sens[0] = 1;
     out_sens[1] = 1;
     return;
@@ -1092,6 +1969,13 @@ static void set_color_sensitivity_nonrd(
   const uint8_t *const sb_sens = is_vbp_ref
                                      ? x->color_sensitivity_sb_nonrd
                                      : x->color_sensitivity_sb_alt_nonrd[rf0];
+  if (sb_sens[0] != 2 && sb_sens[1] != 2) {
+    out_sens[0] = sb_sens[0];
+    out_sens[1] = sb_sens[1];
+    return;
+  }
+  const int y_sad = resolve_pred_mv_sad_nonrd(
+      cpi, x, bsize, rf0, &yv12_mb[rf0][0], pred_sad_fmv[rf0]);
   const bool ref_is_scaled =
       av2_is_scaled(get_ref_scale_factors_const(cm, rf0));
   const int factor = (bsize >= BLOCK_32X32) ? 2 : 3;
@@ -1136,7 +2020,7 @@ static void compute_sym_color_sensitivity_nonrd(
     const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
     const int *active_refs, int num_active_refs, const bool *ref_mv_ready,
     const struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE],
-    uint8_t out_sens[2]) {
+    const FULLPEL_MV pred_sad_fmv[INTER_REFS_PER_FRAME], uint8_t out_sens[2]) {
   uint8_t agg[2] = { 0, 0 };
   MV_REFERENCE_FRAME refine_rf[2] = { NONE_FRAME, NONE_FRAME };
   for (int r = 0; r < num_active_refs; ++r) {
@@ -1170,18 +2054,18 @@ static void compute_sym_color_sensitivity_nonrd(
     if (!refined_ready[rf]) {
       refined[rf][0] = 1;
       refined[rf][1] = 1;
-      set_color_sensitivity_nonrd(cpi, x, bsize, rf, x->pred_mv_sad[rf],
-                                  yv12_mb, refined[rf]);
+      set_color_sensitivity_nonrd(cpi, x, bsize, rf, yv12_mb, pred_sad_fmv,
+                                  refined[rf]);
       refined_ready[rf] = true;
     }
     out_sens[p] = refined[rf][p];
   }
 }
 
-static void block_uvrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
-                             const PICK_MODE_CONTEXT *ctx,
-                             RD_STATS *this_rdc_uv, int *skippable_uv,
-                             BLOCK_SIZE bsize, bool use_color_sens) {
+static void block_uvrd_nonrd_thresh(const AV2_COMP *cpi, MACROBLOCK *x,
+                                    RD_STATS *this_rdc_uv, int *skippable_uv,
+                                    BLOCK_SIZE bsize, bool use_color_sens,
+                                    int64_t uv_rd_thresh) {
   const AV2_COMMON *const cm = &cpi->common;
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *const mbmi = xd->mi[0];
@@ -1191,10 +2075,6 @@ static void block_uvrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
   *skippable_uv = 1;
   if (num_planes <= 1 || !xd->is_chroma_ref || xd->tree_type == LUMA_PART) {
     return;
-  }
-
-  for (int i = 0; i < ctx->num_4x4_blk_chroma; ++i) {
-    xd->cctx_type_map[i] = CCTX_NONE;
   }
 
   const bool is_inter = is_inter_block(mbmi, xd->tree_type);
@@ -1287,15 +2167,20 @@ static void block_uvrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
     }
 
     *skippable_uv = *skippable_uv && plane_skip;
-    const int num_4x4_blk_uv =
-        AVMMAX(mi_size_wide[bs] * mi_size_high[bs], ctx->num_4x4_blk_chroma);
-    for (int i = 0; i < num_4x4_blk_uv; ++i) {
-      set_blk_skip(x->txfm_search_info.blk_skip[plane], i, 0);
-    }
 
     total_rate += plane_rate;
     total_dist += plane_dist;
     total_sse += sse << 4;
+
+    if (plane == AVM_PLANE_U && uv_rd_thresh < INT64_MAX) {
+      const int64_t u_rd = RDCOST(x->rdmult, total_rate, total_dist);
+      const int64_t u_min_rd =
+          lossless ? u_rd : AVMMIN(u_rd, RDCOST(x->rdmult, 0, total_sse));
+      if (u_min_rd >= uv_rd_thresh) {
+        this_rdc_uv->rdcost = INT64_MAX;
+        return;
+      }
+    }
   }
 
   // Skip the chroma residual when coding it does not pay off, except in
@@ -1312,6 +2197,13 @@ static void block_uvrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
   this_rdc_uv->dist = total_dist;
   this_rdc_uv->sse = total_sse;
   this_rdc_uv->skip_txfm = *skippable_uv;
+}
+
+static void block_uvrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
+                             RD_STATS *this_rdc_uv, int *skippable_uv,
+                             BLOCK_SIZE bsize, bool use_color_sens) {
+  block_uvrd_nonrd_thresh(cpi, x, this_rdc_uv, skippable_uv, bsize,
+                          use_color_sens, INT64_MAX);
 }
 
 // Combines the luma and chroma RD estimates of an inter/IntraBC mode into the
@@ -1431,16 +2323,34 @@ static void evaluate_intra_modes_nonrd(
   const int max_blocks_high = max_block_high(xd, bsize, AVM_PLANE_Y);
 
   init_mbmi_nonrd(mbmi, DC_PRED, INTRA_FRAME, NONE_FRAME, cm, xd);
-  set_tx_partition_nonrd(
-      xd, mbmi, bsize, TX_PARTITION_NONE,
-      xd->lossless[mbmi->segment_id] ? TX_4X4 : max_txsize_rect_lookup[bsize]);
+  set_tx_partition_nonrd(xd, mbmi, bsize, intra_partition, unsplit_tx_size);
   get_y_intra_mode_set(mbmi, xd);
+
+  // Locate all candidate intra modes (angle_delta == 0) in a single scan over
+  // mbmi->y_intra_mode_list.
+  int mode_list_idx[NUM_INTRA_MODES_NONRD];
+  for (int i = 0; i < NUM_INTRA_MODES_NONRD; ++i) mode_list_idx[i] = -1;
+  int remaining_modes = NUM_INTRA_MODES_NONRD;
+  for (int list_idx = 0; list_idx < LUMA_MODE_COUNT && remaining_modes > 0;
+       ++list_idx) {
+    mbmi->joint_y_mode_delta_angle = mbmi->y_intra_mode_list[list_idx];
+    av2_set_y_mode_and_delta_angle(mbmi->joint_y_mode_delta_angle, mbmi);
+    if (mbmi->angle_delta[PLANE_TYPE_Y] != 0) continue;
+    for (int i = 0; i < NUM_INTRA_MODES_NONRD; ++i) {
+      if (mode_list_idx[i] < 0 && mbmi->mode == kIntraModesNonRd[i]) {
+        mode_list_idx[i] = list_idx;
+        --remaining_modes;
+        break;
+      }
+    }
+  }
 
   const int y_ctx = get_y_mode_idx_ctx(xd);
   const bool allow_smooth = cpi->oxcf.intra_mode_cfg.enable_smooth_intra &&
                             !sf->intra_sf.disable_smooth_intra;
   const bool has_chroma =
       av2_num_planes(cm) > 1 && xd->is_chroma_ref && xd->tree_type != LUMA_PART;
+  const int num_planes = av2_num_planes(cm);
 
   for (int m_idx = 0; m_idx < NUM_INTRA_MODES_NONRD; ++m_idx) {
     const PREDICTION_MODE target_mode = kIntraModesNonRd[m_idx];
@@ -1458,18 +2368,13 @@ static void evaluate_intra_modes_nonrd(
       continue;
     }
 
-    // Locate target_mode (with angle_delta == 0) in mbmi->y_intra_mode_list.
-    int found_mode_idx = -1;
-    for (int list_idx = 0; list_idx < LUMA_MODE_COUNT; ++list_idx) {
-      mbmi->y_mode_idx = list_idx;
-      mbmi->joint_y_mode_delta_angle = mbmi->y_intra_mode_list[list_idx];
-      av2_set_y_mode_and_delta_angle(mbmi->joint_y_mode_delta_angle, mbmi);
-      if (mbmi->mode == target_mode && mbmi->angle_delta[PLANE_TYPE_Y] == 0) {
-        found_mode_idx = list_idx;
-        break;
-      }
-    }
+    const int found_mode_idx = mode_list_idx[m_idx];
     if (found_mode_idx < 0) continue;
+
+    mbmi->mode = target_mode;
+    mbmi->y_mode_idx = found_mode_idx;
+    mbmi->joint_y_mode_delta_angle = mbmi->y_intra_mode_list[found_mode_idx];
+    mbmi->angle_delta[PLANE_TYPE_Y] = 0;
 
     const int max_fsc =
         (is_screen && cm->seq_params.enable_fsc &&
@@ -1484,43 +2389,41 @@ static void evaluate_intra_modes_nonrd(
     RD_STATS cached_rdc_uv;
     av2_init_rd_stats(&cached_rdc_uv);
 
+    // Mode signaling cost (independent of fsc_y).
+    int mode_set_index = found_mode_idx < FIRST_MODE_COUNT ? 0 : 1;
+    mode_set_index += ((found_mode_idx - FIRST_MODE_COUNT) / SECOND_MODE_COUNT);
+    int base_mode_cost = mode_costs->y_primary_flag_cost[mode_set_index];
+    if (found_mode_idx < FIRST_MODE_COUNT) {
+      const int mode_set_low =
+          AVMMIN(found_mode_idx, LUMA_INTRA_MODE_INDEX_COUNT - 1);
+      base_mode_cost += mode_costs->y_mode_idx_costs[y_ctx][mode_set_low];
+      if (mode_set_low == (LUMA_INTRA_MODE_INDEX_COUNT - 1)) {
+        base_mode_cost +=
+            mode_costs
+                ->y_mode_idx_offset_costs[y_ctx][found_mode_idx - mode_set_low];
+      }
+    } else {
+      base_mode_cost += av2_cost_literal(4);
+    }
+    if (cm->seq_params.enable_mrls && av2_is_directional_mode(target_mode)) {
+      const int mrl_ctx = get_mrl_index_ctx(xd->neighbors[0], xd->neighbors[1]);
+      base_mode_cost += mode_costs->mrl_index_cost[mrl_ctx][0];
+    }
+    base_mode_cost += (int)ref_cost_intra + no_skip_mode_cost;
+
     for (int fsc_y = 0; fsc_y < max_fsc; ++fsc_y) {
-      init_mbmi_nonrd(mbmi, target_mode, INTRA_FRAME, NONE_FRAME, cm, xd);
-      get_y_intra_mode_set(mbmi, xd);
+      mbmi->mode = target_mode;
       mbmi->y_mode_idx = found_mode_idx;
       mbmi->joint_y_mode_delta_angle = mbmi->y_intra_mode_list[found_mode_idx];
-      av2_set_y_mode_and_delta_angle(mbmi->joint_y_mode_delta_angle, mbmi);
+      mbmi->angle_delta[PLANE_TYPE_Y] = 0;
       mbmi->fsc_mode[PLANE_TYPE_Y] = fsc_y;
       mbmi->fsc_mode[PLANE_TYPE_UV] = 0;
-      set_tx_partition_nonrd(xd, mbmi, bsize, intra_partition, unsplit_tx_size);
-
-      get_uv_intra_mode_set(mbmi);
       mbmi->uv_mode = UV_DC_PRED;
-      mbmi->uv_mode_idx = av2_is_directional_mode(mbmi->mode) ? 1 : 0;
-
-      // Mode signaling cost (matching av2_handle_intra_mode).
-      int mode_set_index = found_mode_idx < FIRST_MODE_COUNT ? 0 : 1;
-      mode_set_index +=
-          ((found_mode_idx - FIRST_MODE_COUNT) / SECOND_MODE_COUNT);
-      int base_mode_cost = mode_costs->y_primary_flag_cost[mode_set_index];
-      if (found_mode_idx < FIRST_MODE_COUNT) {
-        const int mode_set_low =
-            AVMMIN(found_mode_idx, LUMA_INTRA_MODE_INDEX_COUNT - 1);
-        base_mode_cost += mode_costs->y_mode_idx_costs[y_ctx][mode_set_low];
-        if (mode_set_low == (LUMA_INTRA_MODE_INDEX_COUNT - 1)) {
-          base_mode_cost +=
-              mode_costs->y_mode_idx_offset_costs[y_ctx][found_mode_idx -
-                                                         mode_set_low];
-        }
-      } else {
-        base_mode_cost += av2_cost_literal(4);
-      }
-      if (cm->seq_params.enable_mrls && av2_is_directional_mode(mbmi->mode)) {
-        const int mrl_ctx =
-            get_mrl_index_ctx(xd->neighbors[0], xd->neighbors[1]);
-        base_mode_cost += mode_costs->mrl_index_cost[mrl_ctx][0];
-      }
-      base_mode_cost += (int)ref_cost_intra + no_skip_mode_cost;
+      mbmi->uv_mode_idx = av2_is_directional_mode(target_mode) ? 1 : 0;
+      mbmi->angle_delta[PLANE_TYPE_UV] = 0;
+      mbmi->cfl_idx = 0;
+      mbmi->cfl_alpha_idx = 0;
+      mbmi->cfl_alpha_signs = 0;
 
       // In inter frames, intra_cost_penalty applies to all intra modes
       // (including DC_PRED).
@@ -1547,21 +2450,23 @@ static void evaluate_intra_modes_nonrd(
           (fsc_y && !lossless) ? IDTX : DCT_DCT;
       RD_STATS this_rdc_y;
       int is_skippable_y = 0;
-      av2_block_yrd(cpi, x, &this_rdc_y, &is_skippable_y, bsize, yrd_tx_size,
-                    intra_tx_type);
-      if (RDCOST(x->rdmult, mode_cost_y + this_rdc_y.rate, this_rdc_y.dist) >=
-          best_rdc->rdcost) {
+      av2_block_yrd_nonrd(cpi, x, &this_rdc_y, &is_skippable_y, bsize,
+                          yrd_tx_size, intra_tx_type, mode_cost_y,
+                          best_rdc->rdcost, /*known_sse=*/-1);
+      const int64_t y_rd =
+          (this_rdc_y.rdcost == INT64_MAX)
+              ? INT64_MAX
+              : RDCOST(x->rdmult, mode_cost_y + this_rdc_y.rate,
+                       this_rdc_y.dist);
+      if (y_rd >= best_rdc->rdcost) {
         continue;
-      }
-      for (int i = 0; i < ctx->num_4x4_blk; ++i) {
-        set_blk_skip(x->txfm_search_info.blk_skip[AVM_PLANE_Y], i, 0);
-        xd->tx_type_map[i] = MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(intra_tx_type);
       }
 
       // Evaluate UV_DC_PRED and (on intra frames or screen blocks) the chroma
       // mode matching target_mode, caching the winner across fsc_y = 0..1.
       if (!uv_evaluated) {
         if (has_chroma) {
+          get_uv_intra_mode_set(mbmi);
           const CFL_ALLOWED_TYPE cfl_or_mhccp =
               is_cfl_allowed(cm->seq_params.enable_cfl_intra, xd) ||
               is_mhccp_allowed(cm, xd);
@@ -1578,19 +2483,37 @@ static void evaluate_intra_modes_nonrd(
             uv_indices[1] = av2_is_directional_mode(target_mode) ? 0 : 1;
             num_uv_modes = 2;
           }
+          const bool can_prune_uv = (max_fsc == 1 || fsc_y == max_fsc - 1) &&
+                                    best_rdc->rdcost < INT64_MAX;
           int64_t best_uv_rd = INT64_MAX;
           for (int u_idx = 0; u_idx < num_uv_modes; ++u_idx) {
             mbmi->uv_mode = uv_modes[u_idx];
             mbmi->uv_mode_idx = uv_indices[u_idx];
             mbmi->angle_delta[PLANE_TYPE_UV] = 0;
-            RD_STATS cand_rdc_uv;
-            int cand_skip_uv = 1;
-            block_uvrd_nonrd(cpi, x, ctx, &cand_rdc_uv, &cand_skip_uv, bsize,
-                             /*use_color_sens=*/false);
             const int cand_uv_cost =
                 dpcm_uv_extra + get_uv_mode_cost(mbmi, mode_costs, xd,
                                                  cfl_or_mhccp,
                                                  mbmi->uv_mode_idx);
+            int64_t uv_thresh = INT64_MAX;
+            if (can_prune_uv) {
+              const int64_t base_with_uv = RDCOST(
+                  x->rdmult, mode_cost_y + this_rdc_y.rate + cand_uv_cost,
+                  this_rdc_y.dist);
+              const int64_t rem = best_rdc->rdcost - base_with_uv;
+              if (rem <= -2) continue;
+              uv_thresh = rem + 2;
+            }
+            if (best_uv_rd < INT64_MAX) {
+              const int64_t rem_best =
+                  best_uv_rd - RDCOST(x->rdmult, cand_uv_cost, 0);
+              if (rem_best <= -2) continue;
+              uv_thresh = AVMMIN(uv_thresh, rem_best + 2);
+            }
+            RD_STATS cand_rdc_uv;
+            int cand_skip_uv = 1;
+            block_uvrd_nonrd_thresh(cpi, x, &cand_rdc_uv, &cand_skip_uv, bsize,
+                                    /*use_color_sens=*/false, uv_thresh);
+            if (cand_rdc_uv.rdcost == INT64_MAX) continue;
             const int64_t cand_uv_rd = RDCOST(
                 x->rdmult, cand_uv_cost + cand_rdc_uv.rate, cand_rdc_uv.dist);
             if (cand_uv_rd < best_uv_rd) {
@@ -1601,26 +2524,12 @@ static void evaluate_intra_modes_nonrd(
               cached_rdc_uv = cand_rdc_uv;
             }
           }
+          if (best_uv_rd == INT64_MAX) {
+            continue;
+          }
         }
         uv_evaluated = true;
       }
-
-      mbmi->uv_mode = cached_uv_mode;
-      mbmi->uv_mode_idx = cached_uv_mode_idx;
-      mbmi->angle_delta[PLANE_TYPE_UV] = 0;
-      for (int plane = AVM_PLANE_U; plane < av2_num_planes(cm); ++plane) {
-        for (int i = 0; i < ctx->num_4x4_blk_chroma; ++i) {
-          set_blk_skip(x->txfm_search_info.blk_skip[plane], i, 0);
-        }
-      }
-      for (int i = 0; i < ctx->num_4x4_blk_chroma; ++i) {
-        xd->cctx_type_map[i] = CCTX_NONE;
-      }
-
-      // Intra blocks are always coded with skip_txfm = 0.
-      mbmi->skip_txfm[0] = 0;
-      mbmi->skip_txfm[1] = 0;
-      x->txfm_search_info.skip_txfm = 0;
 
       RD_STATS this_rdc;
       this_rdc.rate = mode_cost_y + this_rdc_y.rate + cached_uv_mode_cost +
@@ -1631,6 +2540,22 @@ static void evaluate_intra_modes_nonrd(
       this_rdc.rdcost = RDCOST(x->rdmult, this_rdc.rate, this_rdc.dist);
 
       if (this_rdc.rdcost < best_rdc->rdcost) {
+        if (!has_chroma) get_uv_intra_mode_set(mbmi);
+        mbmi->uv_mode = cached_uv_mode;
+        mbmi->uv_mode_idx = cached_uv_mode_idx;
+        mbmi->angle_delta[PLANE_TYPE_UV] = 0;
+        // Intra blocks are always coded with skip_txfm = 0.
+        mbmi->skip_txfm[0] = 0;
+        mbmi->skip_txfm[1] = 0;
+        x->txfm_search_info.skip_txfm = 0;
+        for (int i = 0; i < ctx->num_4x4_blk; ++i) {
+          set_blk_skip(x->txfm_search_info.blk_skip[AVM_PLANE_Y], i, 0);
+          xd->tx_type_map[i] = MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(intra_tx_type);
+        }
+        reset_chroma_maps_nonrd(x->txfm_search_info.blk_skip[AVM_PLANE_U],
+                                x->txfm_search_info.blk_skip[AVM_PLANE_V],
+                                xd->cctx_type_map, num_planes,
+                                ctx->num_4x4_blk_chroma, 0);
         save_best_mode_context(cm, x, ctx, &this_rdc, /*this_skip=*/0, best_rdc,
                                best_mbmi, best_skip);
         if (best_y_rate_out != NULL) {
@@ -1721,7 +2646,7 @@ static void search_cfl_uv_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
 
   RD_STATS derived_uv;
   int derived_skip_uv = 1;
-  block_uvrd_nonrd(cpi, x, ctx, &derived_uv, &derived_skip_uv, bsize,
+  block_uvrd_nonrd(cpi, x, &derived_uv, &derived_skip_uv, bsize,
                    /*use_color_sens=*/false);
   const int derived_cost =
       base_cfl_cost + mode_costs->cfl_index_cost[CFL_DERIVED_ALPHA];
@@ -1820,7 +2745,7 @@ static void search_cfl_uv_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
             best_rdc->rdcost) {
           RD_STATS explicit_uv;
           int explicit_skip_uv = 1;
-          block_uvrd_nonrd(cpi, x, ctx, &explicit_uv, &explicit_skip_uv, bsize,
+          block_uvrd_nonrd(cpi, x, &explicit_uv, &explicit_skip_uv, bsize,
                            /*use_color_sens=*/false);
           for (int plane = AVM_PLANE_U; plane < av2_num_planes(cm); ++plane) {
             for (int i = 0; i < ctx->num_4x4_blk_chroma; ++i) {
@@ -2012,8 +2937,12 @@ static bool search_palette_luma_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
 
     RD_STATS rdc_uv;
     int skippable_uv = 1;
-    block_uvrd_nonrd(cpi, x, ctx, &rdc_uv, &skippable_uv, bsize,
+    block_uvrd_nonrd(cpi, x, &rdc_uv, &skippable_uv, bsize,
                      /*use_color_sens=*/false);
+    reset_chroma_maps_nonrd(x->txfm_search_info.blk_skip[AVM_PLANE_U],
+                            x->txfm_search_info.blk_skip[AVM_PLANE_V],
+                            xd->cctx_type_map, num_planes,
+                            ctx->num_4x4_blk_chroma, 0);
 
     int uv_mode_cost = 0;
     if (num_planes > 1 && xd->is_chroma_ref && xd->tree_type != LUMA_PART) {
@@ -2487,7 +3416,7 @@ static bool search_intrabc_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
 
       RD_STATS rdc_uv;
       int skippable_uv = 1;
-      block_uvrd_nonrd(cpi, x, ctx, &rdc_uv, &skippable_uv, bsize,
+      block_uvrd_nonrd(cpi, x, &rdc_uv, &skippable_uv, bsize,
                        /*use_color_sens=*/false);
 
       RD_STATS this_rdc;
@@ -2826,89 +3755,6 @@ static bool try_exact_zeromv_skip_nonrd(
   return true;
 }
 
-// Evaluates inter IDTX once on the winning non-skipped <= 16x16 luma inter
-// block for low-resolution camera content, charging the inter tx_type signaling
-// cost delta relative to DCT_DCT.
-static void try_winner_inter_idtx_nonrd(
-    const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
-    const struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE],
-    PICK_MODE_CONTEXT *ctx, RD_STATS *best_rdc, const MB_MODE_INFO *best_mbmi,
-    int best_y_rate, int64_t best_y_dist, int64_t best_y_sse) {
-  const AV2_COMMON *const cm = &cpi->common;
-  MACROBLOCKD *const xd = &x->e_mbd;
-  MB_MODE_INFO *const mbmi = xd->mi[0];
-  const TX_SIZE win_tx_size = best_mbmi->tx_size;
-  if (win_tx_size != TX_8X8 && win_tx_size != TX_16X16) {
-    return;
-  }
-  const TxSetType win_tx_set = av2_get_ext_tx_set_type(
-      win_tx_size, /*is_inter=*/1, cm->features.reduced_tx_set_used);
-  if (!av2_ext_tx_used[win_tx_set][IDTX]) {
-    return;
-  }
-
-  const MV_REFERENCE_FRAME win_rf0 = best_mbmi->ref_frame[0];
-  const MV_REFERENCE_FRAME win_rf1 = best_mbmi->ref_frame[1];
-  const bool win_is_comp = (win_rf1 >= 0 && win_rf1 < INTER_REFS_PER_FRAME);
-  *mbmi = *best_mbmi;
-  set_ref_ptrs(cm, xd, win_rf0, win_rf1);
-  xd->plane[AVM_PLANE_Y].pre[0] = yv12_mb[win_rf0][AVM_PLANE_Y];
-  if (win_is_comp) {
-    xd->plane[AVM_PLANE_Y].pre[1] = yv12_mb[win_rf1][AVM_PLANE_Y];
-  }
-  av2_enc_build_inter_predictor(cm, xd, xd->mi_row, xd->mi_col, NULL, bsize,
-                                AVM_PLANE_Y, AVM_PLANE_Y, x->tip_unit_hooks);
-
-  RD_STATS idtx_rdc_y;
-  int idtx_skip_y = 0;
-  av2_block_yrd(cpi, x, &idtx_rdc_y, &idtx_skip_y, bsize, win_tx_size, IDTX);
-  if (idtx_skip_y) {
-    return;
-  }
-
-  // Use nominal eob=8 so get_lp2tx_ctx() selects the middle context
-  // (eob_tx_ctx = 0) for both 8x8 and 16x16; note that 8 > 3 also includes the
-  // secondary tx_type flag cost on 16x16 DCT_DCT when xd->enable_ist is set.
-  const TX_TYPE dct_tx = MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(DCT_DCT);
-  const TX_TYPE idtx_tx = MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(IDTX);
-  const int dct_tc =
-      get_tx_type_cost(x, xd, AVM_PLANE_Y, win_tx_size, dct_tx,
-                       cm->features.reduced_tx_set_used, /*eob=*/8,
-                       /*bob_code=*/0, /*is_fsc=*/0);
-  const int idtx_tc =
-      get_tx_type_cost(x, xd, AVM_PLANE_Y, win_tx_size, idtx_tx,
-                       cm->features.reduced_tx_set_used, /*eob=*/8,
-                       /*bob_code=*/0, /*is_fsc=*/0);
-  const int tx_w_mi = tx_size_wide_unit[win_tx_size];
-  const int tx_h_mi = tx_size_high_unit[win_tx_size];
-  const int bw_mi = mi_size_wide[bsize];
-  const int bh_mi = mi_size_high[bsize];
-  int num_idtx_blks = 0;
-  for (int r = 0; r < bh_mi; r += tx_h_mi) {
-    for (int c = 0; c < bw_mi; c += tx_w_mi) {
-      if (!is_blk_skip(x->txfm_search_info.blk_skip[AVM_PLANE_Y],
-                       r * bw_mi + c)) {
-        ++num_idtx_blks;
-      }
-    }
-  }
-  const int extra_tc = AVMMAX(0, idtx_tc - dct_tc) * num_idtx_blks;
-  if (RDCOST(x->rdmult, idtx_rdc_y.rate + extra_tc, idtx_rdc_y.dist) <
-      RDCOST(x->rdmult, best_y_rate, best_y_dist)) {
-    best_rdc->rate = best_rdc->rate - best_y_rate + idtx_rdc_y.rate + extra_tc;
-    best_rdc->dist = best_rdc->dist - best_y_dist + idtx_rdc_y.dist;
-    best_rdc->sse = best_rdc->sse - best_y_sse + idtx_rdc_y.sse;
-    best_rdc->rdcost = RDCOST(x->rdmult, best_rdc->rate, best_rdc->dist);
-    for (int i = 0; i < ctx->num_4x4_blk; ++i) {
-      const int sub_skip =
-          is_blk_skip(x->txfm_search_info.blk_skip[AVM_PLANE_Y], i);
-      set_blk_skip(ctx->blk_skip[AVM_PLANE_Y], i, sub_skip);
-      ctx->tx_type_map[i] =
-          MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(sub_skip ? DCT_DCT : IDTX);
-    }
-  }
-}
-
 // Checks whether a skipped single-reference 4:2:0 >= 32x32 inter block contains
 // an 8x8 chroma area whose prediction SSE exceeds the non-RD chroma threshold.
 // Whole-block UV RD modeling can dilute localized chroma details and mark
@@ -2979,15 +3825,20 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
 
   av2_collect_neighbors_ref_counts(xd);
 
-  unsigned int ref_costs_single[SINGLE_REF_FRAMES];
-  unsigned int ref_costs_comp[MAX_COMPOUND_REF_INDEX][MAX_COMPOUND_REF_INDEX];
-  estimate_ref_frame_costs_nonrd(cm, xd, mode_costs, mbmi->segment_id,
-                                 ref_costs_single, ref_costs_comp);
-  const int *const comp_inter_cost =
-      mode_costs->comp_inter_cost[av2_get_reference_mode_context(cm, xd)];
+  const int bw_px = block_size_wide[bsize];
+  const int bh_px = block_size_high[bsize];
+  const int64_t num_pels = (int64_t)bw_px * bh_px;
   const bool comp_ref_allowed =
       is_comp_ref_allowed(bsize) &&
       cm->current_frame.reference_mode != SINGLE_REFERENCE;
+
+  unsigned int ref_costs_single[SINGLE_REF_FRAMES];
+  unsigned int ref_costs_comp[MAX_COMPOUND_REF_INDEX][MAX_COMPOUND_REF_INDEX];
+  estimate_ref_frame_costs_nonrd(
+      cm, xd, mode_costs, mbmi->segment_id, ref_costs_single,
+      (comp_ref_allowed && num_pels >= 16 * 16) ? ref_costs_comp : NULL);
+  const int *const comp_inter_cost =
+      mode_costs->comp_inter_cost[av2_get_reference_mode_context(cm, xd)];
   const bool reference_mode_select =
       (cm->current_frame.reference_mode == REFERENCE_MODE_SELECT);
   const int skip_mode_ctx = av2_get_skip_mode_context(xd);
@@ -3014,9 +3865,6 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
         cpi, &x->plane[0].src, bsize, xd->bd);
   }
 
-  const int64_t num_pels =
-      (int64_t)block_size_wide[bsize] * block_size_high[bsize];
-
   // Identify available inter reference frames (ranked 0 .. num_total_refs - 1).
   int active_refs[INTER_REFS_PER_FRAME];
   int num_active_refs = 0;
@@ -3025,7 +3873,7 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
   int_mv frame_mv[MB_MODE_COUNT][INTER_REFS_PER_FRAME];
   struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE];
   bool ref_mv_ready[INTER_REFS_PER_FRAME] = { false };
-  memset(frame_mv, 0, sizeof(frame_mv));
+  FULLPEL_MV pred_sad_fmv[INTER_REFS_PER_FRAME] = { { 0, 0 } };
 
   for (int rf = 0;
        rf < cm->ref_frames_info.num_total_refs && rf < INTER_REFS_PER_FRAME &&
@@ -3089,7 +3937,7 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
   if (num_active_refs > 0) {
     const int rf0 = active_refs[0];
     av2_find_best_ref_mvs_from_stack(x, cm, cpi, mbmi, rf0, frame_mv, yv12_mb,
-                                     bsize);
+                                     bsize, &pred_sad_fmv[rf0]);
     ref_mv_ready[rf0] = true;
   }
 
@@ -3174,10 +4022,16 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
   const int64_t newmv_skip_dist_thresh =
       is_screen ? 0 : (base_skip_dist_thresh >> 2);
   // dequant_QTX is scaled in Q6 (QUANT_TABLE_BITS = 3 on top of Q3), and
-  // filter_rdc.sse is normalized to the 8-bit domain by vf: shift by
-  // (bd - 8) + 7 + QUANT_TABLE_BITS so norm_q = qstep / 16.
+  // filter_rdc.sse is normalized to the 8-bit domain by vf. For Hadamard
+  // transform blocks (8x8/16x16/32x32), Parseval's identity guarantees eob == 0
+  // under av2_highbd_quantize_fp whenever SSE < (min_dequant >> (bd - 8 + 4 +
+  // QUANT_TABLE_BITS))^2. Keep the conservative shift for non-Hadamard
+  // fallback.
   const int64_t min_dequant = AVMMIN(x->plane[AVM_PLANE_Y].dequant_QTX[0],
                                      x->plane[AVM_PLANE_Y].dequant_QTX[1]);
+  const int64_t had_norm_q = AVMMAX(
+      (int64_t)0, (min_dequant >> ((xd->bd - 8) + 4 + QUANT_TABLE_BITS)) - 1);
+  const int64_t had_zero_sse_thresh = had_norm_q * had_norm_q;
   const int64_t norm_q = min_dequant >> ((xd->bd - 8) + 7 + QUANT_TABLE_BITS);
   const int64_t yrd_zero_sse_thresh = norm_q * norm_q;
 
@@ -3192,13 +4046,14 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
   int best_skip = 0;
   int best_skip_y = 0;
   int best_rate_mode = 0;
-  int best_skip_ctx = 0;
-  int best_y_rate = 0;
   int64_t best_y_dist = 0;
   int64_t best_y_sse = 0;
   int best_uv_rate = 0;
   bool best_unchecked_uv = false;
   bool best_early_term = false;
+  PRIMARY_TX_TYPE best_tx_type_y = DCT_DCT;
+  TX_PARTITION_TYPE best_tx_partition = TX_PARTITION_NONE;
+  bool best_keep_subblk_skip_y = false;
   bool comp_mv_refs_ready[MODE_CTX_REF_FRAMES] = { false };
   uint8_t ref_color_sens[INTER_REFS_PER_FRAME][2] = { { 0 } };
   bool ref_color_sens_ready[INTER_REFS_PER_FRAME] = { false };
@@ -3216,9 +4071,21 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
   if (use_sym_color_sens && num_active_refs > 0) {
     compute_sym_color_sensitivity_nonrd(cpi, x, bsize, active_refs,
                                         num_active_refs, ref_mv_ready, yv12_mb,
-                                        sym_uv_sens);
+                                        pred_sad_fmv, sym_uv_sens);
     block_has_color = (sym_uv_sens[0] != 0 || sym_uv_sens[1] != 0);
   }
+
+  // Hoist block-constant inter MB_MODE_INFO fields, skip context, and 64x64 TX
+  // unit count outside the candidate loop.
+  if (num_candidates > 0) {
+    init_mbmi_nonrd(mbmi, candidates[0].mode, candidates[0].rf0,
+                    candidates[0].rf1, cm, xd);
+  }
+  const int skip_ctx = av2_get_skip_txfm_context(xd);
+  const int min_skip_cost = AVMMIN(mode_costs->skip_txfm_cost[skip_ctx][0],
+                                   mode_costs->skip_txfm_cost[skip_ctx][1]);
+  const int num_tx_units =
+      signal_tx_partition ? count_64x64_tx_units_nonrd(xd, bsize) : 0;
 
   InterpFilter best_pri_fltr =
       av2_unswitchable_filter(cm->features.interp_filter);
@@ -3297,14 +4164,24 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
       continue;
     }
 
+    const int ref_base_rate =
+        (is_comp ? (int)ref_costs_comp[rf0][rf1] : (int)ref_costs_single[rf0]) +
+        no_skip_mode_cost +
+        (reference_mode_select ? comp_inter_cost[is_comp] : 0);
+    if (best_rdc.rdcost < INT64_MAX &&
+        RDCOST(x->rdmult, ref_base_rate + min_skip_cost, 0) >=
+            best_rdc.rdcost) {
+      continue;
+    }
+
     if (!ref_mv_ready[rf0]) {
       av2_find_best_ref_mvs_from_stack(x, cm, cpi, mbmi, rf0, frame_mv, yv12_mb,
-                                       bsize);
+                                       bsize, &pred_sad_fmv[rf0]);
       ref_mv_ready[rf0] = true;
     }
     if (is_comp && !ref_mv_ready[rf1]) {
       av2_find_best_ref_mvs_from_stack(x, cm, cpi, mbmi, rf1, frame_mv, yv12_mb,
-                                       bsize);
+                                       bsize, &pred_sad_fmv[rf1]);
       ref_mv_ready[rf1] = true;
     }
 
@@ -3334,8 +4211,49 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
       continue;
     }
 
-    init_mbmi_nonrd(mbmi, this_mode, rf0, rf1, cm, xd);
+    mbmi->mode = this_mode;
+    mbmi->ref_frame[0] = rf0;
+    mbmi->ref_frame[1] = rf1;
     mbmi->ref_mv_idx[0] = drl_idx;
+    mbmi->mv[0].as_int = 0;
+    mbmi->mv[1].as_int = 0;
+    mbmi->skip_mode = 0;
+    mbmi->refinemv_flag = get_default_refinemv_flag(cm, mbmi);
+    if (is_comp) {
+      const MV_REFERENCE_FRAME comp_rf = av2_ref_frame_type(mbmi->ref_frame);
+      if (!comp_mv_refs_ready[comp_rf]) {
+        mbmi_ext->mode_context[comp_rf] = 0;
+        mbmi_ext->ref_mv_count[comp_rf] = 0;
+        av2_find_mode_ctx(cm, xd, mbmi_ext->mode_context, comp_rf);
+        comp_mv_refs_ready[comp_rf] = true;
+      }
+    }
+
+    // Mode + ref + compound header rate is independent of MV and filter, so
+    // prune hopeless candidates before motion search and filter search.
+    const int16_t mode_ctx =
+        av2_mode_context_analyzer(mbmi_ext->mode_context, mbmi->ref_frame);
+    int rate_mode_base =
+        cost_inter_mode_nonrd(cm, x, mbmi, mode_ctx) + ref_base_rate;
+    if (is_comp &&
+        (!mbmi->refinemv_flag || !switchable_refinemv_flag(cm, mbmi))) {
+      const int masked_compound_used = is_any_masked_compound_used(bsize) &&
+                                       cm->seq_params.enable_masked_compound;
+      if (masked_compound_used) {
+        const int ctx_comp_group_idx = get_comp_group_idx_context(cm, xd);
+        rate_mode_base +=
+            mode_costs->comp_group_idx_cost[ctx_comp_group_idx][0];
+      }
+      if (cm->features.enable_cwp && is_cwp_allowed(mbmi)) {
+        rate_mode_base += av2_get_cwp_idx_cost(mbmi->cwp_idx, cm, x);
+      }
+    }
+    if (best_rdc.rdcost < INT64_MAX &&
+        RDCOST(x->rdmult, rate_mode_base + min_skip_cost, 0) >=
+            best_rdc.rdcost) {
+      continue;
+    }
+
     set_ref_ptrs(cm, xd, rf0, rf1);
     for (int i = 0; i < num_planes; ++i) {
       xd->plane[i].pre[0] = yv12_mb[rf0][i];
@@ -3348,8 +4266,9 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
     if (!is_comp) {
       if (this_mode == NEWMV) {
         int_mv tmp_mv = frame_mv[NEWMV][rf0];
-        if (!combined_motion_search(cpi, x, bsize, block_has_color, &tmp_mv,
-                                    &rate_mv)) {
+        if (!combined_motion_search(cpi, x, bsize, block_has_color,
+                                    rf0 == active_refs[0], pred_sad_fmv[rf0],
+                                    &tmp_mv, &rate_mv)) {
           continue;
         }
         if (best_rdc.rdcost < INT64_MAX &&
@@ -3359,6 +4278,11 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
               mbmi_ext->ref_mv_count[rf0] > 1 &&
               tmp_mv.as_int ==
                   mbmi_ext->ref_mv_stack[rf0][1].this_mv.as_int))) {
+          continue;
+        }
+        if (best_rdc.rdcost < INT64_MAX &&
+            RDCOST(x->rdmult, rate_mode_base + rate_mv + min_skip_cost, 0) >=
+                best_rdc.rdcost) {
           continue;
         }
         frame_mv[NEWMV][rf0] = tmp_mv;
@@ -3379,13 +4303,6 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
         }
       }
     } else {
-      const MV_REFERENCE_FRAME comp_rf = av2_ref_frame_type(mbmi->ref_frame);
-      if (!comp_mv_refs_ready[comp_rf]) {
-        mbmi_ext->mode_context[comp_rf] = 0;
-        mbmi_ext->ref_mv_count[comp_rf] = 0;
-        av2_find_mode_ctx(cm, xd, mbmi_ext->mode_context, comp_rf);
-        comp_mv_refs_ready[comp_rf] = true;
-      }
       if (this_mode == NEAR_NEARMV) {
         mbmi->mv[0] = frame_mv[NEARMV][rf0];
         mbmi->mv[1] = frame_mv[NEARMV][rf1];
@@ -3415,38 +4332,22 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
 
     RD_STATS filter_rdc;
     unsigned int pred_var = 0;
+    int filter_model_rate = -1;
+    int64_t filter_model_dist = 0;
     av2_init_rd_stats(&filter_rdc);
     const bool allow_filter_search =
         !is_comp && (rf0 == active_refs[0] || rf0 == x->vbp_ref_frame);
-    search_filter_ref_nonrd(cpi, x, &filter_rdc, &pred_var, bsize,
-                            allow_filter_search, best_pri_fltr, block_has_color,
-                            orig_dst_buf, orig_dst_stride);
+    search_filter_ref_nonrd(
+        cpi, x, &filter_rdc, &pred_var, bsize, allow_filter_search,
+        best_pri_fltr, block_has_color, orig_dst_buf, orig_dst_stride,
+        rate_mode_base + rate_mv + min_skip_cost, best_rdc.rdcost, best_y_sse,
+        &filter_model_rate, &filter_model_dist);
 
     if (!is_comp && this_mode == NEARMV) {
       x->pred_sse[rf0] = (unsigned int)filter_rdc.sse;
     }
 
-    const int16_t mode_ctx =
-        av2_mode_context_analyzer(mbmi_ext->mode_context, mbmi->ref_frame);
-    int rate_mode = cost_inter_mode_nonrd(cm, x, mbmi, mode_ctx) + rate_mv +
-                    filter_rdc.rate + no_skip_mode_cost;
-    rate_mode +=
-        is_comp ? (int)ref_costs_comp[rf0][rf1] : (int)ref_costs_single[rf0];
-    if (reference_mode_select) {
-      rate_mode += comp_inter_cost[is_comp];
-    }
-    if (is_comp &&
-        (!mbmi->refinemv_flag || !switchable_refinemv_flag(cm, mbmi))) {
-      const int masked_compound_used = is_any_masked_compound_used(bsize) &&
-                                       cm->seq_params.enable_masked_compound;
-      if (masked_compound_used) {
-        const int ctx_comp_group_idx = get_comp_group_idx_context(cm, xd);
-        rate_mode += mode_costs->comp_group_idx_cost[ctx_comp_group_idx][0];
-      }
-      if (cm->features.enable_cwp && is_cwp_allowed(mbmi)) {
-        rate_mode += av2_get_cwp_idx_cost(mbmi->cwp_idx, cm, x);
-      }
-    }
+    const int rate_mode = rate_mode_base + rate_mv + filter_rdc.rate;
 
     const TX_PARTITION_TYPE cand_tx_partition =
         (signal_tx_partition && sf->tx_sf.enable_tx_partition)
@@ -3461,18 +4362,34 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
     const TX_SIZE cand_yrd_tx_size =
         av2_clamp_yrd_tx_size_nonrd(cand_coded_tx_size, TX_16X16);
 
-    set_tx_partition_nonrd(xd, mbmi, bsize, TX_PARTITION_NONE, inter_tx_size);
-
-    const int skip_ctx = av2_get_skip_txfm_context(xd);
-    const int min_skip_cost = AVMMIN(mode_costs->skip_txfm_cost[skip_ctx][0],
-                                     mode_costs->skip_txfm_cost[skip_ctx][1]);
-    if (RDCOST(x->rdmult, rate_mode + min_skip_cost, 0) >= best_rdc.rdcost) {
+    const int base_rate_y = rate_mode + min_skip_cost;
+    if (RDCOST(x->rdmult, base_rate_y, 0) >= best_rdc.rdcost) {
       continue;
     }
 
+    const TxSetType cand_tx_set_type = av2_get_ext_tx_set_type(
+        cand_coded_tx_size, /*is_inter=*/1, cm->features.reduced_tx_set_used);
+    const bool allow_inter_idtx = is_screen && !lossless &&
+                                  !cpi->oxcf.txfm_cfg.use_inter_dct_only &&
+                                  av2_ext_tx_used[cand_tx_set_type][IDTX];
+
+    const bool cand_use_hadamard =
+        (cand_yrd_tx_size == TX_8X8 || cand_yrd_tx_size == TX_16X16 ||
+         cand_yrd_tx_size == TX_32X32) &&
+        bw_px >= tx_size_wide[cand_yrd_tx_size] &&
+        bh_px >= tx_size_high[cand_yrd_tx_size] &&
+        (bw_px & (tx_size_wide[cand_yrd_tx_size] - 1)) == 0 &&
+        (bh_px & (tx_size_high[cand_yrd_tx_size] - 1)) == 0;
+    const int64_t zero_sse_thr = (!is_screen && cand_use_hadamard)
+                                     ? had_zero_sse_thresh
+                                     : yrd_zero_sse_thresh;
+    const int64_t eff_sse = (xd->bd == 8 || !cand_use_hadamard)
+                                ? filter_rdc.sse
+                                : (filter_rdc.sse + 1);
+
     RD_STATS this_rdc_y;
     int is_skippable_y = 0;
-    if (!lossless && filter_rdc.sse < yrd_zero_sse_thresh) {
+    if (!lossless && eff_sse < zero_sse_thr) {
       av2_init_rd_stats(&this_rdc_y);
       this_rdc_y.sse = filter_rdc.sse << 4;
       this_rdc_y.dist = filter_rdc.sse << 4;
@@ -3480,29 +4397,50 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
       this_rdc_y.skip_txfm = 1;
       this_rdc_y.rdcost = RDCOST(x->rdmult, 0, this_rdc_y.dist);
       is_skippable_y = 1;
+    } else if (!lossless && !cand_use_hadamard && filter_model_rate >= 0) {
+      av2_init_rd_stats(&this_rdc_y);
+      this_rdc_y.rate = filter_model_rate;
+      this_rdc_y.dist = filter_model_dist;
+      this_rdc_y.sse = filter_rdc.sse << 4;
+      this_rdc_y.rdcost =
+          RDCOST(x->rdmult, filter_model_rate, filter_model_dist);
+      this_rdc_y.skip_txfm = (filter_model_rate == 0);
+      is_skippable_y = this_rdc_y.skip_txfm;
     } else {
-      av2_block_yrd(cpi, x, &this_rdc_y, &is_skippable_y, bsize,
-                    cand_yrd_tx_size, DCT_DCT);
+      if (sf->rt_sf.nonrd_prune_inter_ac_var && !lossless &&
+          cand_use_hadamard &&
+          should_prune_inter_ac_var_nonrd(cpi, x, bsize, pred_var,
+                                          filter_rdc.sse, base_rate_y,
+                                          filter_model_rate, filter_model_dist,
+                                          best_rdc.rdcost, best_y_sse)) {
+        continue;
+      }
+      const int64_t yrd_thresh =
+          (allow_inter_idtx && bw_px >= 8 && bh_px >= 8)
+              ? ((best_rdc.rdcost < (INT64_MAX >> 1)) ? (best_rdc.rdcost << 1)
+                                                      : INT64_MAX)
+              : best_rdc.rdcost;
+      av2_block_yrd_nonrd(cpi, x, &this_rdc_y, &is_skippable_y, bsize,
+                          cand_yrd_tx_size, DCT_DCT, base_rate_y, yrd_thresh,
+                          filter_rdc.sse);
+      if (this_rdc_y.rdcost == INT64_MAX) {
+        continue;
+      }
     }
 
     PRIMARY_TX_TYPE tx_type_y = DCT_DCT;
-    const TxSetType cand_tx_set_type = av2_get_ext_tx_set_type(
-        cand_coded_tx_size, /*is_inter=*/1, cm->features.reduced_tx_set_used);
-    const bool allow_inter_idtx = is_screen && !lossless &&
-                                  !cpi->oxcf.txfm_cfg.use_inter_dct_only &&
-                                  av2_ext_tx_used[cand_tx_set_type][IDTX];
-    if (allow_inter_idtx && !is_skippable_y && block_size_wide[bsize] >= 8 &&
-        block_size_high[bsize] >= 8) {
+    if (allow_inter_idtx && !is_skippable_y && bw_px >= 8 && bh_px >= 8) {
       const int64_t dct_y_rd =
-          RDCOST(x->rdmult, rate_mode + min_skip_cost + this_rdc_y.rate,
-                 this_rdc_y.dist);
+          RDCOST(x->rdmult, base_rate_y + this_rdc_y.rate, this_rdc_y.dist);
       if (best_rdc.rdcost == INT64_MAX || best_rdc.rdcost >= (INT64_MAX >> 1) ||
           dct_y_rd < (best_rdc.rdcost << 1)) {
         RD_STATS idtx_rdc_y;
         int idtx_skippable_y = 0;
-        av2_block_yrd(cpi, x, &idtx_rdc_y, &idtx_skippable_y, bsize,
-                      cand_yrd_tx_size, IDTX);
-        if (!idtx_skippable_y && idtx_rdc_y.rdcost < this_rdc_y.rdcost) {
+        av2_block_yrd_nonrd(cpi, x, &idtx_rdc_y, &idtx_skippable_y, bsize,
+                            cand_yrd_tx_size, IDTX, base_rate_y,
+                            best_rdc.rdcost, filter_rdc.sse);
+        if (idtx_rdc_y.rdcost < INT64_MAX && !idtx_skippable_y &&
+            idtx_rdc_y.rdcost < this_rdc_y.rdcost) {
           this_rdc_y = idtx_rdc_y;
           tx_type_y = IDTX;
         }
@@ -3512,9 +4450,9 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
     pd->dst.buf = orig_dst_buf;
     pd->dst.stride = orig_dst_stride;
 
-    const int min_rate_y =
-        rate_mode + min_skip_cost + (is_skippable_y ? 0 : this_rdc_y.rate);
-    if (RDCOST(x->rdmult, min_rate_y, this_rdc_y.dist) >= best_rdc.rdcost) {
+    const int min_rate_y = base_rate_y + (is_skippable_y ? 0 : this_rdc_y.rate);
+    const int64_t min_rd_y = RDCOST(x->rdmult, min_rate_y, this_rdc_y.dist);
+    if (min_rd_y >= best_rdc.rdcost) {
       continue;
     }
 
@@ -3523,14 +4461,14 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
       x->color_sensitivity_nonrd[1] = sym_uv_sens[1];
     } else if (use_color_sens) {
       if (!ref_color_sens_ready[rf0]) {
-        set_color_sensitivity_nonrd(cpi, x, bsize, rf0, x->pred_mv_sad[rf0],
-                                    yv12_mb, ref_color_sens[rf0]);
+        set_color_sensitivity_nonrd(cpi, x, bsize, rf0, yv12_mb, pred_sad_fmv,
+                                    ref_color_sens[rf0]);
         ref_color_sens_ready[rf0] = true;
       }
       if (is_comp) {
         if (!ref_color_sens_ready[rf1]) {
-          set_color_sensitivity_nonrd(cpi, x, bsize, rf1, x->pred_mv_sad[rf1],
-                                      yv12_mb, ref_color_sens[rf1]);
+          set_color_sensitivity_nonrd(cpi, x, bsize, rf1, yv12_mb, pred_sad_fmv,
+                                      ref_color_sens[rf1]);
           ref_color_sens_ready[rf1] = true;
         }
         x->color_sensitivity_nonrd[0] =
@@ -3545,16 +4483,33 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
 
     RD_STATS this_rdc_uv;
     int is_skippable_uv = 1;
-    block_uvrd_nonrd(cpi, x, ctx, &this_rdc_uv, &is_skippable_uv, bsize,
-                     use_color_sens);
+    const int64_t uv_rd_thresh = (best_rdc.rdcost < INT64_MAX)
+                                     ? (best_rdc.rdcost - min_rd_y)
+                                     : INT64_MAX;
+    block_uvrd_nonrd_thresh(cpi, x, &this_rdc_uv, &is_skippable_uv, bsize,
+                            use_color_sens, uv_rd_thresh);
+    if (this_rdc_uv.rdcost == INT64_MAX) {
+      continue;
+    }
 
     RD_STATS this_rdc;
-    const int is_skippable = finalize_inter_rd_nonrd(
-        cm, x, ctx, bsize, rate_mode, skip_ctx, &this_rdc_y, is_skippable_y,
-        /*keep_subblk_skip_y=*/
-        (tx_type_y == IDTX && cand_yrd_tx_size == cand_coded_tx_size),
-        &this_rdc_uv, is_skippable_uv, tx_type_y, cand_tx_partition,
-        inter_tx_size, signal_tx_partition, &this_rdc);
+    const int is_skippable = is_skippable_y && is_skippable_uv;
+    const TX_PARTITION_TYPE this_partition =
+        is_skippable_y ? TX_PARTITION_NONE : cand_tx_partition;
+    this_rdc.dist = this_rdc_y.dist + this_rdc_uv.dist;
+    this_rdc.sse = this_rdc_y.sse + this_rdc_uv.sse;
+    this_rdc.rate =
+        rate_mode + mode_costs->skip_txfm_cost[skip_ctx][is_skippable];
+    if (!is_skippable) {
+      this_rdc.rate += this_rdc_y.rate + this_rdc_uv.rate;
+      if (signal_tx_partition) {
+        this_rdc.rate += num_tx_units *
+                         inter_tx_partition_cost(x, this_partition, bsize,
+                                                 max_txsize_rect_lookup[bsize]);
+      }
+    }
+    this_rdc.skip_txfm = is_skippable;
+    this_rdc.rdcost = RDCOST(x->rdmult, this_rdc.rate, this_rdc.dist);
 
     if (!is_comp && rf0 == active_refs[0] && this_rdc.rdcost < best_pri_rd) {
       best_pri_rd = this_rdc.rdcost;
@@ -3562,15 +4517,25 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
     }
 
     if (this_rdc.rdcost < best_rdc.rdcost) {
-      save_best_mode_context(cm, x, ctx, &this_rdc, is_skippable, &best_rdc,
-                             &best_mbmi, &best_skip);
+      best_rdc = this_rdc;
+      best_mbmi = *mbmi;
+      best_mbmi.skip_txfm[0] = is_skippable;
+      best_mbmi.skip_txfm[1] = is_skippable;
+      best_skip = is_skippable;
       best_skip_y = is_skippable_y;
       best_rate_mode = rate_mode;
-      best_skip_ctx = skip_ctx;
-      best_y_rate = is_skippable_y ? 0 : this_rdc_y.rate;
       best_y_dist = this_rdc_y.dist;
       best_y_sse = this_rdc_y.sse;
       best_uv_rate = this_rdc_uv.rate;
+      best_tx_type_y = tx_type_y;
+      best_tx_partition = this_partition;
+      best_keep_subblk_skip_y =
+          (tx_type_y == IDTX && cand_yrd_tx_size == cand_coded_tx_size);
+      if (best_keep_subblk_skip_y) {
+        memcpy(ctx->blk_skip[AVM_PLANE_Y],
+               x->txfm_search_info.blk_skip[AVM_PLANE_Y],
+               sizeof(uint8_t) * ctx->num_4x4_blk);
+      }
       best_unchecked_uv = use_color_sens && (!x->color_sensitivity_nonrd[0] ||
                                              !x->color_sensitivity_nonrd[1]);
       const bool strict_kzerosad_et =
@@ -3601,6 +4566,32 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
   pd->dst.buf = orig_dst_buf;
   pd->dst.stride = orig_dst_stride;
 
+  // Materialize TX partition, blk_skip, tx_type_map, and cctx_type_map once
+  // for the winning inter candidate (deferred out of the candidate loop).
+  if (best_mbmi.mode != MODE_INVALID) {
+    set_tx_partition_nonrd(xd, &best_mbmi, bsize, best_tx_partition,
+                           inter_tx_size);
+    const TX_TYPE dct_tx_type = MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(DCT_DCT);
+    const TX_TYPE win_tx_type =
+        MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(best_tx_type_y);
+    if (best_skip_y || !best_keep_subblk_skip_y) {
+      memset(ctx->blk_skip[AVM_PLANE_Y], best_skip_y,
+             sizeof(uint8_t) * ctx->num_4x4_blk);
+      const TX_TYPE fill_tx = best_skip_y ? dct_tx_type : win_tx_type;
+      for (int i = 0; i < ctx->num_4x4_blk; ++i) {
+        ctx->tx_type_map[i] = fill_tx;
+      }
+    } else {
+      for (int i = 0; i < ctx->num_4x4_blk; ++i) {
+        const bool sub_skip = is_blk_skip(ctx->blk_skip[AVM_PLANE_Y], i);
+        ctx->tx_type_map[i] = sub_skip ? dct_tx_type : win_tx_type;
+      }
+    }
+    reset_chroma_maps_nonrd(ctx->blk_skip[AVM_PLANE_U],
+                            ctx->blk_skip[AVM_PLANE_V], ctx->cctx_type_map,
+                            num_planes, ctx->num_4x4_blk_chroma, best_skip);
+  }
+
   // If the winning inter mode skipped the whole block while color_sensitivity
   // left one or both chroma planes unchecked, re-check chroma once so non-zero
   // chroma residuals are never falsely whole-block skipped. When
@@ -3624,7 +4615,7 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
     }
     RD_STATS recheck_uv;
     int recheck_skip_uv = 1;
-    block_uvrd_nonrd(cpi, x, ctx, &recheck_uv, &recheck_skip_uv, bsize,
+    block_uvrd_nonrd(cpi, x, &recheck_uv, &recheck_skip_uv, bsize,
                      /*use_color_sens=*/false);
     best_unchecked_uv = false;
     if (best_skip == 0) {
@@ -3642,12 +4633,11 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
       }
       int tx_part_rate = 0;
       if (signal_tx_partition) {
-        tx_part_rate = count_64x64_tx_units_nonrd(xd, bsize) *
+        tx_part_rate = num_tx_units *
                        inter_tx_partition_cost(x, TX_PARTITION_NONE, bsize,
                                                max_txsize_rect_lookup[bsize]);
       }
-      best_rdc.rate = best_rate_mode +
-                      mode_costs->skip_txfm_cost[best_skip_ctx][0] +
+      best_rdc.rate = best_rate_mode + mode_costs->skip_txfm_cost[skip_ctx][0] +
                       recheck_uv.rate + tx_part_rate;
       best_rdc.dist = best_y_dist + recheck_uv.dist;
       best_rdc.sse = best_y_sse + recheck_uv.sse;
@@ -3658,18 +4648,6 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
       best_rdc.sse = best_y_sse + recheck_uv.sse;
       best_rdc.rdcost = RDCOST(x->rdmult, best_rdc.rate, best_rdc.dist);
     }
-  }
-
-  if (!is_screen && (int64_t)cm->width * cm->height < 640 * 360 &&
-      cm->seq_params.enable_fsc && !lossless &&
-      !cpi->oxcf.txfm_cfg.use_inter_dct_only &&
-      best_mbmi.mode != MODE_INVALID && is_inter_mode(best_mbmi.mode) &&
-      !best_skip && !best_skip_y && block_size_wide[bsize] >= 8 &&
-      block_size_high[bsize] >= 8 && block_size_wide[bsize] <= 16 &&
-      block_size_high[bsize] <= 16) {
-    try_winner_inter_idtx_nonrd(cpi, x, bsize, yv12_mb, ctx, &best_rdc,
-                                &best_mbmi, best_y_rate, best_y_dist,
-                                best_y_sse);
   }
 
   const unsigned int intra_ref_frame_cost = ref_costs_single[INTRA_FRAME_INDEX];
@@ -3762,6 +4740,9 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
 
   restore_winning_mode_context(cm, x, bsize, ctx, rd_cost, &best_rdc,
                                &best_mbmi, best_skip);
+  if (sf->rt_sf.nonrd_winner_inter_tx_search && !is_screen && !best_skip_y) {
+    select_tx_for_winner_inter_nonrd(cpi, x, bsize, yv12_mb, ctx);
+  }
   if (x->defer_cctx_select_nonrd) {
     x->deferred_cctx_rdmult_nonrd = x->rdmult;
   } else {
