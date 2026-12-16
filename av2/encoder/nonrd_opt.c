@@ -24,6 +24,7 @@
 #include "av2/common/txb_common.h"
 #include "av2/encoder/av2_quantize.h"
 #include "av2/encoder/encodemb.h"
+#include "av2/encoder/encodemv.h"
 #include "av2/encoder/model_rd.h"
 #include "av2/encoder/nonrd_opt.h"
 #include "av2/encoder/rdopt.h"
@@ -53,7 +54,8 @@ void av2_find_best_ref_mvs_from_stack(
     MACROBLOCK *x, const AV2_COMMON *cm, const AV2_COMP *cpi,
     MB_MODE_INFO *mbmi, MV_REFERENCE_FRAME ref_frame,
     int_mv frame_mv[MB_MODE_COUNT][INTER_REFS_PER_FRAME],
-    struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE], BLOCK_SIZE bsize) {
+    struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE], BLOCK_SIZE bsize,
+    FULLPEL_MV *deferred_pred_sad_fmv) {
   assert(ref_frame >= 0 && ref_frame < INTER_REFS_PER_FRAME);
   const int num_planes = av2_num_planes(cm);
   MACROBLOCKD *const xd = &x->e_mbd;
@@ -74,9 +76,6 @@ void av2_find_best_ref_mvs_from_stack(
 
   av2_populate_ref_mv_stack_nonrd(cm, x, mbmi, ref_frame);
 
-  av2_mv_pred(cpi, x, yv12_mb[ref_frame][0].buf, yv12_mb[ref_frame][0].stride,
-              ref_frame, bsize);
-
   const uint8_t ref_frame_type = av2_ref_frame_type(mbmi->ref_frame);
   const int ref_mv_count = mbmi_ext->ref_mv_count[ref_frame_type];
 
@@ -90,41 +89,69 @@ void av2_find_best_ref_mvs_from_stack(
   }
 
   // Select the lowest-SAD starting MV for NEWMV across stack[0], stack[1],
-  // global MV, and VBP superblock motion estimate (sb_me_mv).
+  // global MV, and VBP superblock motion estimate (sb_me_mv), while computing
+  // x->pred_mv_sad[ref_frame] and x->max_mv_context[ref_frame] in the same
+  // deduplicated SAD pass to avoid duplicate av2_mv_pred() SAD scans.
   int_mv best_pred_mv = frame_mv[NEARMV][ref_frame];
   clamp_mv_for_nonrd(&best_pred_mv.as_mv, xd);
+  bool pred_mv_stats_set = false;
   if (!is_tip_ref_frame(ref_frame) &&
       (!av2_is_scaled(sf) || scaled_ref_frame != NULL)) {
+    const MV_REFERENCE_FRAME ref_frames[2] = { ref_frame, NONE_FRAME };
+    const int_mv ref_mv0 =
+        av2_get_ref_mv_from_stack(0, ref_frames, 0, mbmi_ext, mbmi);
+    const int_mv ref_mv1 =
+        av2_get_ref_mv_from_stack(0, ref_frames, 1, mbmi_ext, mbmi);
+    int max_mv = AVMMAX(abs(ref_mv0.as_mv.row), abs(ref_mv0.as_mv.col)) >> 3;
+    if (ref_mv0.as_int != ref_mv1.as_int) {
+      max_mv = AVMMAX(
+          max_mv, AVMMAX(abs(ref_mv1.as_mv.row), abs(ref_mv1.as_mv.col)) >> 3);
+    }
+
     int_mv cand_mvs[4];
+    bool cand_is_pred[4];
     int num_cands = 0;
-    cand_mvs[num_cands++] = best_pred_mv;
+    cand_mvs[num_cands] = best_pred_mv;
+    cand_is_pred[num_cands++] = (best_pred_mv.as_int == ref_mv0.as_int);
     if (ref_mv_count > 1) {
       int_mv near1 = mbmi_ext->ref_mv_stack[ref_frame_type][1].this_mv;
       clamp_mv_for_nonrd(&near1.as_mv, xd);
-      cand_mvs[num_cands++] = near1;
+      cand_mvs[num_cands] = near1;
+      cand_is_pred[num_cands++] = (near1.as_int == ref_mv1.as_int);
     }
     int_mv gmv = frame_mv[GLOBALMV][ref_frame];
     clamp_mv_for_nonrd(&gmv.as_mv, xd);
-    cand_mvs[num_cands++] = gmv;
+    cand_mvs[num_cands] = gmv;
+    cand_is_pred[num_cands++] =
+        (ref_mv_count <= 1 && gmv.as_int == ref_mv1.as_int);
     if (cpi->sf.rt_sf.estimate_motion_for_var_based_partition &&
         x->sb_me_partition && ref_frame == x->vbp_ref_frame) {
       int_mv sb_mv = x->sb_me_mv;
       clamp_mv_for_nonrd(&sb_mv.as_mv, xd);
-      cand_mvs[num_cands++] = sb_mv;
+      cand_mvs[num_cands] = sb_mv;
+      cand_is_pred[num_cands++] = false;
     }
 
     FULLPEL_MV tested_fmvs[4];
     int cand_indices[4];
+    bool tested_is_pred[4];
     int num_tested = 0;
+    bool pred0_in_tested = false;
+    bool pred1_in_tested = (ref_mv0.as_int == ref_mv1.as_int);
     for (int i = 0; i < num_cands; ++i) {
       const FULLPEL_MV fmv = get_fullmv_from_mv(&cand_mvs[i].as_mv);
       if (!av2_is_fullmv_in_range(&x->mv_limits, fmv,
                                   cm->features.fr_mv_precision)) {
         continue;
       }
+      if (cand_is_pred[i]) {
+        if (i == 0) pred0_in_tested = true;
+        if (i == 1) pred1_in_tested = true;
+      }
       bool dup = false;
       for (int j = 0; j < num_tested; ++j) {
         if (tested_fmvs[j].row == fmv.row && tested_fmvs[j].col == fmv.col) {
+          tested_is_pred[j] = tested_is_pred[j] || cand_is_pred[i];
           dup = true;
           break;
         }
@@ -132,16 +159,33 @@ void av2_find_best_ref_mvs_from_stack(
       if (dup) continue;
       tested_fmvs[num_tested] = fmv;
       cand_indices[num_tested] = i;
+      tested_is_pred[num_tested] = cand_is_pred[i];
       ++num_tested;
     }
+    const uint16_t *const src_y_ptr = x->plane[0].src.buf;
+    const int src_y_stride = x->plane[0].src.stride;
+    const uint16_t *const ref_y_buf = yv12_mb[ref_frame][0].buf;
+    const int ref_y_stride = yv12_mb[ref_frame][0].stride;
     if (num_tested == 1) {
       best_pred_mv = cand_mvs[cand_indices[0]];
+      if (pred0_in_tested && pred1_in_tested) {
+        const int ref_frame_idx = COMPACT_INDEX0_NRS(ref_frame);
+        x->max_mv_context[ref_frame_idx] = max_mv;
+        if (deferred_pred_sad_fmv != NULL && scaled_ref_frame == NULL) {
+          *deferred_pred_sad_fmv = tested_fmvs[0];
+          x->pred_mv_sad[ref_frame_idx] = -1;
+        } else {
+          const FULLPEL_MV fmv = tested_fmvs[0];
+          const uint16_t *const ref_y_ptr =
+              &ref_y_buf[ref_y_stride * fmv.row + fmv.col];
+          x->pred_mv_sad[ref_frame_idx] = (int)cpi->fn_ptr[bsize].sdf(
+              src_y_ptr, src_y_stride, ref_y_ptr, ref_y_stride);
+        }
+        pred_mv_stats_set = true;
+      }
     } else if (num_tested > 1) {
-      const uint16_t *const src_y_ptr = x->plane[0].src.buf;
-      const int src_y_stride = x->plane[0].src.stride;
-      const uint16_t *const ref_y_buf = yv12_mb[ref_frame][0].buf;
-      const int ref_y_stride = yv12_mb[ref_frame][0].stride;
       unsigned int best_sad = UINT_MAX;
+      int best_pred_sad = INT_MAX;
       for (int j = 0; j < num_tested; ++j) {
         const FULLPEL_MV fmv = tested_fmvs[j];
         const uint16_t *const ref_y_ptr =
@@ -152,8 +196,21 @@ void av2_find_best_ref_mvs_from_stack(
           best_sad = this_sad;
           best_pred_mv = cand_mvs[cand_indices[j]];
         }
+        if (tested_is_pred[j] && (int)this_sad < best_pred_sad) {
+          best_pred_sad = (int)this_sad;
+        }
+      }
+      if (pred0_in_tested && pred1_in_tested) {
+        const int ref_frame_idx = COMPACT_INDEX0_NRS(ref_frame);
+        x->max_mv_context[ref_frame_idx] = max_mv;
+        x->pred_mv_sad[ref_frame_idx] = best_pred_sad;
+        pred_mv_stats_set = true;
       }
     }
+  }
+  if (!pred_mv_stats_set) {
+    av2_mv_pred(cpi, x, yv12_mb[ref_frame][0].buf, yv12_mb[ref_frame][0].stride,
+                ref_frame, bsize);
   }
   frame_mv[NEWMV][ref_frame] = best_pred_mv;
 
@@ -165,9 +222,10 @@ void av2_find_best_ref_mvs_from_stack(
 // Fast Hadamard transform + quantization RD estimation for a single 8x8,
 // 16x16, or 32x32 transform sub-block when primary_tx_type == DCT_DCT, or
 // pixel-domain deadzone quantization when primary_tx_type == IDTX.
-void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
-                   int *skippable, BLOCK_SIZE bsize, TX_SIZE tx_size,
-                   PRIMARY_TX_TYPE primary_tx_type) {
+void av2_block_yrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
+                         int *skippable, BLOCK_SIZE bsize, TX_SIZE tx_size,
+                         PRIMARY_TX_TYPE primary_tx_type, int base_rate,
+                         int64_t rd_thresh, int64_t known_sse) {
   MACROBLOCKD *const xd = &x->e_mbd;
   const MB_MODE_INFO *const mbmi = xd->mi[0];
   struct macroblock_plane *const p = &x->plane[AVM_PLANE_Y];
@@ -225,12 +283,15 @@ void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
                             (bh & (max_tx_h - 1)) == 0;
 
   if (!use_hadamard) {
-    // The high bit-depth variance functions already return the SSE in the
-    // 8-bit domain.
-    unsigned int sse_u = 0;
-    cpi->fn_ptr[bsize].vf(p->src.buf, p->src.stride, pd->dst.buf,
-                          pd->dst.stride, &sse_u);
-    const int64_t sse = (int64_t)sse_u;
+    int64_t sse;
+    if (known_sse >= 0) {
+      sse = known_sse;
+    } else {
+      unsigned int sse_u = 0;
+      cpi->fn_ptr[bsize].vf(p->src.buf, p->src.stride, pd->dst.buf,
+                            pd->dst.stride, &sse_u);
+      sse = (int64_t)sse_u;
+    }
     int rate = 0;
     int64_t dist = 0;
     model_rd_from_sse(cpi, x, bsize, AVM_PLANE_Y, sse, bw * bh, &rate, &dist);
@@ -260,12 +321,25 @@ void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
   const int log_scale = av2_get_tx_scale(tx_size);
   const int pix_num = max_tx_w * max_tx_h;
   const SCAN_ORDER *const scan_order = &av2_default_scan_orders[tx_size];
+  const int tx_shift = 2 * (MAX_TX_SCALE - log_scale);
+  const bool single_tu = (bw == step_w && bh == step_h);
+  // Hadamard 8x8 satisfies sum(c^2) == 64 * pixel_sse exactly (no right shifts
+  // in hadamard_8x8). When per-TU early exit cannot trigger (either single TU
+  // or the full block's skip RD is below rd_thresh), compute distortion delta
+  // and SATD directly from scan[0..eob-1] without av2_highbd_block_error() or
+  // avm_satd().
+  const bool use_8x8_parseval =
+      (tx_size == TX_8X8 && primary_tx_type == DCT_DCT && xd->bd == 8 &&
+       known_sse >= 0 &&
+       (single_tu || rd_thresh == INT64_MAX ||
+        RDCOST(x->rdmult, base_rate, known_sse << 4) < rd_thresh));
 
   DECLARE_ALIGNED(32, tran_low_t, coeff_buf[32 * 32]);
   DECLARE_ALIGNED(32, tran_low_t, qcoeff_buf[32 * 32]);
   DECLARE_ALIGNED(32, tran_low_t, dqcoeff_buf[32 * 32]);
 
   int64_t total_dist = 0;
+  int64_t total_dist_delta = 0;
   int64_t total_sse = 0;
   int total_satd = 0;
   int eob_cost = 0;
@@ -281,10 +355,6 @@ void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
       int64_t this_dist = 0;
 
       if (primary_tx_type == IDTX) {
-        // Identity transform: scale pixel residuals by sqrt(N) in Q3 domain
-        // (factor = 1 << (3 - log_scale)) before quantization. Multiply rather
-        // than left-shifting signed residuals to avoid undefined behavior on
-        // negative values.
         const int idtx_scale = 1 << (3 - log_scale);
         for (int idx_r = 0; idx_r < step_h; ++idx_r) {
           for (int idx_c = 0; idx_c < step_w; ++idx_c) {
@@ -308,16 +378,56 @@ void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
 
       eob_cost += get_msb(eob + 1);
       int sub_skip = 1;
-      this_dist = av2_highbd_block_error(coeff_buf, dqcoeff_buf, pix_num,
-                                         &this_sse, xd->bd);
-      if (eob == 0) {
-        this_dist = this_sse;
+      if (use_8x8_parseval) {
+        if (eob > 0) {
+          const int16_t *const scan = scan_order->scan;
+          int64_t diff_sq_delta = 0;
+          int sub_satd = 0;
+          for (int k = 0; k < eob; ++k) {
+            const int pos = scan[k];
+            const int64_t dq = dqcoeff_buf[pos];
+            if (dq) {
+              diff_sq_delta += dq * (dq - 2 * (int64_t)coeff_buf[pos]);
+              sub_satd += abs(qcoeff_buf[pos]);
+            }
+          }
+          total_dist_delta += (diff_sq_delta >= 0)
+                                  ? (diff_sq_delta >> 2)
+                                  : -((3 - diff_sq_delta) >> 2);
+          total_satd += sub_satd;
+          all_skip = 0;
+          sub_skip = 0;
+        }
+      } else if (eob == 0 && single_tu && xd->bd == 8 && known_sse >= 0) {
+        total_dist = known_sse << 4;
+        total_sse = known_sse << 4;
       } else {
-        const int sub_satd =
-            (eob == 1) ? abs(qcoeff_buf[0]) : avm_satd(qcoeff_buf, pix_num);
-        total_satd += sub_satd;
-        all_skip = 0;
-        sub_skip = 0;
+        this_dist = av2_highbd_block_error(coeff_buf, dqcoeff_buf, pix_num,
+                                           &this_sse, xd->bd);
+        if (eob == 0) {
+          this_dist = this_sse;
+        } else {
+          int sub_satd = 0;
+          if (eob == 1) {
+            sub_satd = abs(qcoeff_buf[0]);
+          } else if (eob <= 16) {
+            const int16_t *const scan = scan_order->scan;
+            for (int k = 0; k < eob; ++k) {
+              sub_satd += abs(qcoeff_buf[scan[k]]);
+            }
+          } else {
+            sub_satd = avm_satd(qcoeff_buf, pix_num);
+          }
+          total_satd += sub_satd;
+          all_skip = 0;
+          sub_skip = 0;
+        }
+        if (tx_shift > 0) {
+          this_dist >>= tx_shift;
+          this_sse >>= tx_shift;
+        }
+        total_dist += this_dist;
+        total_sse += this_sse;
       }
 
       if (primary_tx_type == IDTX) {
@@ -329,18 +439,34 @@ void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
         }
       }
 
-      // Convert transform-domain error (Q3^2 for 8x8/16x16, Q2^2 for 32x32)
-      // to pixel-domain distortion units (Q2^2 = 16x SSE).
-      const int tx_shift = 2 * (MAX_TX_SCALE - log_scale);
-      if (tx_shift > 0) {
-        this_dist >>= tx_shift;
-        this_sse >>= tx_shift;
+      // Exact monotonic lower-bound early exit across multi-TU blocks.
+      if (!single_tu && !use_8x8_parseval && rd_thresh < INT64_MAX &&
+          (r + step_h < bh || c + step_w < bw)) {
+        const int64_t min_skip_rd = RDCOST(x->rdmult, base_rate, total_sse);
+        if (min_skip_rd >= rd_thresh) {
+          if (all_skip) {
+            rd_stats->rdcost = INT64_MAX;
+            return;
+          }
+          const int64_t partial_rate64 =
+              ((int64_t)total_satd << (2 + AV2_PROB_COST_SHIFT)) +
+              ((int64_t)eob_cost << AV2_PROB_COST_SHIFT);
+          const int partial_rate =
+              (int)AVMMIN(partial_rate64, (int64_t)INT_MAX >> 2);
+          if (RDCOST(x->rdmult, base_rate + partial_rate, total_dist) >=
+              rd_thresh) {
+            rd_stats->rdcost = INT64_MAX;
+            return;
+          }
+        }
       }
-      total_dist += this_dist;
-      total_sse += this_sse;
     }
   }
 
+  if (use_8x8_parseval) {
+    total_sse = known_sse << 4;
+    total_dist = AVMMAX((int64_t)0, total_sse + total_dist_delta);
+  }
   rd_stats->sse = total_sse;
   if (all_skip) {
     rd_stats->dist = total_sse;
@@ -371,4 +497,12 @@ void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
     }
   }
   rd_stats->rdcost = RDCOST(x->rdmult, rd_stats->rate, rd_stats->dist);
+}
+
+void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
+                   int *skippable, BLOCK_SIZE bsize, TX_SIZE tx_size,
+                   PRIMARY_TX_TYPE primary_tx_type) {
+  av2_block_yrd_nonrd(cpi, x, rd_stats, skippable, bsize, tx_size,
+                      primary_tx_type, /*base_rate=*/0, /*rd_thresh=*/INT64_MAX,
+                      /*known_sse=*/-1);
 }

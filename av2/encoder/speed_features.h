@@ -1691,6 +1691,25 @@ typedef struct REALTIME_SPEED_FEATURES {
   // transforms of the block. Only used for nonrd partitioning and screen
   // content at speed >= 8.
   bool split_for_chroma_detail;
+
+  // Post-pickmode luma TX partition and primary TX type search (with
+  // chroma-inherited TX guard) for winning <= 32x32 inter blocks in non-RD
+  // mode search:
+  // 0: Disabled
+  // 1: Enabled
+  int nonrd_winner_inter_tx_search;
+
+  // Frame-level reduced inter TX set override in non-RD mode when CLI
+  // reduced_tx_type_set == 0 and enable_flip_idtx is enabled:
+  // 0: Disabled (use CLI reduced_tx_type_set)
+  // 1..3: Override features->reduced_tx_set_used to this value
+  int nonrd_reduced_inter_tx_set;
+
+  // Prune high-AC-variance inter candidates in search_filter_ref_nonrd() and
+  // before av2_block_yrd_nonrd() in non-RD inter mode search:
+  // 0: Disabled
+  // 1: Enabled
+  int nonrd_prune_inter_ac_var;
 } REALTIME_SPEED_FEATURES;
 
 typedef struct LC_DEC_SPEED_FEATURES {
