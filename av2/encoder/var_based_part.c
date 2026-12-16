@@ -131,23 +131,19 @@ static inline void get_variance(VPartVar *v) {
             v->log2_count);
 }
 
-static inline void sum_2_variances(const VPartVar *a, const VPartVar *b,
-                                   VPartVar *r) {
-  assert(a->log2_count == b->log2_count);
-  fill_variance(a->sum_square_error + b->sum_square_error,
-                a->sum_error + b->sum_error, a->log2_count + 1, r);
-}
-
 static inline void fill_variance_tree(void *data, BLOCK_SIZE bsize) {
   variance_node node;
-  memset(&node, 0, sizeof(node));
   tree_to_node(data, bsize, &node);
-  sum_2_variances(node.split[0], node.split[1], &node.part_variances->horz[0]);
-  sum_2_variances(node.split[2], node.split[3], &node.part_variances->horz[1]);
-  sum_2_variances(node.split[0], node.split[2], &node.part_variances->vert[0]);
-  sum_2_variances(node.split[1], node.split[3], &node.part_variances->vert[1]);
-  sum_2_variances(&node.part_variances->vert[0], &node.part_variances->vert[1],
-                  &node.part_variances->none);
+  const VPartVar *const s0 = node.split[0];
+  const VPartVar *const s1 = node.split[1];
+  const VPartVar *const s2 = node.split[2];
+  const VPartVar *const s3 = node.split[3];
+  assert(s0->log2_count == s1->log2_count && s0->log2_count == s2->log2_count &&
+         s0->log2_count == s3->log2_count);
+  fill_variance(s0->sum_square_error + s1->sum_square_error +
+                    s2->sum_square_error + s3->sum_square_error,
+                s0->sum_error + s1->sum_error + s2->sum_error + s3->sum_error,
+                s0->log2_count + 2, &node.part_variances->none);
 }
 
 static inline void set_block_size(AV2_COMP *const cpi, int mi_row, int mi_col,
@@ -170,7 +166,9 @@ static int set_vt_partitioning(AV2_COMP *cpi, MACROBLOCKD *const xd,
                                int64_t threshold, BLOCK_SIZE bsize_min,
                                PART_EVAL_STATUS force_split) {
   AV2_COMMON *const cm = &cpi->common;
-  // TODO(jianj-g): Use only square for now.
+  // TODO(jianj-g): Use only square for now. Note: fill_variance_tree()
+  // currently skips populating horz/vert variance nodes; restore those sums
+  // before re-enabling check_horiz_split or check_vert_split.
   const int check_horiz_split = false;
   const int check_vert_split = false;
   variance_node vt;
@@ -318,23 +316,33 @@ static inline void fill_variance_4x4avg(const uint16_t *src_buf, int src_stride,
                                         int pixels_wide, int pixels_high,
                                         int bit_depth) {
   if (x8_idx + 4 < pixels_wide && y8_idx + 4 < pixels_high) {
-    int src_avg[4], dst_avg[4];
+    int src_avg[4];
     avm_highbd_avg_4x4_quad(src_buf + y8_idx * src_stride + x8_idx, src_stride,
                             src_avg);
     if (dst_buf != NULL) {
+      int dst_avg[4];
       avm_highbd_avg_4x4_quad(dst_buf + y8_idx * dst_stride + x8_idx,
                               dst_stride, dst_avg);
-    } else {
-      const int mid = 1 << (bit_depth - 1);
-      for (int idx = 0; idx < 4; ++idx) dst_avg[idx] = mid;
+      int32_t sum8 = 0;
+      uint64_t sse8 = 0;
+      for (int idx = 0; idx < 4; ++idx) {
+        const int diff = src_avg[idx] - dst_avg[idx];
+        sum8 += diff;
+        sse8 += (uint64_t)(unsigned int)(diff * diff);
+      }
+      fill_variance(sse8, sum8, 2, &vst->part_variances.none);
+      return;
     }
+    const int mid = 1 << (bit_depth - 1);
     for (int idx = 0; idx < 4; ++idx) {
-      const int sum = src_avg[idx] - dst_avg[idx];
+      const int sum = src_avg[idx] - mid;
       fill_variance((unsigned int)(sum * sum), sum, 0,
                     &vst->split[idx].part_variances.none);
     }
     return;
   }
+  int32_t sum8 = 0;
+  uint64_t sse8 = 0;
   for (int idx = 0; idx < 4; idx++) {
     const int x4_idx = x8_idx + GET_BLK_IDX_X(idx, 2);
     const int y4_idx = y8_idx + GET_BLK_IDX_Y(idx, 2);
@@ -351,7 +359,15 @@ static inline void fill_variance_4x4avg(const uint16_t *src_buf, int src_stride,
       sum = src_avg - dst_avg;
       sse = sum * sum;
     }
-    fill_variance(sse, sum, 0, &vst->split[idx].part_variances.none);
+    if (dst_buf != NULL) {
+      sum8 += sum;
+      sse8 += sse;
+    } else {
+      fill_variance(sse, sum, 0, &vst->split[idx].part_variances.none);
+    }
+  }
+  if (dst_buf != NULL) {
+    fill_variance(sse8, sum8, 2, &vst->part_variances.none);
   }
 }
 
@@ -798,7 +814,6 @@ static void fill_variance_tree_leaves(
               fill_variance_4x4avg(src_buf, src_stride, dst_buf, dst_stride,
                                    x8_idx, y8_idx, vst2, pixels_wide,
                                    pixels_high, xd->bd);
-              fill_variance_tree(vst2, BLOCK_8X8);
             }
           } else {
             fill_variance_8x8avg(src_buf, src_stride, dst_buf, dst_stride,
@@ -1004,12 +1019,16 @@ get_primary_vbp_ref(const AV2_COMP *const cpi) {
 }
 
 static void setup_planes(AV2_COMP *cpi, MACROBLOCK *x, unsigned int *y_sad,
-                         int mi_row, int mi_col, bool scaled_ref_last) {
+                         int mi_row, int mi_col, bool scaled_ref_last,
+                         unsigned int zero_mv_y_sad[INTER_REFS_PER_FRAME]) {
   AV2_COMMON *const cm = &cpi->common;
   MACROBLOCKD *xd = &x->e_mbd;
   const int num_planes = av2_num_planes(cm);
   BLOCK_SIZE bsize = cm->sb_size;
   MB_MODE_INFO *mi = xd->mi[0];
+  for (int i = 0; i < INTER_REFS_PER_FRAME; ++i) {
+    zero_mv_y_sad[i] = UINT_MAX;
+  }
   const MV_REFERENCE_FRAME last_frame = get_primary_vbp_ref(cpi);
   const YV12_BUFFER_CONFIG *yv12 =
       scaled_ref_last ? av2_get_scaled_ref_frame(cpi, last_frame)
@@ -1049,6 +1068,7 @@ static void setup_planes(AV2_COMP *cpi, MACROBLOCK *x, unsigned int *y_sad,
                                       x->plane[AVM_PLANE_Y].src.stride,
                                       xd->plane[AVM_PLANE_Y].pre[0].buf,
                                       xd->plane[AVM_PLANE_Y].pre[0].stride);
+      zero_mv_y_sad[last_frame] = *y_sad;
     }
 
     // Evaluate if neighbours' MVs give better predictions. Zero MV is tested
@@ -1102,6 +1122,7 @@ static void setup_planes(AV2_COMP *cpi, MACROBLOCK *x, unsigned int *y_sad,
       const unsigned int ref_y_sad = cpi->fn_ptr[bsize].sdf(
           x->plane[AVM_PLANE_Y].src.buf, x->plane[AVM_PLANE_Y].src.stride,
           ref_y_pre.buf, ref_y_pre.stride);
+      zero_mv_y_sad[ref_frame] = ref_y_sad;
       if (ref_y_sad < best_other_sad) {
         best_other_sad = ref_y_sad;
         best_other_ref = ref_frame;
@@ -1132,6 +1153,7 @@ static void setup_planes(AV2_COMP *cpi, MACROBLOCK *x, unsigned int *y_sad,
                                       x->plane[AVM_PLANE_Y].src.stride,
                                       xd->plane[AVM_PLANE_Y].pre[0].buf,
                                       xd->plane[AVM_PLANE_Y].pre[0].stride);
+      zero_mv_y_sad[last_frame] = *y_sad;
     }
   }
   x->vbp_ref_frame = mi->ref_frame[0];
@@ -1278,7 +1300,8 @@ static void compute_visible_sb_zero_mv_sad(
     *vis_mi_area += bw * bh;
 
     const int num_planes = av2_num_planes(cm);
-    for (int plane = AVM_PLANE_U; plane < num_planes; ++plane) {
+    for (int plane = AVM_PLANE_U; plane < num_planes && plane < MAX_MB_PLANE;
+         ++plane) {
       const struct macroblock_plane *const p = &x->plane[plane];
       const struct macroblockd_plane *const pd = &xd->plane[plane];
       const BLOCK_SIZE bs =
@@ -1317,11 +1340,11 @@ static void compute_visible_sb_zero_mv_sad(
 // Computes superblock-level chroma sensitivity flags (0: off, 1: active,
 // 2: borderline to refine per coding block) on U and V planes for non-RD
 // inter mode search.
-static void set_color_sensitivity_sb(AV2_COMP *cpi, MACROBLOCK *x,
-                                     BLOCK_SIZE bsize, int mi_row, int mi_col,
-                                     unsigned int y_sad, FULLPEL_MV full_mv,
-                                     unsigned int uv_sad_out[2],
-                                     bool *uv_sad_valid_out) {
+static void set_color_sensitivity_sb(
+    AV2_COMP *cpi, MACROBLOCK *x, const TileInfo *tile, BLOCK_SIZE bsize,
+    int mi_row, int mi_col, unsigned int y_sad, FULLPEL_MV full_mv,
+    const unsigned int zero_mv_y_sad[INTER_REFS_PER_FRAME],
+    unsigned int uv_sad_out[2], bool *uv_sad_valid_out) {
   const AV2_COMMON *const cm = &cpi->common;
   MACROBLOCKD *const xd = &x->e_mbd;
   const int num_planes = av2_num_planes(cm);
@@ -1402,6 +1425,31 @@ static void set_color_sensitivity_sb(AV2_COMP *cpi, MACROBLOCK *x,
     return;
   }
 
+  // Under symmetric block-uniform chroma sensitivity (mode >= 3),
+  // compute_sym_color_sensitivity_nonrd() ORs color_sensitivity_sb_nonrd
+  // across active_refs[] (which always includes a usable x->vbp_ref_frame).
+  // Any chroma plane already marked active (1) on x->vbp_ref_frame therefore
+  // dominates all secondary references on interior SBs, so skip redundant
+  // secondary SADs. Guard to interior SBs because border SBs can later clear
+  // color_sensitivity_sb_nonrd[] after compute_visible_sb_zero_mv_sad().
+  const bool is_interior_sb =
+      (mi_col + mi_size_wide[bsize] <= tile->mi_col_end) &&
+      (mi_row + mi_size_high[bsize] <= tile->mi_row_end);
+  bool skip_alt_plane[2] = { false, false };
+  if (is_interior_sb && cpi->sf.rt_sf.use_color_sensitivity_nonrd >= 3 &&
+      x->vbp_ref_frame >= 0 &&
+      x->vbp_ref_frame < cm->ref_frames_info.num_total_refs &&
+      x->vbp_ref_frame < INTER_REFS_PER_FRAME &&
+      (cm->ref_frame_flags & (1 << x->vbp_ref_frame)) &&
+      !(cm->bru.enabled && x->vbp_ref_frame == cm->bru.update_ref_idx) &&
+      get_ref_frame_yv12_buf(cm, x->vbp_ref_frame) != NULL) {
+    skip_alt_plane[0] = (x->color_sensitivity_sb_nonrd[0] == 1);
+    skip_alt_plane[1] = (x->color_sensitivity_sb_nonrd[1] == 1);
+    if (skip_alt_plane[0] && skip_alt_plane[1]) {
+      return;
+    }
+  }
+
   // Evaluate zero-MV chroma sensitivity on all usable secondary DPB references
   // (including pure-chroma changes where luma source_sad_level == kZeroSad).
   for (MV_REFERENCE_FRAME rf = 0;
@@ -1422,18 +1470,24 @@ static void set_color_sensitivity_sb(AV2_COMP *cpi, MACROBLOCK *x,
 
     const struct scale_factors *const ref_sf =
         scaled_ref ? NULL : get_ref_scale_factors_const(cm, rf);
-    struct buf_2d ref_y_pre;
-    const struct macroblockd_plane *const pd_y = &xd->plane[AVM_PLANE_Y];
-    setup_pred_plane(&ref_y_pre, yv12_ref->buffers[AVM_PLANE_Y],
-                     yv12_ref->widths[0], yv12_ref->heights[0],
-                     yv12_ref->crop_widths[0], yv12_ref->crop_heights[0],
-                     yv12_ref->strides[0], mi_row, mi_col, ref_sf,
-                     pd_y->subsampling_x, pd_y->subsampling_y, NULL);
-    const unsigned int ref_y_sad = cpi->fn_ptr[bsize].sdf(
-        x->plane[AVM_PLANE_Y].src.buf, x->plane[AVM_PLANE_Y].src.stride,
-        ref_y_pre.buf, ref_y_pre.stride);
+    unsigned int ref_y_sad;
+    if (bsize == cm->sb_size && zero_mv_y_sad[rf] != UINT_MAX) {
+      ref_y_sad = zero_mv_y_sad[rf];
+    } else {
+      struct buf_2d ref_y_pre;
+      const struct macroblockd_plane *const pd_y = &xd->plane[AVM_PLANE_Y];
+      setup_pred_plane(&ref_y_pre, yv12_ref->buffers[AVM_PLANE_Y],
+                       yv12_ref->widths[0], yv12_ref->heights[0],
+                       yv12_ref->crop_widths[0], yv12_ref->crop_heights[0],
+                       yv12_ref->strides[0], mi_row, mi_col, ref_sf,
+                       pd_y->subsampling_x, pd_y->subsampling_y, NULL);
+      ref_y_sad = cpi->fn_ptr[bsize].sdf(x->plane[AVM_PLANE_Y].src.buf,
+                                         x->plane[AVM_PLANE_Y].src.stride,
+                                         ref_y_pre.buf, ref_y_pre.stride);
+    }
 
     for (int plane = AVM_PLANE_U; plane < num_planes; ++plane) {
+      if (skip_alt_plane[plane - 1]) continue;
       const struct macroblock_plane *const p = &x->plane[plane];
       const struct macroblockd_plane *const pd = &xd->plane[plane];
       const BLOCK_SIZE bs =
@@ -1547,7 +1601,9 @@ void av2_choose_var_based_partitioning(AV2_COMP *cpi,
   }
 
   if (!is_key_frame) {
-    setup_planes(cpi, x, &y_sad, mi_row, mi_col, scaled_ref_last);
+    unsigned int zero_mv_y_sad[INTER_REFS_PER_FRAME];
+    setup_planes(cpi, x, &y_sad, mi_row, mi_col, scaled_ref_last,
+                 zero_mv_y_sad);
 
     MB_MODE_INFO *mi = xd->mi[0];
     // Use reference SB directly (offset by full-pel MV when non-zero).
@@ -1559,8 +1615,9 @@ void av2_choose_var_based_partitioning(AV2_COMP *cpi,
     bool uv_sad_valid = false;
     if (cpi->sf.rt_sf.use_nonrd_pickmode &&
         cpi->sf.rt_sf.use_color_sensitivity_nonrd) {
-      set_color_sensitivity_sb(cpi, x, cm->seq_params.sb_size, mi_row, mi_col,
-                               y_sad, full_mv, uv_sad, &uv_sad_valid);
+      set_color_sensitivity_sb(cpi, x, tile, cm->seq_params.sb_size, mi_row,
+                               mi_col, y_sad, full_mv, zero_mv_y_sad, uv_sad,
+                               &uv_sad_valid);
     }
 
     const int block_width = mi_size_wide[cm->seq_params.sb_size];
