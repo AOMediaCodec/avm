@@ -365,16 +365,21 @@ static void set_good_speed_feature_framesize_dependent(
     }
   }
   if (cpi->oxcf.mode == GOOD && speed >= 8 && is_720p_or_larger) {
-    if (!av2_is_strong_scc(cpi)) {
+    const int is_scc_strict = av2_is_strong_scc(cpi);
+    if (!is_scc_strict || !cpi->oxcf.enable_low_complexity_decode) {
+      sf->part_sf.dry_pass_simple_motion_search_split = 1;
+      sf->part_sf.wet_pass_keep_skip_none_min_side = is_4k_or_larger ? 128 : 8;
+    }
+    if (!is_scc_strict) {
       const BLOCK_SIZE max_part_bsize =
           dim_to_size(cpi->oxcf.part_cfg.max_partition_size);
       sf->part_sf.default_min_partition_size =
           AVMMAX(sf->part_sf.default_min_partition_size,
                  AVMMIN(BLOCK_8X8, max_part_bsize));
-      sf->part_sf.dry_pass_simple_motion_search_split = 1;
       sf->part_sf.prune_by_struct_orient =
           (is_1080p_or_larger && !frame_is_boosted(cpi)) ? 2 : 1;
-      sf->part_sf.wet_pass_keep_skip_none_min_side = is_4k_or_larger ? 128 : 8;
+    } else if (!cpi->oxcf.enable_low_complexity_decode) {
+      sf->inter_sf.inter_cand_gate_level = frame_is_boosted(cpi) ? 3 : 4;
     }
   }
   // Restrict WARP_DELTA sub-mode pruning to >= 1080p non-screen content:
@@ -1153,6 +1158,8 @@ static void set_good_speed_features_framesize_independent(
     const int is_kf = frame_is_intra_only(cm);
     const int is_scc_strict = av2_is_strong_scc(cpi);
     const int is_scc = is_scc_strict || is_scc_any;
+    const int scc_s8_keep =
+        is_scc_strict && cpi->oxcf.enable_low_complexity_decode;
     sf->inter_sf.disable_bawp_non_boosted = 1;
     sf->lpf_sf.disable_lf_sub_pu = 1;
     // Keep filtered keyframe TPL enabled (unlike speed 7, left unchanged here
@@ -1180,7 +1187,6 @@ static void set_good_speed_features_framesize_independent(
                                     : ((boosted || !is_leaf) ? 2 : 3);
       if (!boosted) {
         sf->inter_sf.prune_cwp_search = 1;
-        sf->lpf_sf.gdf_prune_qp_cands = 2;
       }
     }
     if (!is_kf && !is_scc) {
@@ -1217,7 +1223,7 @@ static void set_good_speed_features_framesize_independent(
                           ? (boosted ? 2 : 1)
                           : 0)
                    : 1;
-    if (!is_kf && !is_scc_strict) {
+    if (!is_kf && !scc_s8_keep) {
       sf->inter_sf.selective_ref_frame = 3;
       sf->inter_sf.reduce_comp_refs = boosted ? 2 : 1;
       if (!boosted) {
@@ -1241,12 +1247,38 @@ static void set_good_speed_features_framesize_independent(
       sf->lpf_sf.lpf_pick = LPF_PICK_FROM_Q;
     }
     sf->lpf_sf.cdef_pick_method = CDEF_FAST_SEARCH_LVL3;
-    if (!is_scc_strict) {
+    if (!scc_s8_keep) {
+      if (!boosted) sf->lpf_sf.gdf_prune_qp_cands = 2;
       sf->lpf_sf.ccso_terminate_search_luma_pass_count = 1;
       sf->lpf_sf.ccso_terminate_search_chroma_pass_count = 2;
-      if (cpi->oxcf.enable_low_complexity_decode && is_leaf && !boosted) {
+      if (is_leaf && !boosted &&
+          (cpi->oxcf.enable_low_complexity_decode || is_scc_strict)) {
         sf->lpf_sf.disable_lr_frame = 1;
         sf->lpf_sf.disable_ccso_frame = 1;
+      }
+    }
+    // Screen-content tail optimizations (gated off under low-complexity decode,
+    // matching the other speed-8 caps above).
+    if (!cpi->oxcf.enable_low_complexity_decode) {
+      if (is_scc_any && is_kf) {
+        sf->rt_sf.prune_intrabc_on_keyframe = 1;
+      }
+      if (is_scc_strict) {
+        sf->intra_sf.prune_palette_search_level = 2;
+        // Extend SMS unified pruning below 720p (vert) and 480p (horz).
+        sf->part_sf.sms_unified_prune_vert = 1;
+        sf->part_sf.sms_unified_prune_horz = 1;
+        // Keep strong SCC at limit 1 despite the speed >= 7 limit-2 block.
+        sf->mv_sf.newmv_drl_search_limit = 1;
+        if (!is_kf) {
+          if (boosted) {
+            sf->inter_sf.prune_comp_type_by_model_rd = 1;
+            sf->inter_sf.txfm_rd_gate_level = 2;
+          } else {
+            // Speed 7 leaves enable_tx_partition enabled for strong SCC.
+            sf->tx_sf.enable_tx_partition = false;
+          }
+        }
       }
     }
     if (!cpi->oxcf.enable_low_complexity_decode && !is_720p_or_larger &&
@@ -3189,7 +3221,7 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
       if (!is_2160p_or_larger) {
         sf->part_sf.prune_rect_with_split_depth = 4;
       }
-      if (!boosted && !is_scc_strict) {
+      if (!boosted && !scc_s8_keep) {
         sf->part_sf.simple_motion_search_split = 2;
         sf->part_sf.simple_motion_search_early_term_none = 1;
       }
@@ -3201,13 +3233,27 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
         sf->part_sf.default_min_partition_size =
             AVMMAX(sf->part_sf.default_min_partition_size,
                    AVMMIN(BLOCK_16X16, max_part_bsize));
+      } else if (is_scc_strict && !cpi->oxcf.enable_low_complexity_decode &&
+                 !boosted && is_leaf) {
+        const BLOCK_SIZE max_part_bsize =
+            dim_to_size(cpi->oxcf.part_cfg.max_partition_size);
+        sf->part_sf.default_min_partition_size =
+            AVMMAX(sf->part_sf.default_min_partition_size,
+                   AVMMIN(BLOCK_8X8, max_part_bsize));
       }
-    } else if (!boosted &&
-               (!cpi->oxcf.enable_low_complexity_decode ||
-                (!is_scc_any && !cm->features.allow_screen_content_tools))) {
-      sf->part_sf.inter_two_pass_resplit_max_side = 0;
     } else {
-      sf->part_sf.inter_two_pass_resplit_max_side = -1;
+      if (!boosted &&
+          (!cpi->oxcf.enable_low_complexity_decode ||
+           (!is_scc_any && !cm->features.allow_screen_content_tools))) {
+        sf->part_sf.inter_two_pass_resplit_max_side = 0;
+      } else {
+        sf->part_sf.inter_two_pass_resplit_max_side = -1;
+      }
+      if (is_scc_strict && !cpi->oxcf.enable_low_complexity_decode &&
+          !boosted) {
+        sf->part_sf.simple_motion_search_split = 2;
+        sf->part_sf.prune_rect_with_split_depth = 4;
+      }
     }
   }
 
@@ -3231,7 +3277,8 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
       sf->mv_sf.fast_mv_search = 0;
       sf->mv_sf.search_method = NSTEP;
     }
-    if (!is_2160p_or_larger && is_scc_strong && (boosted || pyr <= 3)) {
+    if (!is_2160p_or_larger && is_scc_strong && (boosted || pyr <= 3) &&
+        (speed == 7 || cpi->oxcf.enable_low_complexity_decode)) {
       sf->mv_sf.newmv_drl_search_limit = 2;
     }
     if (is_2160p_or_larger &&
@@ -3245,7 +3292,8 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
           (is_720p_or_larger || !cpi->oxcf.enable_low_complexity_decode))) {
       sf->part_sf.prune_inter_modes_by_none_part = 0;
     }
-    if (is_scc_strong && (frame_is_intra_only(cm) || boosted)) {
+    if (is_scc_strong && (frame_is_intra_only(cm) || boosted) &&
+        (speed == 7 || cpi->oxcf.enable_low_complexity_decode)) {
       sf->mv_sf.intrabc_mesh_patterns[0] = (MESH_PATTERN){ 32, 1 };
       sf->mv_sf.intrabc_mesh_patterns[1] = (MESH_PATTERN){ 32, 1 };
       sf->mv_sf.intrabc_mesh_patterns[2] = (MESH_PATTERN){ 0, 0 };
