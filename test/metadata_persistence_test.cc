@@ -52,7 +52,6 @@ class MetadataPersistenceTest : public ::testing::Test {
                avm_metadata_layer_t layer_idc, uint8_t mlayer_map_byte,
                avm_metadata_persistence_t persistence_idc,
                const uint8_t *payload, size_t payload_sz) {
-    pbi_->common.xlayer_id = 0;
     avm_metadata_t src;
     memset(&src, 0, sizeof(src));
     src.type = type;
@@ -63,7 +62,7 @@ class MetadataPersistenceTest : public ::testing::Test {
     src.layer_idc = layer_idc;
     src.mlayer_map[0] = mlayer_map_byte;
     src.persistence_idc = persistence_idc;
-    avm_store_persistent_metadata(pbi_, &src);
+    avm_store_persistent_metadata(pbi_, /*obu_xlayer_id=*/0, &src);
   }
 
   // Returns the payload byte of the metadata entry of 'type' attached to
@@ -111,10 +110,42 @@ TEST_F(MetadataPersistenceTest, MlayerMapBitMSetAndUnset) {
   EXPECT_EQ(AttachedPayloadByte(OBU_METADATA_TYPE_HDR_CLL), 0xAA)
       << "bit 1 is set; the unit must apply to m = 1";
 
+  ApplyTo(/*mlayer_id=*/0, /*tlayer_id=*/0, /*xlayer_id=*/0);
+  EXPECT_EQ(AttachedPayloadByte(OBU_METADATA_TYPE_HDR_CLL), -1)
+      << "bit 0 is clear; the unit must not apply to its own source layer "
+         "m = k = 0 either";
+
   ApplyTo(/*mlayer_id=*/2, /*tlayer_id=*/0, /*xlayer_id=*/0);
   EXPECT_EQ(AttachedPayloadByte(OBU_METADATA_TYPE_HDR_CLL), -1)
       << "bit 2 is clear; the unit must not apply to m = 2, even though m = "
          "2 transitively depends on k = 0 through m = 1";
+}
+
+// A unit with layer_idc == AVM_LAYER_CURRENT applies only to its own source
+// layer (Temporal persistence, m == k); it must not persist to a higher
+// embedded layer m > k via Multi-layer persistence, even when that layer
+// transitively depends on k, because Multi-layer persistence requires
+// muh_layer_idc == LAYER_VALUES specifically (spec 6.16.3).
+TEST_F(MetadataPersistenceTest, LayerCurrentDoesNotPersistToHigherLayers) {
+  SequenceHeader *const seq = &pbi_->common.seq_params;
+  seq->mlayer_dependency_present_flag = 1;
+  seq->max_mlayer_id = 1;
+  seq->mlayer_dependency_map[1][0] = 1;  // M1 depends directly on M0.
+
+  const uint8_t payload[1] = { 0xDD };
+  Persist(OBU_METADATA_TYPE_HDR_CLL, /*mlayer_id=*/0, /*tlayer_id=*/0,
+          AVM_LAYER_CURRENT, /*mlayer_map_byte=*/0, AVM_BASIC_PERSISTENCE,
+          payload, sizeof(payload));
+
+  ApplyTo(/*mlayer_id=*/0, /*tlayer_id=*/0, /*xlayer_id=*/0);
+  EXPECT_EQ(AttachedPayloadByte(OBU_METADATA_TYPE_HDR_CLL), 0xDD)
+      << "LAYER_CURRENT applies to its own source layer via Temporal "
+         "persistence";
+
+  ApplyTo(/*mlayer_id=*/1, /*tlayer_id=*/0, /*xlayer_id=*/0);
+  EXPECT_EQ(AttachedPayloadByte(OBU_METADATA_TYPE_HDR_CLL), -1)
+      << "LAYER_CURRENT must not persist to m = 1 even though M1 depends on "
+         "M0; only LAYER_VALUES gates Multi-layer persistence";
 }
 
 // Combined persistence (m > k) must evaluate temporal dependency against
@@ -157,7 +188,8 @@ TEST_F(MetadataPersistenceTest, CancelFlagSkipsGlobalPersistence) {
           basic_payload, sizeof(basic_payload));
   ASSERT_NE(pbi_->persistent_metadata[0][OBU_METADATA_TYPE_HDR_CLL][0][0],
             nullptr);
-  avm_clear_persistent_metadata(pbi_, OBU_METADATA_TYPE_HDR_CLL);
+  avm_clear_persistent_metadata(pbi_, /*obu_xlayer_id=*/0,
+                                OBU_METADATA_TYPE_HDR_CLL);
   EXPECT_EQ(pbi_->persistent_metadata[0][OBU_METADATA_TYPE_HDR_CLL][0][0],
             nullptr)
       << "BASIC_PERSISTENCE must be cleared by muh_cancel_flag";
@@ -168,7 +200,8 @@ TEST_F(MetadataPersistenceTest, CancelFlagSkipsGlobalPersistence) {
           global_payload, sizeof(global_payload));
   ASSERT_NE(pbi_->persistent_metadata[0][OBU_METADATA_TYPE_HDR_MDCV][0][0],
             nullptr);
-  avm_clear_persistent_metadata(pbi_, OBU_METADATA_TYPE_HDR_MDCV);
+  avm_clear_persistent_metadata(pbi_, /*obu_xlayer_id=*/0,
+                                OBU_METADATA_TYPE_HDR_MDCV);
   EXPECT_NE(pbi_->persistent_metadata[0][OBU_METADATA_TYPE_HDR_MDCV][0][0],
             nullptr)
       << "GLOBAL_PERSISTENCE must not be affected by muh_cancel_flag";

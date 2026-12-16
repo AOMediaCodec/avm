@@ -1328,17 +1328,21 @@ void avm_apply_persistent_metadata_to_img(AV2Decoder *pbi, avm_image_t *img) {
 
         // A unit with layer_idc == AVM_LAYER_VALUES is only intended for
         // the embedded layers whose bit is set in mlayer_map[x] (spec
-        // 6.16.3); this applies even to the source layer k itself.
-        const bool targeted_at_m =
-            persisted->layer_idc != AVM_LAYER_VALUES ||
-            (m >= 0 && m < MAX_NUM_MLAYERS && x < GLOBAL_XLAYER_ID &&
-             (persisted->mlayer_map[x] & (1u << m)) != 0);
+        // 6.16.3); this applies even to the source layer k itself. Other
+        // layer_idc values (LAYER_CURRENT, LAYER_UNSPECIFIED, LAYER_GLOBAL,
+        // reserved) never gate Multi-layer persistence to m > k.
+        const bool mlayer_bit_set = m >= 0 && m < MAX_NUM_MLAYERS &&
+                                    x < GLOBAL_XLAYER_ID &&
+                                    (persisted->mlayer_map[x] & (1u << m)) != 0;
         int applies;
         if (m == k) {
           // Temporal persistence.
+          const bool targeted_at_k =
+              persisted->layer_idc != AVM_LAYER_VALUES || mlayer_bit_set;
           applies =
-              targeted_at_m && is_tlayer_transitively_dependent(seq, k, c, t);
-        } else if (m > k && targeted_at_m &&
+              targeted_at_k && is_tlayer_transitively_dependent(seq, k, c, t);
+        } else if (m > k && persisted->layer_idc == AVM_LAYER_VALUES &&
+                   mlayer_bit_set &&
                    is_mlayer_transitively_dependent(seq, m, k)) {
           // Multi-layer persistence gates Combined persistence.
           applies = is_tlayer_transitively_dependent(seq, m, c, t);

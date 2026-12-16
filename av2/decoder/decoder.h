@@ -467,7 +467,10 @@ typedef struct AV2Decoder {
   // clobber an older unit that still applies to layers the new one does
   // not reach; avm_apply_persistent_metadata_to_img() picks, among the
   // candidates that apply to the current frame, the one with the highest
-  // persistent_metadata_seq. Not cleared on a new CVS or decoder resync.
+  // persistent_metadata_seq.
+  // TODO(any): Not cleared on a new CVS or decoder resync, so metadata from
+  // an earlier CVS can leak into a subsequent one. To be addressed in a
+  // follow-up.
   avm_metadata_t *persistent_metadata[MAX_NUM_XLAYERS][NUM_OBU_METADATA_TYPES]
                                      [MAX_NUM_MLAYERS][MAX_NUM_TLAYERS];
   // Signaling order of the corresponding entry in 'persistent_metadata',
