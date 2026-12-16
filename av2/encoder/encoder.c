@@ -4551,7 +4551,7 @@ static int encode_with_recode_loop(AV2_COMP *cpi, size_t *size, uint8_t *dest) {
 
     // Special case for overlay frame.
     if (loop && rc->is_src_frame_alt_ref &&
-        rc->projected_frame_size < rc->max_frame_bandwidth) {
+        rc->projected_frame_size < av2_cq_effective_max_frame_bandwidth(cpi)) {
       loop = 0;
     }
 
