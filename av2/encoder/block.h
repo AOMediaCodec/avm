@@ -45,6 +45,56 @@ extern "C" {
 /*! \brief Number of slots in the dry-pass rd grid. */
 #define TWO_PASS_DRY_RD_SLOTS (TWO_PASS_DRY_RD_GRID * TWO_PASS_DRY_RD_BSIZES)
 
+/*! \brief A dry-pass inter block whose refs the wet pass reuses. */
+typedef struct {
+  /*! \brief Row of the block, in mi units. */
+  int mi_row;
+  /*! \brief Column of the block, in mi units. */
+  int mi_col;
+  /*! \brief Size of the block. */
+  BLOCK_SIZE bsize;
+  /*! \brief Reference frames the dry pass picked. */
+  MV_REFERENCE_FRAME ref_frame[2];
+} DRY_PASS_BLOCK;
+
+/*! \brief State of the SB-level two-pass partition search. */
+typedef struct {
+  /*!\name Which pass is running */
+  /**@{*/
+  /*! \brief True during the dry pass of the SB-level two-pass partition
+   * search; gates the block-level dry-pass shortcuts. */
+  bool apply_dry_pass_shortcuts;
+  /*! \brief True during the wet pass of the fast SB-level two-pass partition
+   * search; a block on this path may consume the dry-pass template. */
+  bool may_consume_dry_pass_info;
+  /**@}*/
+
+  /*!\name State of the current superblock */
+  /**@{*/
+  /*! \brief The dry pass's best rdcost per block, or 0 when absent. Indexed by
+   * dry_pass_rd_slot(). Reset per superblock. */
+  int64_t unit_dry_rd[TWO_PASS_DRY_RD_SLOTS];
+  /*! \brief For the dry pass when the superblock is a 256x256 and the mode is
+   * NEARMV without residual and the previous frame coded it whole too;
+   * the wet pass then only re-evaluates NEARMV.
+   */
+  bool dry_static_256;
+  /*! \brief Blocks whose dry-pass refs the wet pass reuses. */
+  DRY_PASS_BLOCK dry_reuse_blocks[TWO_PASS_DRY_RD_GRID];
+  /*! \brief Number of entries in dry_reuse_blocks. */
+  int num_dry_reuse_blocks;
+  /**@}*/
+
+  /*!\name State of the block being searched */
+  /**@{*/
+  /*! \brief The dry pass's best rdcost of the block being searched in the wet
+   * pass, or 0 when absent. Set by pick_sb_modes(). */
+  int64_t cur_dry_pass_rd;
+  /*! \brief The entry of dry_reuse_blocks for this block, or NULL. */
+  const DRY_PASS_BLOCK *dry_reuse;
+  /**@}*/
+} TWO_PASS_SEARCH_STATE;
+
 //! Minimum linear dimension of a tpl block
 #define MIN_TPL_BSIZE_1D 16
 //! Maximum number of tpl block in a super block
@@ -1715,10 +1765,6 @@ typedef struct macroblock {
   /*! \brief Whether the whole superblock is inside the frame boudnary */
   bool is_whole_sb;
 
-  /*! \brief True during the dry pass of the SB-level two-pass partition
-   * search; gates the block-level dry-pass shortcuts. */
-  bool apply_dry_pass_shortcuts;
-
   /*! \brief True while the chroma intra mode search ranks UV modes without the
    * cross-chroma-component transform (CCTX) search: block_rd_txfm_joint_uv()
    * keeps CCTX_NONE for every transform block (but still reconstructs it). Set
@@ -1726,23 +1772,8 @@ typedef struct macroblock {
    * av2_set_two_pass_flags()). */
   bool skip_cctx_search;
 
-  /*! \brief The dry pass's best rdcost per block, or 0 when absent. Indexed by
-   * dry_pass_rd_slot(). Reset per superblock. */
-  int64_t unit_dry_rd[TWO_PASS_DRY_RD_SLOTS];
-
-  /*! \brief The dry pass's best rdcost of the block being searched in the wet
-   * pass, or 0 when absent. Set by pick_sb_modes(). */
-  int64_t cur_dry_pass_rd;
-
-  /*! \brief True during the wet pass of the fast SB-level two-pass partition
-   * search; a block on this path may consume the dry-pass template. */
-  bool may_consume_dry_pass_info;
-
-  /*! \brief For the dry pass when the superblock is a 256x256 and the mode is
-   * NEARMV without residual and the previous frame coded it whole too;
-   * the wet pass then only re-evaluates NEARMV.
-   */
-  bool dry_static_256;
+  /*! \brief State of the SB-level two-pass partition search. */
+  TWO_PASS_SEARCH_STATE two_pass;
 
   /*! \brief Cap on top intra Y candidates for full RD. */
   int intra_mode_prune_top;

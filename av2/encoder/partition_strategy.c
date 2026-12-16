@@ -569,7 +569,7 @@ void av2_prune_partitions_before_search(
   const int sms_split_dry_pass =
       !sms_split_ml_active &&
       cpi->sf.part_sf.dry_pass_simple_motion_search_split &&
-      x->apply_dry_pass_shortcuts &&
+      x->two_pass.apply_dry_pass_shortcuts &&
       partition_search_state->forced_partition == PARTITION_INVALID;
   const int try_split_only =
       !cpi->is_screen_content_type &&

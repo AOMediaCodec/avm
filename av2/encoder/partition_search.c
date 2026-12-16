@@ -629,7 +629,7 @@ static AVM_INLINE void record_dry_pass_rd(MACROBLOCK *x, BLOCK_SIZE sb_size,
   if (rdcost <= 0 || rdcost == INT64_MAX) return;
   const int slot_idx = dry_pass_rd_slot(sb_size, mi_row, mi_col, bsize);
   if (slot_idx < 0) return;
-  int64_t *const slot = &x->unit_dry_rd[slot_idx];
+  int64_t *const slot = &x->two_pass.unit_dry_rd[slot_idx];
   if (*slot == 0 || rdcost < *slot) *slot = rdcost;
 }
 
@@ -638,14 +638,32 @@ static AVM_INLINE void record_dry_pass_rd(MACROBLOCK *x, BLOCK_SIZE sb_size,
 static AVM_INLINE int64_t dry_pass_rd_bound(const MACROBLOCK *x,
                                             BLOCK_SIZE sb_size, int mi_row,
                                             int mi_col, BLOCK_SIZE bsize) {
-  if (!x->may_consume_dry_pass_info) return 0;
+  if (!x->two_pass.may_consume_dry_pass_info) return 0;
   const int slot_idx = dry_pass_rd_slot(sb_size, mi_row, mi_col, bsize);
   if (slot_idx < 0) return 0;
-  const int64_t rd = x->unit_dry_rd[slot_idx];
+  const int64_t rd = x->two_pass.unit_dry_rd[slot_idx];
   if (rd <= 0) return 0;
   // Guard the multiply against overflow on very large rd values.
   if (rd > INT64_MAX / (100 + TWO_PASS_WARMSTART_MARGIN_PCT)) return 0;
   return rd * (100 + TWO_PASS_WARMSTART_MARGIN_PCT) / 100;
+}
+
+// The dry-pass block whose refs this wet-pass block reuses, or NULL.
+static AVM_INLINE const DRY_PASS_BLOCK *find_dry_pass_block(const MACROBLOCK *x,
+                                                            int mi_row,
+                                                            int mi_col,
+                                                            BLOCK_SIZE bsize) {
+  if (!x->two_pass.may_consume_dry_pass_info ||
+      x->e_mbd.tree_type != SHARED_PART) {
+    return NULL;
+  }
+  for (int i = 0; i < x->two_pass.num_dry_reuse_blocks; i++) {
+    const DRY_PASS_BLOCK *const b = &x->two_pass.dry_reuse_blocks[i];
+    if (b->mi_row == mi_row && b->mi_col == mi_col && b->bsize == bsize) {
+      return b;
+    }
+  }
+  return NULL;
 }
 
 /*!\brief Interface for AV2 mode search for an individual coding block
@@ -882,24 +900,30 @@ static void pick_sb_modes(AV2_COMP *const cpi, ThreadData *td,
           dry_pass_rd_bound(x, cm->sb_size, mi_row, mi_col, bsize);
       const bool warmstart_applied =
           warmstart_bound > 0 && warmstart_bound < best_rd.rdcost;
-      x->cur_dry_pass_rd = 0;
-      if (x->may_consume_dry_pass_info) {
+      x->two_pass.cur_dry_pass_rd = 0;
+      if (x->two_pass.may_consume_dry_pass_info) {
         const int slot_idx =
             dry_pass_rd_slot(cm->sb_size, mi_row, mi_col, bsize);
-        if (slot_idx >= 0) x->cur_dry_pass_rd = x->unit_dry_rd[slot_idx];
+        if (slot_idx >= 0)
+          x->two_pass.cur_dry_pass_rd = x->two_pass.unit_dry_rd[slot_idx];
       }
+      // Try the reused dry-pass refs first; fall back to the full search.
+      x->two_pass.dry_reuse = find_dry_pass_block(x, mi_row, mi_col, bsize);
       av2_rd_pick_inter_mode_sb(
           cpi, tile_data, x, rd_cost, bsize, ctx,
           warmstart_applied ? warmstart_bound : best_rd.rdcost,
           skip_inter_modes_by_none_part);
-      if (warmstart_applied && rd_cost->rate == INT_MAX) {
+      if ((warmstart_applied || x->two_pass.dry_reuse) &&
+          rd_cost->rate == INT_MAX) {
+        x->two_pass.dry_reuse = NULL;
         av2_rd_pick_inter_mode_sb(cpi, tile_data, x, rd_cost, bsize, ctx,
                                   best_rd.rdcost,
                                   skip_inter_modes_by_none_part);
       }
+      x->two_pass.dry_reuse = NULL;
     }
     // Dry pass: record the rd it achieved, to bound the wet pass on this block.
-    if (x->apply_dry_pass_shortcuts && rd_cost->rate != INT_MAX) {
+    if (x->two_pass.apply_dry_pass_shortcuts && rd_cost->rate != INT_MAX) {
       record_dry_pass_rd(x, cm->sb_size, mi_row, mi_col, bsize,
                          rd_cost->rdcost);
     }
@@ -3406,7 +3430,8 @@ static AVM_INLINE PARTITION_TYPE get_forced_partition_type(
   }
 
   if (frame_is_intra_only(cm) && xd->tree_type == CHROMA_PART &&
-      x->may_consume_dry_pass_info && partition_allowed[PARTITION_NONE]) {
+      x->two_pass.may_consume_dry_pass_info &&
+      partition_allowed[PARTITION_NONE]) {
     if (ptree_luma && ptree_luma->partition == PARTITION_NONE) {
       return PARTITION_NONE;
     }
@@ -4865,7 +4890,8 @@ static void none_partition_search(
 
   // Skip the deblock-aware distortion refinement in the fast dry pass, which
   // only ranks shapes. Derived from multi_pass_mode because
-  // x->apply_dry_pass_shortcuts is not yet set at the rd-bound site below.
+  // x->two_pass.apply_dry_pass_shortcuts is not yet set at the rd-bound site
+  // below.
   const bool is_fast_dry_pass = av2_two_pass_part_is_fast(&cpi->sf.part_sf) &&
                                 multi_pass_mode == SB_DRY_PASS;
 
@@ -6274,7 +6300,7 @@ static AVM_INLINE bool can_reuse_counterpart_block(
 static AVM_INLINE void keep_rect_candidates_in_wet_pass(
     const AV2_COMMON *cm, const MACROBLOCK *x,
     PartitionSearchState *part_search_state) {
-  if (!x->may_consume_dry_pass_info || frame_is_intra_only(cm)) return;
+  if (!x->two_pass.may_consume_dry_pass_info || frame_is_intra_only(cm)) return;
   if (part_search_state->found_best_partition ||
       part_search_state->terminate_partition_search ||
       part_search_state->forced_partition != PARTITION_INVALID ||
@@ -6915,9 +6941,9 @@ BEGIN_PARTITION_SEARCH:
       // Static superblock: NONE from a predicted MV without residual, and the
       // previous frame coded it whole as well.
       const PICK_MODE_CONTEXT *nctx = pc_tree->none[pc_tree->region_type];
-      x->dry_static_256 = is_none && nctx && nctx->skippable &&
-                          nctx->mic.mode == NEARMV &&
-                          cpi->sb256_none_prev[sb_idx];
+      x->two_pass.dry_static_256 = is_none && nctx && nctx->skippable &&
+                                   nctx->mic.mode == NEARMV &&
+                                   cpi->sb256_none_prev[sb_idx];
     } else {
       cpi->sb256_none_cur[sb_idx] = is_none;
     }

@@ -662,10 +662,11 @@ int64_t av2_rd_pick_intra_sbuv_mode(const AV2_COMP *const cpi, MACROBLOCK *x,
   // Rank the modes with CCTX_NONE only and run the CCTX search for the winner
   // alone. Not needed when the CCTX search is already skipped in the dry pass
   // or when CCTX is not applicable.
-  const bool rank_without_cctx =
-      cpi->sf.intra_sf.uv_mode_rank_skip_cctx &&
-      !xd->lossless[mbmi->segment_id] && is_cctx_allowed(cm, xd) &&
-      !(x->apply_dry_pass_shortcuts && cpi->sf.tx_sf.disable_cctx_dry_pass);
+  const bool rank_without_cctx = cpi->sf.intra_sf.uv_mode_rank_skip_cctx &&
+                                 !xd->lossless[mbmi->segment_id] &&
+                                 is_cctx_allowed(cm, xd) &&
+                                 !(x->two_pass.apply_dry_pass_shortcuts &&
+                                   cpi->sf.tx_sf.disable_cctx_dry_pass);
   // True if the RD stats of 'best_mbmi' were obtained with the CCTX search.
   bool best_has_cctx_search = !rank_without_cctx;
   // Mode cost (excluding the token rate) of 'best_mbmi'.
@@ -1787,7 +1788,7 @@ static AVM_INLINE void refine_winner_intra_mode_tx(
   // Dry pass ranks partition shapes only, so winner-mode TX refinement is
   // wasted precision: the dry-pass overrides re-collapse the search back to
   // MODE_EVAL-quality anyway. See refine_winner_mode_tx() for the inter path.
-  if (x->apply_dry_pass_shortcuts) return;
+  if (x->two_pass.apply_dry_pass_shortcuts) return;
 
   // If previous searches use only the default tx type/no R-D optimization of
   // quantized coeffs, do an extra search for the best tx type/better R-D
@@ -1894,7 +1895,7 @@ int64_t av2_rd_pick_intra_sby_mode(const AV2_COMP *const cpi, ThreadData *td,
   x->winner_mode_count = 0;
   mbmi->dpcm_mode_y = 0;
   const bool intra_dry_pass =
-      frame_is_intra_only(cm) && x->apply_dry_pass_shortcuts;
+      frame_is_intra_only(cm) && x->two_pass.apply_dry_pass_shortcuts;
 
   const MB_MODE_INFO *const cached_mode = get_reusable_intra_mode_cache(
       x, cpi->sf.intra_sf.reuse_intra_mode_cache_on_revisit);

@@ -507,6 +507,10 @@ typedef struct PARTITION_SPEED_FEATURES {
   // qindex-based schedule.
   int inter_two_pass_resplit_max_side;
 
+  // Two-pass search: on kept dry-pass skip blocks, the wet pass searches only
+  // the dry pass's reference frames and TIP, with no intra.
+  int wet_pass_reuse_dry_refs_on_skip;
+
   // Controls two-pass superblock partition search on intra-only/key frames:
   // TWO_PASS_PART_OFF (0), TWO_PASS_PART_CONSERVATIVE (1), or
   // TWO_PASS_PART_FAST (2).

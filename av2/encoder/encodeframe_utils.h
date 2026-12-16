@@ -165,15 +165,15 @@ static AVM_INLINE void av2_set_two_pass_flags(
     const PartitionSearchState *part_search_state) {
   const bool fast_two_pass = av2_two_pass_part_is_fast(&cpi->sf.part_sf);
   x->skip_cctx_search = false;
-  x->apply_dry_pass_shortcuts = fast_two_pass &&
-                                (multi_pass_mode == SB_DRY_PASS) &&
-                                !x->must_find_valid_partition;
-  x->may_consume_dry_pass_info =
+  x->two_pass.apply_dry_pass_shortcuts = fast_two_pass &&
+                                         (multi_pass_mode == SB_DRY_PASS) &&
+                                         !x->must_find_valid_partition;
+  x->two_pass.may_consume_dry_pass_info =
       fast_two_pass && (multi_pass_mode == SB_WET_PASS);
   const bool is_wet_pass_reuse =
       (fast_two_pass && multi_pass_mode == SB_WET_PASS && part_search_state &&
        part_search_state->forced_partition != PARTITION_INVALID);
-  if (x->apply_dry_pass_shortcuts) {
+  if (x->two_pass.apply_dry_pass_shortcuts) {
     // Dry pass: rough shape ranking only.
     x->intra_mode_prune_top = 1;
     const int dry_top = cpi->sf.inter_sf.dry_pass_inter_mode_prune_top;
@@ -220,8 +220,9 @@ static AVM_INLINE void av2_set_two_pass_flags(
 static AVM_INLINE bool av2_partition_ml_pruning_active(
     const MACROBLOCK *x, PARTITION_TYPE forced_partition) {
   if (x->must_find_valid_partition) return false;
-  if (x->apply_dry_pass_shortcuts) return false;
-  if (x->may_consume_dry_pass_info && forced_partition != PARTITION_INVALID) {
+  if (x->two_pass.apply_dry_pass_shortcuts) return false;
+  if (x->two_pass.may_consume_dry_pass_info &&
+      forced_partition != PARTITION_INVALID) {
     return false;
   }
   return true;
