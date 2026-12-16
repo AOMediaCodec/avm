@@ -2223,23 +2223,31 @@ static AVM_INLINE void setup_bru_active_info(AV2_COMMON *const cm,
   // need to refresh bru.active_mode_map every frame
   memset(cm->bru.active_mode_map, 2, sizeof(uint8_t) * cm->bru.total_units);
   if (cm->seq_params.enable_bru) {
-    cm->bru.enabled = avm_rb_read_bit(rb);
-    if (cm->bru.enabled) {
+    const int bru_enabled = avm_rb_read_bit(rb);
+    if (bru_enabled) {
       if (cm->ref_frames_info.num_total_refs <= 0) {
         avm_internal_error(&cm->error, AVM_CODEC_CORRUPT_FRAME,
                            "Invalid BRU Ref: no valid reference frames");
       }
-      memset(cm->bru.active_mode_map, 0, sizeof(uint8_t) * cm->bru.total_units);
-      cm->bru.update_ref_idx = avm_rb_read_literal(
+      const int update_ref_idx = avm_rb_read_literal(
           rb, avm_ceil_log2(cm->ref_frames_info.num_total_refs));
-      cm->bru.frame_inactive_flag = avm_rb_read_bit(rb);
-      if (cm->bru.frame_inactive_flag) {
-        cm->features.disable_cdf_update = 1;
+      if (update_ref_idx >= cm->ref_frames_info.num_total_refs) {
+        avm_internal_error(&cm->error, AVM_CODEC_CORRUPT_FRAME,
+                           "Invalid BRU Ref: out of range (%d >= %d)",
+                           update_ref_idx, cm->ref_frames_info.num_total_refs);
       }
+      const int frame_inactive_flag = avm_rb_read_bit(rb);
       if (!cm->immediate_output_picture) {
         avm_internal_error(&cm->error, AVM_CODEC_ERROR,
                            "Invalid immediate_output_picture: BRU frame must "
                            "be immediate_output_picture");
+      }
+      memset(cm->bru.active_mode_map, 0, sizeof(uint8_t) * cm->bru.total_units);
+      cm->bru.enabled = 1;
+      cm->bru.update_ref_idx = update_ref_idx;
+      cm->bru.frame_inactive_flag = frame_inactive_flag;
+      if (cm->bru.frame_inactive_flag) {
+        cm->features.disable_cdf_update = 1;
       }
     }
   }
@@ -8634,6 +8642,8 @@ static int read_uncompressed_header(AV2Decoder *pbi, OBU_TYPE obu_type,
         }
       }
       if (cm->bru.update_ref_idx != -1) {
+        assert(cm->bru.explicit_ref_idx >= 0 &&
+               cm->bru.explicit_ref_idx < seq_params->ref_frames);
         for (int i = 0; i < cm->ref_frames_info.num_total_refs; ++i) {
           if (cm->bru.update_ref_idx != i) {
             if (cm->ref_frame_map[cm->bru.explicit_ref_idx] ==
