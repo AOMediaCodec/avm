@@ -272,6 +272,86 @@ void av2_highbd_quantize_fp_c(const int use_tcq_deadzone_boost,
                               scan, iscan, NULL, NULL, log_scale);
 }
 
+void av2_highbd_quantize_fp_yrd_c(
+    const tran_low_t *coeff_ptr, intptr_t n_coeffs, const int32_t *round_ptr,
+    const int32_t *quant_ptr, const int32_t *dequant_ptr, const int16_t *iscan,
+    int log_scale, int bd, int compute_sse, uint16_t *eob_ptr, int *satd_ptr,
+    int64_t *dist_ptr, int64_t *sse_ptr) {
+  const int q_shift = 16 - log_scale + QUANT_FP_BITS;
+  const int log_scaled_round_arr[2] = {
+    ROUND_POWER_OF_TWO(round_ptr[0], log_scale),
+    ROUND_POWER_OF_TWO(round_ptr[1], log_scale),
+  };
+  int eob = 0;
+  int satd = 0;
+  int64_t error = 0;
+  int64_t sqcoeff = 0;
+  for (intptr_t i = 0; i < n_coeffs; ++i) {
+    const int coeff = coeff_ptr[i];
+    const int rc01 = (i != 0);
+    const int abs_coeff = abs(coeff);
+    const int64_t coeff_sq = (int64_t)abs_coeff * abs_coeff;
+    if (compute_sse) sqcoeff += coeff_sq;
+    if (((tran_high_t)abs_coeff << (1 + log_scale + QUANT_TABLE_BITS)) >=
+        (tran_high_t)dequant_ptr[rc01]) {
+      const int64_t tmp = (int64_t)abs_coeff + log_scaled_round_arr[rc01];
+      const int abs_qcoeff = (int)((tmp * quant_ptr[rc01]) >> q_shift);
+      if (abs_qcoeff) {
+        satd += abs_qcoeff;
+        const int cand_eob = iscan[i] + 1;
+        if (cand_eob > eob) eob = cand_eob;
+      }
+      const tran_low_t abs_dqcoeff =
+          (tran_low_t)ROUND_POWER_OF_TWO_64(
+              (tran_high_t)abs_qcoeff * dequant_ptr[rc01], QUANT_TABLE_BITS) >>
+          log_scale;
+      const int64_t diff = (int64_t)abs_coeff - abs_dqcoeff;
+      if (compute_sse) {
+        error += diff * diff;
+      } else if (abs_dqcoeff) {
+        error += diff * diff - coeff_sq;
+      }
+    } else if (compute_sse) {
+      error += coeff_sq;
+    }
+  }
+  *eob_ptr = (uint16_t)eob;
+  *satd_ptr = satd;
+  if (compute_sse) {
+    const int shift = 2 * (bd - 8);
+    const int rounding = shift > 0 ? (1 << (shift - 1)) : 0;
+    *dist_ptr = (error + rounding) >> shift;
+    *sse_ptr = (sqcoeff + rounding) >> shift;
+  } else {
+    *dist_ptr = error;
+    *sse_ptr = 0;
+  }
+}
+
+void av2_highbd_hadamard_8x8_quantize_fp_yrd_c(
+    const int16_t *src_diff, ptrdiff_t src_stride, const int32_t *round_ptr,
+    const int32_t *quant_ptr, const int32_t *dequant_ptr, const int16_t *iscan,
+    int compute_sse, uint16_t *eob_ptr, int *satd_ptr, int64_t *dist_ptr,
+    int64_t *sse_ptr) {
+  DECLARE_ALIGNED(32, tran_low_t, coeff_buf[64]);
+  avm_highbd_hadamard_8x8(src_diff, src_stride, coeff_buf);
+  av2_highbd_quantize_fp_yrd(coeff_buf, 64, round_ptr, quant_ptr, dequant_ptr,
+                             iscan, /*log_scale=*/0, /*bd=*/8, compute_sse,
+                             eob_ptr, satd_ptr, dist_ptr, sse_ptr);
+}
+
+void av2_highbd_hadamard_16x16_quantize_fp_yrd_c(
+    const int16_t *src_diff, ptrdiff_t src_stride, const int32_t *round_ptr,
+    const int32_t *quant_ptr, const int32_t *dequant_ptr, const int16_t *iscan,
+    int compute_sse, uint16_t *eob_ptr, int *satd_ptr, int64_t *dist_ptr,
+    int64_t *sse_ptr) {
+  DECLARE_ALIGNED(32, tran_low_t, coeff_buf[256]);
+  avm_highbd_hadamard_16x16(src_diff, src_stride, coeff_buf);
+  av2_highbd_quantize_fp_yrd(coeff_buf, 256, round_ptr, quant_ptr, dequant_ptr,
+                             iscan, /*log_scale=*/0, /*bd=*/8, compute_sse,
+                             eob_ptr, satd_ptr, dist_ptr, sse_ptr);
+}
+
 static void invert_quant(int32_t *quant, int32_t *shift, int d) {
   uint32_t t;
   int l;

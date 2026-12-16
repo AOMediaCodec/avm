@@ -155,3 +155,62 @@ int avm_vector_var_sse2(const int16_t *ref, const int16_t *src, const int bwl) {
   const uint64_t meansq = (uint64_t)abs(mean) * (uint64_t)abs(mean);
   return sse - (uint32_t)(meansq >> (bwl + 2));
 }
+
+unsigned int avm_highbd_avg_4x4_sse2(const uint16_t *s, int p) {
+  const __m128i r0 = _mm_loadl_epi64((const __m128i *)s);
+  const __m128i r1 = _mm_loadl_epi64((const __m128i *)(s + p));
+  const __m128i r2 = _mm_loadl_epi64((const __m128i *)(s + 2 * p));
+  const __m128i r3 = _mm_loadl_epi64((const __m128i *)(s + 3 * p));
+  const __m128i sum16 =
+      _mm_add_epi16(_mm_add_epi16(r0, r1), _mm_add_epi16(r2, r3));
+  const __m128i sum32 = _mm_madd_epi16(sum16, _mm_set1_epi16(1));
+  const __m128i sum_total = _mm_add_epi32(sum32, _mm_srli_epi64(sum32, 32));
+  return (unsigned int)((_mm_cvtsi128_si32(sum_total) + 8) >> 4);
+}
+
+void avm_highbd_avg_4x4_quad_sse2(const uint16_t *s, int p, int *avg) {
+  const __m128i one = _mm_set1_epi16(1);
+  const __m128i s01 = _mm_add_epi16(_mm_loadu_si128((const __m128i *)s),
+                                    _mm_loadu_si128((const __m128i *)(s + p)));
+  const __m128i s23 =
+      _mm_add_epi16(_mm_loadu_si128((const __m128i *)(s + 2 * p)),
+                    _mm_loadu_si128((const __m128i *)(s + 3 * p)));
+  const __m128i s45 =
+      _mm_add_epi16(_mm_loadu_si128((const __m128i *)(s + 4 * p)),
+                    _mm_loadu_si128((const __m128i *)(s + 5 * p)));
+  const __m128i s67 =
+      _mm_add_epi16(_mm_loadu_si128((const __m128i *)(s + 6 * p)),
+                    _mm_loadu_si128((const __m128i *)(s + 7 * p)));
+  const __m128i top32 = _mm_madd_epi16(_mm_add_epi16(s01, s23), one);
+  const __m128i bot32 = _mm_madd_epi16(_mm_add_epi16(s45, s67), one);
+  const __m128i even = _mm_castps_si128(
+      _mm_shuffle_ps(_mm_castsi128_ps(top32), _mm_castsi128_ps(bot32),
+                     _MM_SHUFFLE(2, 0, 2, 0)));
+  const __m128i odd = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(top32),
+                                                      _mm_castsi128_ps(bot32),
+                                                      _MM_SHUFFLE(3, 1, 3, 1)));
+  const __m128i sums = _mm_add_epi32(even, odd);
+  const __m128i avgs =
+      _mm_srli_epi32(_mm_add_epi32(sums, _mm_set1_epi32(8)), 4);
+  _mm_storeu_si128((__m128i *)avg, avgs);
+}
+
+unsigned int avm_highbd_avg_8x8_sse2(const uint16_t *s, int p) {
+  const __m128i one = _mm_set1_epi16(1);
+  const __m128i s01 = _mm_add_epi16(_mm_loadu_si128((const __m128i *)s),
+                                    _mm_loadu_si128((const __m128i *)(s + p)));
+  const __m128i s23 =
+      _mm_add_epi16(_mm_loadu_si128((const __m128i *)(s + 2 * p)),
+                    _mm_loadu_si128((const __m128i *)(s + 3 * p)));
+  const __m128i s45 =
+      _mm_add_epi16(_mm_loadu_si128((const __m128i *)(s + 4 * p)),
+                    _mm_loadu_si128((const __m128i *)(s + 5 * p)));
+  const __m128i s67 =
+      _mm_add_epi16(_mm_loadu_si128((const __m128i *)(s + 6 * p)),
+                    _mm_loadu_si128((const __m128i *)(s + 7 * p)));
+  __m128i sum32 = _mm_add_epi32(_mm_madd_epi16(_mm_add_epi16(s01, s23), one),
+                                _mm_madd_epi16(_mm_add_epi16(s45, s67), one));
+  sum32 = _mm_add_epi32(sum32, _mm_srli_si128(sum32, 8));
+  sum32 = _mm_add_epi32(sum32, _mm_srli_epi64(sum32, 32));
+  return (unsigned int)((_mm_cvtsi128_si32(sum32) + 32) >> 6);
+}

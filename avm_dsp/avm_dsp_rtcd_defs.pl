@@ -560,7 +560,11 @@ if (avm_config("CONFIG_AV2_ENCODER") eq "yes") {
   # Avg
   #
   add_proto qw/unsigned int avm_highbd_avg_8x8/, "const uint16_t *, int p";
+  specialize qw/avm_highbd_avg_8x8 sse2/;
   add_proto qw/unsigned int avm_highbd_avg_4x4/, "const uint16_t *, int p";
+  specialize qw/avm_highbd_avg_4x4 sse2/;
+  add_proto qw/void avm_highbd_avg_4x4_quad/, "const uint16_t *, int p, int *avg";
+  specialize qw/avm_highbd_avg_4x4_quad sse2/;
   add_proto qw/void avm_highbd_minmax_8x8/, "const uint16_t *s, int p, const uint16_t *d, int dp, int *min, int *max";
 
   add_proto qw/void avm_int_pro_row/, "int16_t *hbuf, const uint16_t *ref, const int ref_stride, const int width, const int height, int norm_factor";

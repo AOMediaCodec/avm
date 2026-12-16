@@ -317,6 +317,29 @@ static inline void fill_variance_4x4avg(const uint16_t *src_buf, int src_stride,
                                         int x8_idx, int y8_idx, VP8x8 *vst,
                                         int pixels_wide, int pixels_high,
                                         int bit_depth) {
+  if (x8_idx + 4 < pixels_wide && y8_idx + 4 < pixels_high) {
+    int src_avg[4];
+    avm_highbd_avg_4x4_quad(src_buf + y8_idx * src_stride + x8_idx, src_stride,
+                            src_avg);
+    if (dst_buf != NULL) {
+      int dst_avg[4];
+      avm_highbd_avg_4x4_quad(dst_buf + y8_idx * dst_stride + x8_idx,
+                              dst_stride, dst_avg);
+      for (int idx = 0; idx < 4; ++idx) {
+        const int sum = src_avg[idx] - dst_avg[idx];
+        fill_variance((unsigned int)(sum * sum), sum, 0,
+                      &vst->split[idx].part_variances.none);
+      }
+      return;
+    }
+    const int mid = 1 << (bit_depth - 1);
+    for (int idx = 0; idx < 4; ++idx) {
+      const int sum = src_avg[idx] - mid;
+      fill_variance((unsigned int)(sum * sum), sum, 0,
+                    &vst->split[idx].part_variances.none);
+    }
+    return;
+  }
   for (int idx = 0; idx < 4; idx++) {
     const int x4_idx = x8_idx + GET_BLK_IDX_X(idx, 2);
     const int y4_idx = y8_idx + GET_BLK_IDX_Y(idx, 2);
