@@ -353,14 +353,33 @@ static AVM_INLINE void mode_estimation(AV2_COMP *cpi, MACROBLOCK *x, int mi_row,
 
   // Number of pixels in a tpl block
   const int tpl_block_pels = tpl_data->tpl_bsize_1d * tpl_data->tpl_bsize_1d;
-  // Allocate temporary buffers used in motion estimation.
-  uint16_t *predictor = avm_memalign(32, tpl_block_pels * sizeof(uint16_t));
-  int16_t *src_diff = avm_memalign(32, tpl_block_pels * sizeof(int16_t));
-  tran_low_t *coeff = avm_memalign(32, tpl_block_pels * sizeof(tran_low_t));
-  tran_low_t *qcoeff = avm_memalign(32, tpl_block_pels * sizeof(tran_low_t));
-  tran_low_t *dqcoeff = avm_memalign(32, tpl_block_pels * sizeof(tran_low_t));
+  // Use stack-aligned buffers for standard <=32x32 TPL blocks to avoid
+  // multi-threaded heap lock contention on every TPL block.
+  DECLARE_ALIGNED(32, uint16_t, predictor_stk[1024]);
+  DECLARE_ALIGNED(32, int16_t, src_diff_stk[1024]);
+  DECLARE_ALIGNED(32, tran_low_t, coeff_stk[1024]);
+  DECLARE_ALIGNED(32, tran_low_t, qcoeff_stk[1024]);
+  DECLARE_ALIGNED(32, tran_low_t, dqcoeff_stk[1024]);
+  DECLARE_ALIGNED(32, tran_low_t, best_coeff_stk[1024]);
+  const int use_heap = (tpl_block_pels > 1024);
+  uint16_t *predictor =
+      use_heap ? avm_memalign(32, tpl_block_pels * sizeof(uint16_t))
+               : predictor_stk;
+  int16_t *src_diff = use_heap
+                          ? avm_memalign(32, tpl_block_pels * sizeof(int16_t))
+                          : src_diff_stk;
+  tran_low_t *coeff =
+      use_heap ? avm_memalign(32, tpl_block_pels * sizeof(tran_low_t))
+               : coeff_stk;
+  tran_low_t *qcoeff =
+      use_heap ? avm_memalign(32, tpl_block_pels * sizeof(tran_low_t))
+               : qcoeff_stk;
+  tran_low_t *dqcoeff =
+      use_heap ? avm_memalign(32, tpl_block_pels * sizeof(tran_low_t))
+               : dqcoeff_stk;
   tran_low_t *best_coeff =
-      avm_memalign(32, tpl_block_pels * sizeof(tran_low_t));
+      use_heap ? avm_memalign(32, tpl_block_pels * sizeof(tran_low_t))
+               : best_coeff_stk;
   int64_t recon_error = 1, sse = 1;
 
   memset(tpl_stats, 0, sizeof(*tpl_stats));
@@ -614,13 +633,15 @@ static AVM_INLINE void mode_estimation(AV2_COMP *cpi, MACROBLOCK *x, int mi_row,
     }
   }
 
-  // Free temporary buffers.
-  avm_free(predictor);
-  avm_free(src_diff);
-  avm_free(coeff);
-  avm_free(qcoeff);
-  avm_free(dqcoeff);
-  avm_free(best_coeff);
+  // Free temporary buffers if heap-allocated.
+  if (use_heap) {
+    avm_free(predictor);
+    avm_free(src_diff);
+    avm_free(coeff);
+    avm_free(qcoeff);
+    avm_free(dqcoeff);
+    avm_free(best_coeff);
+  }
 }
 
 static int round_floor(int ref_pos, int bsize_pix) {
@@ -953,7 +974,7 @@ void av2_mc_flow_dispenser_row(AV2_COMP *cpi, MACROBLOCK *x, int mi_row,
                           tpl_data->border_in_pixels);
     xd->mb_to_left_edge = -GET_MV_SUBPEL(mi_col * MI_SIZE);
     xd->mb_to_right_edge =
-        GET_MV_SUBPEL(mi_params->mi_cols - mi_width - mi_col);
+        GET_MV_SUBPEL((mi_params->mi_cols - mi_width - mi_col) * MI_SIZE);
     mode_estimation(cpi, x, mi_row, mi_col, bsize, tx_size, &tpl_stats);
 
     // Motion flow dependency dispenser.
@@ -1003,6 +1024,37 @@ static void mc_flow_synthesizer(AV2_COMP *cpi, int frame_idx) {
   }
 }
 
+static AVM_INLINE void update_tpl_ref_map_entry(
+    const AV2_COMMON *const cm, RefFrameMapPair *const ref_frame_map_pairs,
+    int refresh_mask, int refresh_frame_map_index, int true_disp, int pyr_level,
+    FRAME_TYPE frame_type, int base_qindex) {
+  const int num_ref_frames = cm->seq_params.ref_frames;
+  if (!refresh_mask || refresh_frame_map_index >= num_ref_frames) return;
+  const int clamped_disp = AVMMAX(0, true_disp);
+  RefFrameMapPair *const primary =
+      &ref_frame_map_pairs[refresh_frame_map_index];
+  primary->frame_type = frame_type;
+  primary->ref_frame_for_inference = 1;
+  primary->ref_frame_restricted = 0;
+  primary->pyr_level = pyr_level;
+  primary->tlayer_id = cm->current_frame.tlayer_id;
+  primary->mlayer_id = cm->current_frame.mlayer_id;
+  primary->disp_order = clamped_disp;
+  primary->disp_order_removed = clamped_disp;
+  primary->base_qindex = base_qindex;
+  primary->width = cm->width;
+  primary->height = cm->height;
+  // A shown keyframe refreshes multiple slots pointing to the same buffer;
+  // match init_ref_map_pair() by keeping the first slot active (1) and marking
+  // duplicate slots free (-1) so subsequent GOP frames populate them cleanly.
+  for (int idx = refresh_frame_map_index + 1; idx < num_ref_frames; ++idx) {
+    if ((refresh_mask >> idx) & 1) {
+      ref_frame_map_pairs[idx] = *primary;
+      ref_frame_map_pairs[idx].ref_frame_for_inference = -1;
+    }
+  }
+}
+
 static AVM_INLINE void init_gop_frames_for_tpl(
     AV2_COMP *cpi, const EncodeFrameParams *const init_frame_params,
     GF_GROUP *gf_group, int gop_eval, int *tpl_group_frames,
@@ -1010,6 +1062,8 @@ static AVM_INLINE void init_gop_frames_for_tpl(
   AV2_COMMON *cm = &cpi->common;
   int cur_frame_idx = gf_group->index;
   *pframe_qindex = 0;
+  const int saved_lt_ref_disp_order = cpi->rc.lt_ref_disp_order;
+  const int saved_num_ref_key_frames = cm->num_ref_key_frames;
   RefFrameMapPair ref_frame_map_pairs[REF_FRAMES];
   init_ref_map_pair(cm, ref_frame_map_pairs,
                     init_frame_params->frame_type == KEY_FRAME,
@@ -1024,7 +1078,7 @@ static AVM_INLINE void init_gop_frames_for_tpl(
     if (frame_params.frame_type == KEY_FRAME || gop_eval ||
         cm->ref_frame_map[i] == NULL) {
       tpl_data->tpl_frame[-i - 1].gf_picture = NULL;
-      tpl_data->tpl_frame[-1 - 1].rec_picture = NULL;
+      tpl_data->tpl_frame[-i - 1].rec_picture = NULL;
       tpl_data->tpl_frame[-i - 1].frame_display_index = 0;
     } else {
       tpl_data->tpl_frame[-i - 1].gf_picture = &cm->ref_frame_map[i]->buf;
@@ -1105,14 +1159,13 @@ static AVM_INLINE void init_gop_frames_for_tpl(
 
     int refresh_frame_map_index =
         av2_get_refresh_ref_frame_map(cm, refresh_mask);
-    if (refresh_frame_map_index < cm->seq_params.ref_frames) {
-      ref_frame_map_pairs[refresh_frame_map_index].disp_order =
-          AVMMAX(0, true_disp);
-      ref_frame_map_pairs[refresh_frame_map_index].pyr_level =
-          get_true_pyr_level(gf_group->layer_depth[gf_index],
-                             frame_params.frame_type == KEY_FRAME,
-                             cpi->gf_group.max_layer_depth, 0);
-    }
+    update_tpl_ref_map_entry(
+        cm, ref_frame_map_pairs, refresh_mask, refresh_frame_map_index,
+        true_disp,
+        get_true_pyr_level(gf_group->layer_depth[gf_index],
+                           frame_params.frame_type == KEY_FRAME,
+                           cpi->gf_group.max_layer_depth, 0),
+        frame_params.frame_type, gf_group->q_val[gf_index]);
 
     for (int i = 0; i < INTER_REFS_PER_FRAME; ++i) {
       if (cm->remapped_ref_idx[i] != -1) {
@@ -1122,7 +1175,11 @@ static AVM_INLINE void init_gop_frames_for_tpl(
       }
     }
 
-    if (refresh_mask) ref_picture_map[refresh_frame_map_index] = gf_index;
+    if (refresh_mask) {
+      for (int i = 0; i < cm->seq_params.ref_frames; ++i) {
+        if ((refresh_mask >> i) & 1) ref_picture_map[i] = gf_index;
+      }
+    }
 
     ++*tpl_group_frames;
   }
@@ -1132,6 +1189,8 @@ static AVM_INLINE void init_gop_frames_for_tpl(
     const int true_disp = (int)(tpl_frame->frame_display_index) -
                           (gf_group->subgop_cfg != NULL &&
                            init_frame_params->immediate_output_picture);
+    cpi->rc.lt_ref_disp_order = saved_lt_ref_disp_order;
+    cm->num_ref_key_frames = saved_num_ref_key_frames;
     init_ref_map_pair(cm, ref_frame_map_pairs,
                       init_frame_params->frame_type == KEY_FRAME,
                       cpi->is_ras_frame == 1, /*use_olk_tu_ref_only=*/0);
@@ -1201,14 +1260,12 @@ static AVM_INLINE void init_gop_frames_for_tpl(
                                     true_disp, ref_frame_map_pairs);
     int refresh_frame_map_index =
         av2_get_refresh_ref_frame_map(cm, refresh_mask);
-    if (refresh_frame_map_index < cm->seq_params.ref_frames) {
-      ref_frame_map_pairs[refresh_frame_map_index].disp_order =
-          AVMMAX(0, true_disp);
-      ref_frame_map_pairs[refresh_frame_map_index].pyr_level =
-          get_true_pyr_level(gf_group->layer_depth[gf_index],
-                             frame_params.frame_type == KEY_FRAME,
-                             cpi->gf_group.max_layer_depth, 0);
-    }
+    update_tpl_ref_map_entry(
+        cm, ref_frame_map_pairs, refresh_mask, refresh_frame_map_index,
+        true_disp,
+        get_true_pyr_level(cpi->gf_group.max_layer_depth, 0,
+                           cpi->gf_group.max_layer_depth, 0),
+        frame_params.frame_type, gf_group->q_val[gf_index]);
 
     for (int i = 0; i < INTER_REFS_PER_FRAME; ++i) {
       if (cm->remapped_ref_idx[i] != -1) {
@@ -1218,7 +1275,11 @@ static AVM_INLINE void init_gop_frames_for_tpl(
       }
     }
 
-    if (refresh_mask) ref_picture_map[refresh_frame_map_index] = gf_index;
+    if (refresh_mask) {
+      for (int i = 0; i < cm->seq_params.ref_frames; ++i) {
+        if ((refresh_mask >> i) & 1) ref_picture_map[i] = gf_index;
+      }
+    }
 
     ++*tpl_group_frames;
     ++extend_frame_count;
@@ -1229,6 +1290,8 @@ static AVM_INLINE void init_gop_frames_for_tpl(
   const int true_disp = (int)(tpl_frame->frame_display_index) -
                         (gf_group->subgop_cfg != NULL &&
                          init_frame_params->immediate_output_picture);
+  cpi->rc.lt_ref_disp_order = saved_lt_ref_disp_order;
+  cm->num_ref_key_frames = saved_num_ref_key_frames;
   init_ref_map_pair(cm, ref_frame_map_pairs,
                     init_frame_params->frame_type == KEY_FRAME,
                     cpi->is_ras_frame == 1, /*use_olk_tu_ref_only=*/0);
@@ -1240,13 +1303,15 @@ static AVM_INLINE void init_gop_frames_for_tpl(
 }
 
 void av2_init_tpl_stats(TplParams *const tpl_data) {
+  for (int frame_idx = 0; frame_idx < MAX_LENGTH_TPL_FRAME_STATS; ++frame_idx) {
+    tpl_data->tpl_stats_buffer[frame_idx].is_valid = 0;
+  }
   for (int frame_idx = 0; frame_idx < MAX_LAG_BUFFERS; ++frame_idx) {
     TplDepFrame *tpl_frame = &tpl_data->tpl_stats_buffer[frame_idx];
     if (tpl_data->tpl_stats_pool[frame_idx] == NULL) continue;
     memset(tpl_data->tpl_stats_pool[frame_idx], 0,
            tpl_frame->height * tpl_frame->width *
                sizeof(*tpl_frame->tpl_stats_ptr));
-    tpl_frame->is_valid = 0;
   }
 }
 
@@ -1261,9 +1326,14 @@ void av2_tpl_setup_stats(AV2_COMP *cpi, int gop_eval,
   EncodeFrameParams this_frame_params = *frame_params;
   TplParams *const tpl_data = &cpi->tpl_data;
 
+  int saved_active_best_quality[MAX_ARF_LAYERS + 1];
+  memcpy(saved_active_best_quality, cpi->rc.active_best_quality,
+         sizeof(saved_active_best_quality));
+  const int saved_level1_qp = cpi->rc.level1_qp;
+  const int saved_unresized_base_qindex = cpi->rc.unresized_base_qindex;
+
   cm->current_frame.frame_type = frame_params->frame_type;
-  for (int gf_index = gf_group->index; gf_index < (gf_group->size - 1);
-       ++gf_index) {
+  for (int gf_index = gf_group->index; gf_index < gf_group->size; ++gf_index) {
     (void)this_frame_params;
     av2_configure_buffer_updates(cpi, gf_group->update_type[gf_index]);
 
@@ -1272,12 +1342,29 @@ void av2_tpl_setup_stats(AV2_COMP *cpi, int gop_eval,
         gf_group->update_type[gf_index] != KFFLT_UPDATE &&
         gf_group->update_type[gf_index] != INTNL_ARF_UPDATE;
 
-    gf_group->q_val[gf_index] =
+    const int q_pick =
         av2_rc_pick_q_and_bounds(cpi, &cpi->rc, cm->width, cm->height, gf_index,
                                  &bottom_index, &top_index);
+    gf_group->q_val[gf_index] = q_pick;
+
+    // Propagate active_best_quality across deeper pyramid layers during the
+    // GOP pre-scan so L2-L6 frames see the true pyramid Q hierarchy rather
+    // than stale values from the previous GOP (or KF q on GOP 0).
+    const FRAME_UPDATE_TYPE ut = gf_group->update_type[gf_index];
+    if (ut != OVERLAY_UPDATE && ut != INTNL_OVERLAY_UPDATE &&
+        ut != KFFLT_OVERLAY_UPDATE) {
+      const int pyr_lvl = gf_group->layer_depth[gf_index];
+      for (int i = pyr_lvl; i <= MAX_ARF_LAYERS; ++i) {
+        cpi->rc.active_best_quality[i] = q_pick;
+      }
+    }
 
     cm->current_frame.frame_type = INTER_FRAME;
   }
+  memcpy(cpi->rc.active_best_quality, saved_active_best_quality,
+         sizeof(saved_active_best_quality));
+  cpi->rc.level1_qp = saved_level1_qp;
+  cpi->rc.unresized_base_qindex = saved_unresized_base_qindex;
   realloc_bru_info(cm);
   int pframe_qindex;
   int tpl_gf_group_frames;
@@ -1338,6 +1425,7 @@ void av2_tpl_rdmult_setup(AV2_COMP *cpi) {
 
   assert(IMPLIES(gf_group->size > 0, tpl_idx < gf_group->size));
 
+  if (tpl_idx >= MAX_TPL_FRAME_IDX) return;
   TplParams *const tpl_data = &cpi->tpl_data;
   const TplDepFrame *const tpl_frame = &tpl_data->tpl_frame[tpl_idx];
 
@@ -1369,7 +1457,7 @@ void av2_tpl_rdmult_setup(AV2_COMP *cpi) {
           if (mi_row >= cm->mi_params.mi_rows || mi_col >= mi_cols_sr) continue;
           const TplDepStats *this_stats = &tpl_stats[av2_tpl_ptr_pos(
               mi_row, mi_col, tpl_stride, tpl_data->tpl_stats_block_mis_log2)];
-          int64_t mc_dep_delta =
+          const int64_t mc_dep_delta =
               RDCOST(tpl_frame->base_rdmult, this_stats->mc_dep_rate,
                      this_stats->mc_dep_dist);
           intra_cost += (double)(this_stats->recrf_dist << RDDIV_BITS);
@@ -1377,9 +1465,12 @@ void av2_tpl_rdmult_setup(AV2_COMP *cpi) {
               (double)(this_stats->recrf_dist << RDDIV_BITS) + mc_dep_delta;
         }
       }
-      const double rk = intra_cost / mc_dep_cost;
+      const double rk = (intra_cost > 0.0 && mc_dep_cost > 0.0)
+                            ? (intra_cost / mc_dep_cost)
+                            : 1.0;
+      const double r0 = (cpi->rd.r0 > 1e-6) ? cpi->rd.r0 : 1.0;
       const int index = row * num_cols + col;
-      cpi->tpl_rdmult_scaling_factors[index] = rk / cpi->rd.r0 + c;
+      cpi->tpl_rdmult_scaling_factors[index] = rk / r0 + c;
     }
   }
   avm_clear_system_state();
@@ -1392,11 +1483,11 @@ void av2_tpl_rdmult_setup_sb(AV2_COMP *cpi, MACROBLOCK *const x,
   assert(IMPLIES(cpi->gf_group.size > 0,
                  cpi->gf_group.index < cpi->gf_group.size));
   const int tpl_idx = cpi->gf_group.index;
+  if (tpl_idx >= MAX_TPL_FRAME_IDX) return;
   TplDepFrame *tpl_frame = &cpi->tpl_data.tpl_frame[tpl_idx];
 
   if (tpl_frame->is_valid == 0) return;
-  if (!is_frame_tpl_eligible(gf_group, gf_group->index)) return;
-  if (tpl_idx >= MAX_TPL_FRAME_IDX) return;
+  if (!is_frame_tpl_eligible(gf_group, tpl_idx)) return;
   if (cpi->oxcf.q_cfg.aq_mode != NO_AQ) return;
 
   const int mi_col_sr = mi_col;
