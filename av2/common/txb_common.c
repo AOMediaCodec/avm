@@ -398,7 +398,6 @@ const int8_t *av2_nz_map_ctx_offset[TX_SIZES_ALL] = {
 
 const int16_t av2_eob_group_start[12] = { 0,  1,  2,  3,   5,   9,
                                           17, 33, 65, 129, 257, 513 };
-const int16_t av2_eob_offset_bits[12] = { 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
 
 // DCT-2
 const int tx_kernel_dct2_size4[TXFM_DIRECTIONS][4][4] = {

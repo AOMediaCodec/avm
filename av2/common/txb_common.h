@@ -18,7 +18,8 @@
 #define MAX_VAL_BR_CTX (MAX_BASE_BR_RANGE - 1)
 
 extern const int16_t av2_eob_group_start[12];
-extern const int16_t av2_eob_offset_bits[12];
+static const int16_t av2_eob_offset_bits[12] = { 0, 0, 0, 1, 2, 3,
+                                                 4, 5, 6, 7, 8, 9 };
 
 extern const int8_t *av2_nz_map_ctx_offset[TX_SIZES_ALL];
 
