@@ -508,6 +508,33 @@ void av2_init_quantizer(SequenceHeader *seq_params,
                       seq_params->base_uv_ac_delta_q, quants, dequants);
 }
 
+// Copies segment quantization matrix pointers for a single plane from
+// quant_params into xd->plane[plane], skipping the loop when both groups
+// (TX_4X4..TX_8X8 using qmlevel, and larger tx sizes using qmlevel0) already
+// point to the same tables.
+static INLINE void update_plane_qmatrices(const CommonQuantParams *quant_params,
+                                          MACROBLOCKD *xd, int plane,
+                                          int segment_id, int qmlevel,
+                                          int qmlevel0) {
+  const qm_val_t **const seg_qm = xd->plane[plane].seg_qmatrix[segment_id];
+  const qm_val_t **const seg_iqm = xd->plane[plane].seg_iqmatrix[segment_id];
+  if (seg_qm[TX_4X4] == quant_params->gqmatrix[qmlevel][plane][TX_4X4] &&
+      seg_iqm[TX_4X4] == quant_params->giqmatrix[qmlevel][plane][TX_4X4] &&
+      seg_qm[TX_16X16] == quant_params->gqmatrix[qmlevel0][plane][TX_16X16] &&
+      seg_iqm[TX_16X16] == quant_params->giqmatrix[qmlevel0][plane][TX_16X16]) {
+    return;
+  }
+  for (int j = 0; j < TX_SIZES_ALL; ++j) {
+    if (j > TX_8X8 && j != TX_4X8 && j != TX_8X4) {
+      seg_qm[j] = quant_params->gqmatrix[qmlevel0][plane][j];
+      seg_iqm[j] = quant_params->giqmatrix[qmlevel0][plane][j];
+    } else {
+      seg_qm[j] = quant_params->gqmatrix[qmlevel][plane][j];
+      seg_iqm[j] = quant_params->giqmatrix[qmlevel][plane][j];
+    }
+  }
+}
+
 void av2_init_plane_quantizers(const AV2_COMP *cpi, MACROBLOCK *x,
                                int segment_id) {
   const AV2_COMMON *const cm = &cpi->common;
@@ -546,19 +573,8 @@ void av2_init_plane_quantizers(const AV2_COMP *cpi, MACROBLOCK *x,
       use_qmatrix ? quant_params->qm_y[qm_index] : NUM_QM_LEVELS - 1;
   const int qmlevel_y0 =
       use_qmatrix ? quant_params->qm_y[0] : NUM_QM_LEVELS - 1;
-  for (int j = 0; j < TX_SIZES_ALL; ++j) {
-    if (j > TX_8X8 && j != TX_4X8 && j != TX_8X4) {
-      xd->plane[0].seg_qmatrix[segment_id][j] =
-          quant_params->gqmatrix[qmlevel_y0][0][j];
-      xd->plane[0].seg_iqmatrix[segment_id][j] =
-          quant_params->giqmatrix[qmlevel_y0][0][j];
-    } else {
-      xd->plane[0].seg_qmatrix[segment_id][j] =
-          quant_params->gqmatrix[qmlevel_y][0][j];
-      xd->plane[0].seg_iqmatrix[segment_id][j] =
-          quant_params->giqmatrix[qmlevel_y][0][j];
-    }
-  }
+  update_plane_qmatrices(quant_params, xd, 0, segment_id, qmlevel_y,
+                         qmlevel_y0);
   // U
   x->plane[1].quant_QTX = quants->u_quant[qindex];
   x->plane[1].quant_fp_QTX = quants->u_quant_fp[qindex];
@@ -571,19 +587,8 @@ void av2_init_plane_quantizers(const AV2_COMP *cpi, MACROBLOCK *x,
       use_qmatrix ? quant_params->qm_u[qm_index] : NUM_QM_LEVELS - 1;
   const int qmlevel_u0 =
       use_qmatrix ? quant_params->qm_u[0] : NUM_QM_LEVELS - 1;
-  for (int j = 0; j < TX_SIZES_ALL; ++j) {
-    if (j > TX_8X8 && j != TX_4X8 && j != TX_8X4) {
-      xd->plane[1].seg_qmatrix[segment_id][j] =
-          quant_params->gqmatrix[qmlevel_u0][1][j];
-      xd->plane[1].seg_iqmatrix[segment_id][j] =
-          quant_params->giqmatrix[qmlevel_u0][1][j];
-    } else {
-      xd->plane[1].seg_qmatrix[segment_id][j] =
-          quant_params->gqmatrix[qmlevel_u][1][j];
-      xd->plane[1].seg_iqmatrix[segment_id][j] =
-          quant_params->giqmatrix[qmlevel_u][1][j];
-    }
-  }
+  update_plane_qmatrices(quant_params, xd, 1, segment_id, qmlevel_u,
+                         qmlevel_u0);
   // V
   x->plane[2].quant_QTX = quants->v_quant[qindex];
   x->plane[2].quant_fp_QTX = quants->v_quant_fp[qindex];
@@ -596,19 +601,8 @@ void av2_init_plane_quantizers(const AV2_COMP *cpi, MACROBLOCK *x,
       use_qmatrix ? quant_params->qm_v[qm_index] : NUM_QM_LEVELS - 1;
   const int qmlevel_v0 =
       use_qmatrix ? quant_params->qm_v[0] : NUM_QM_LEVELS - 1;
-  for (int j = 0; j < TX_SIZES_ALL; ++j) {
-    if (j > TX_8X8 && j != TX_4X8 && j != TX_8X4) {
-      xd->plane[2].seg_qmatrix[segment_id][j] =
-          quant_params->gqmatrix[qmlevel_v0][2][j];
-      xd->plane[2].seg_iqmatrix[segment_id][j] =
-          quant_params->giqmatrix[qmlevel_v0][2][j];
-    } else {
-      xd->plane[2].seg_qmatrix[segment_id][j] =
-          quant_params->gqmatrix[qmlevel_v][2][j];
-      xd->plane[2].seg_iqmatrix[segment_id][j] =
-          quant_params->giqmatrix[qmlevel_v][2][j];
-    }
-  }
+  update_plane_qmatrices(quant_params, xd, 2, segment_id, qmlevel_v,
+                         qmlevel_v0);
   x->seg_skip_block = segfeature_active(&cm->seg, segment_id, SEG_LVL_SKIP);
   x->qindex = qindex;
   get_qindex_with_offsets(cm, x->qindex, xd->mi[0]->final_qindex_dc,

@@ -306,15 +306,21 @@ static void encode_superblock(const AV2_COMP *const cpi, TileDataEnc *tile_data,
                            &mbmi->chroma_ref_info);
     }
     int start_plane = 0;
+    if (x->reuse_inter_pred_y) {
+      start_plane = 1;
+      x->reuse_inter_pred_y = 0;
+    }
     // set the buf to access the neighboring samples for bawp
     struct macroblockd_plane *p = xd->plane;
     const BUFFER_SET orig_dst = {
       { p[0].dst.buf, p[1].dst.buf, p[2].dst.buf },
       { p[0].dst.stride, p[1].dst.stride, p[2].dst.stride },
     };
-    av2_enc_build_inter_predictor(cm, xd, mi_row, mi_col, &orig_dst, bsize,
-                                  start_plane, av2_num_planes(cm) - 1,
-                                  x->tip_unit_hooks);
+    if (start_plane < av2_num_planes(cm)) {
+      av2_enc_build_inter_predictor(cm, xd, mi_row, mi_col, &orig_dst, bsize,
+                                    start_plane, av2_num_planes(cm) - 1,
+                                    x->tip_unit_hooks);
+    }
 
 #if CONFIG_MISMATCH_DEBUG
     if (dry_run == OUTPUT_ENABLED) {
@@ -751,6 +757,7 @@ static void pick_sb_modes(AV2_COMP *const cpi, ThreadData *td,
   for (i = 0; i < 2; ++i) pd[i].color_index_map = ctx->color_index_map[i];
 
   ctx->skippable = 0;
+  x->reuse_inter_pred_y = 0;
   // Set to zero to make sure we do not use the previous encoded frame stats
   mbmi->skip_txfm[xd->tree_type == CHROMA_PART] = 0;
   // Reset skip mode flag.
@@ -2047,6 +2054,7 @@ static void encode_sb(const AV2_COMP *const cpi, ThreadData *td,
   const CommonModeInfoParams *const mi_params = &cm->mi_params;
   MACROBLOCK *const x = &td->mb;
   MACROBLOCKD *const xd = &x->e_mbd;
+  x->reuse_inter_pred_y = 0;
 
   if (mi_row >= mi_params->mi_rows || mi_col >= mi_params->mi_cols) {
     av2_mark_block_as_pseudo_coded(xd, mi_row, mi_col, bsize, cm->sb_size);
@@ -2766,6 +2774,7 @@ static bool pick_none_block_nonrd_chroma(
     xd->ref_mv_bank = saved_mv_bank;
   }
   x->force_zeromv_skip_for_sb_nonrd = 0;
+  x->reuse_inter_pred_y = 0;
   return true;
 }
 
@@ -3150,6 +3159,7 @@ void av2_rd_use_partition(AV2_COMP *cpi, ThreadData *td, TileDataEnc *tile_data,
                     pc_tree->region_type, pc_tree->sb_root_partition_info,
                     bsize, ctx_none, invalid_rdc, SB_SINGLE_PASS, NULL,
                     /*skip_inter_modes_by_none_part=*/false);
+      x->reuse_inter_pred_y = 0;
       break;
     case PARTITION_HORZ:
       pc_tree->horizontal[cur_region_type][0] = av2_alloc_pc_tree_node(
@@ -4922,6 +4932,7 @@ static void none_partition_search(
                 pc_tree->sb_root_partition_info, bsize, *ctx_none,
                 best_remain_rdcost, multi_pass_mode, part_search_state,
                 skip_inter_modes_by_parent_none(cpi, pc_tree));
+  x->reuse_inter_pred_y = 0;
 
   for (int k = 0; k < NUMBER_OF_CACHED_MODES; k++) {
     x->inter_mode_cache[k] = NULL;

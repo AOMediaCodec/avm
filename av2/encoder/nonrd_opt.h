@@ -283,7 +283,8 @@ void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *this_rdc,
 void av2_block_yrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *this_rdc,
                          int *skippable, BLOCK_SIZE bsize, TX_SIZE tx_size,
                          PRIMARY_TX_TYPE primary_tx_type, int base_rate,
-                         int64_t rd_thresh, int64_t known_sse);
+                         int64_t rd_thresh, int64_t known_sse,
+                         bool reuse_src_diff);
 
 /*!\brief Selects the best CCTX type for the winning non-RD mode.
  *
