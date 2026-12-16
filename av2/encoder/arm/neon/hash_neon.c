@@ -358,6 +358,19 @@ uint32_t av2_get_crc32c_value_neon(void *crc_calculator, uint8_t *p,
   }
 #endif
 
+  while (len >= 32) {
+    uint64_t v0, v1, v2, v3;
+    memcpy(&v0, buf, sizeof(v0));
+    memcpy(&v1, buf + 8, sizeof(v1));
+    memcpy(&v2, buf + 16, sizeof(v2));
+    memcpy(&v3, buf + 24, sizeof(v3));
+    crc = __crc32cd(crc, v0);
+    crc = __crc32cd(crc, v1);
+    crc = __crc32cd(crc, v2);
+    crc = __crc32cd(crc, v3);
+    buf += 32;
+    len -= 32;
+  }
   CRC_LOOP(__crc32cd, crc, uint64_t, buf, len)
   CRC_SINGLE(__crc32cw, crc, uint32_t, buf, len)
   CRC_SINGLE(__crc32ch, crc, uint16_t, buf, len)

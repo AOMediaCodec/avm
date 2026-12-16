@@ -51,6 +51,7 @@ class AV2Crc32cHashTest : public ::testing::TestWithParam<HashParam> {
   void RunMisalignedTest(get_crc32c_value_func test_impl);
   void RunExtremeTest(get_crc32c_value_func test_impl);
   void RunRandomTest(get_crc32c_value_func test_impl);
+  void RunUnalignedAndTailTest(get_crc32c_value_func test_impl);
 
   libavm_test::ACMRandom rnd_;
   CRC32C calc_;
@@ -193,6 +194,24 @@ void AV2Crc32cHashTest::RunRandomTest(get_crc32c_value_func test_impl) {
   avm_free(buf);
 }
 
+void AV2Crc32cHashTest::RunUnalignedAndTailTest(
+    get_crc32c_value_func test_impl) {
+  const size_t kMaxOff = 8;
+  const size_t kMaxLen = 72;
+  uint8_t *buf = static_cast<uint8_t *>(avm_memalign(16, kMaxOff + kMaxLen));
+  ASSERT_TRUE(buf != NULL);
+  for (size_t i = 0; i < kMaxOff + kMaxLen; ++i) buf[i] = rnd_.Rand8();
+  for (size_t off = 0; off < kMaxOff; ++off) {
+    for (size_t len = 0; len <= kMaxLen; ++len) {
+      const uint32_t ref = av2_get_crc32c_value_c(&calc_, buf + off, len);
+      uint32_t crc = 0;
+      ASM_REGISTER_STATE_CHECK(crc = test_impl(&calc_, buf + off, len));
+      ASSERT_EQ(ref, crc) << "off " << off << " len " << len;
+    }
+  }
+  avm_free(buf);
+}
+
 TEST_P(AV2Crc32cHashTest, CheckOutput) { RunCheckOutput(GET_PARAM(0)); }
 
 TEST_P(AV2Crc32cHashTest, CheckZero) { RunZeroTest(GET_PARAM(0)); }
@@ -204,6 +223,10 @@ TEST_P(AV2Crc32cHashTest, CheckMisaligned) { RunMisalignedTest(GET_PARAM(0)); }
 TEST_P(AV2Crc32cHashTest, CheckExtremes) { RunExtremeTest(GET_PARAM(0)); }
 
 TEST_P(AV2Crc32cHashTest, CheckRandom) { RunRandomTest(GET_PARAM(0)); }
+
+TEST_P(AV2Crc32cHashTest, CheckUnalignedAndTailLengths) {
+  RunUnalignedAndTailTest(GET_PARAM(0));
+}
 
 TEST_P(AV2Crc32cHashTest, DISABLED_Speed) { RunSpeedTest(GET_PARAM(0)); }
 
