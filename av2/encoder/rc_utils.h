@@ -59,8 +59,8 @@ static AVM_INLINE void config_target_level(AV2_COMP *const cpi,
   // Adjust max over-shoot percentage.
   rc_cfg->over_shoot_pct = 0;
 
-  // Adjust max quantizer.
-  rc_cfg->worst_allowed_q = 255;
+  // Adjust max quantizer (bit-depth aware).
+  rc_cfg->worst_allowed_q = MAXQ_FOR_GIVEN_BIT_DEPTH(seq_params->bit_depth);
 
   // Adjust number of tiles and tile columns to be under level limit.
   int max_tiles, max_tile_cols;
@@ -74,6 +74,26 @@ static AVM_INLINE void config_target_level(AV2_COMP *const cpi,
          tile_cols * (1 << tile_cfg->tile_rows) > max_tiles) {
     --tile_cfg->tile_rows;
   }
+}
+
+// Returns the tighter of rc->max_frame_bandwidth and the remaining AVM_CQ
+// two-pass cap budget reserve so late scene cuts cannot blow the clip cap.
+static AVM_INLINE int av2_cq_effective_max_frame_bandwidth(
+    const AV2_COMP *const cpi) {
+  const RATE_CONTROL *const rc = &cpi->rc;
+  int eff_max = rc->max_frame_bandwidth;
+  if (cpi->oxcf.rc_cfg.mode == AVM_CQ &&
+      is_stat_consumption_stage_twopass(cpi) && cpi->twopass.bits_left > 0) {
+    const int64_t rem_cap_bits =
+        cpi->twopass.bits_left + rc->vbr_bits_off_target;
+    const int64_t future_bits = AVMMAX(
+        (int64_t)0, cpi->twopass.bits_left - (int64_t)rc->this_frame_target);
+    const int64_t safe_cap = rem_cap_bits - (future_bits * 3) / 4;
+    const int64_t min_cap = AVMMAX(1, rc->avg_frame_bandwidth / 2);
+    const int cq_cap = (int)clamp64(safe_cap, min_cap, (int64_t)eff_max);
+    if (cq_cap < eff_max) eff_max = cq_cap;
+  }
+  return eff_max;
 }
 
 /*!\brief Function to test for conditions that indicate we should loop
@@ -98,21 +118,28 @@ static AVM_INLINE int recode_loop_test(AV2_COMP *cpi, int high_limit,
   const RATE_CONTROL *const rc = &cpi->rc;
   const AV2EncoderConfig *const oxcf = &cpi->oxcf;
   const int frame_is_kfgfarf = frame_is_kf_gf_arf(cpi);
+  const int eff_max_bw = av2_cq_effective_max_frame_bandwidth(cpi);
+  const int eff_maxq =
+      (oxcf->rc_cfg.mode == AVM_CQ && rc->projected_frame_size >= eff_max_bw &&
+       q < rc->worst_quality)
+          ? rc->worst_quality
+          : maxq;
   int force_recode = 0;
 
-  if ((rc->projected_frame_size >= rc->max_frame_bandwidth) ||
+  if ((rc->projected_frame_size >= eff_max_bw) ||
       (cpi->sf.hl_sf.recode_loop == ALLOW_RECODE) ||
       (frame_is_kfgfarf &&
        (cpi->sf.hl_sf.recode_loop == ALLOW_RECODE_KFARFGF))) {
     // TODO(agrange) high_limit could be greater than the scale-down threshold.
-    if ((rc->projected_frame_size > high_limit && q < maxq) ||
+    if ((rc->projected_frame_size > high_limit && q < eff_maxq) ||
         (rc->projected_frame_size < low_limit && q > minq)) {
       force_recode = 1;
     } else if (cpi->oxcf.rc_cfg.mode == AVM_CQ) {
       // Deal with frame undershoot and whether or not we are
       // below the automatically set cq level.
       if (q > oxcf->rc_cfg.qp &&
-          rc->projected_frame_size < ((rc->this_frame_target * 7) >> 3)) {
+          rc->projected_frame_size <
+              (((int64_t)rc->this_frame_target * 7) >> 3)) {
         force_recode = 1;
       }
     }
@@ -220,7 +247,11 @@ static AVM_INLINE void recode_loop_update_q(
   AV2_COMMON *const cm = &cpi->common;
   RATE_CONTROL *const rc = &cpi->rc;
   const RateControlCfg *const rc_cfg = &cpi->oxcf.rc_cfg;
+  const int eff_max_bw = av2_cq_effective_max_frame_bandwidth(cpi);
   *loop = 0;
+
+  // Special case for overlay frame (matching libaom).
+  if (rc->is_src_frame_alt_ref && rc->projected_frame_size < eff_max_bw) return;
 
   const int min_cr = rc_cfg->min_cr;
   if (min_cr > 0) {
@@ -252,7 +283,7 @@ static AVM_INLINE void recode_loop_update_q(
   if (frame_over_shoot_limit == 0) frame_over_shoot_limit = 1;
 
   if (cm->current_frame.frame_type == KEY_FRAME && rc->this_key_frame_forced &&
-      rc->projected_frame_size < rc->max_frame_bandwidth) {
+      rc->projected_frame_size < eff_max_bw) {
     int64_t kf_err;
     const int64_t high_err_target = cpi->ambient_err;
     const int64_t low_err_target = cpi->ambient_err >> 1;
@@ -264,6 +295,7 @@ static AVM_INLINE void recode_loop_update_q(
 
     // The key frame is not good enough or we can afford
     // to make it better without undue risk of popping.
+    const double cur_q = av2_convert_qindex_to_q(*q, cm->seq_params.bit_depth);
     if ((kf_err > high_err_target &&
          rc->projected_frame_size <= frame_over_shoot_limit) ||
         (kf_err > low_err_target &&
@@ -271,8 +303,9 @@ static AVM_INLINE void recode_loop_update_q(
       // Lower q_high
       *q_high = AVMMAX(*q - 1, *q_low);
 
-      // Adjust Q
-      *q = (int)((*q * high_err_target) / kf_err);
+      // Adjust Q in linear Q-step space (SSE scales ~ Q^2).
+      const double target_q = cur_q * sqrt((double)high_err_target / kf_err);
+      *q = av2_find_qindex(target_q, cm->seq_params.bit_depth, *q_low, *q_high);
       *q = AVMMIN(*q, (*q_high + *q_low) >> 1);
     } else if (kf_err < low_err_target &&
                rc->projected_frame_size >= frame_under_shoot_limit) {
@@ -280,8 +313,9 @@ static AVM_INLINE void recode_loop_update_q(
       // Raise q_low
       *q_low = AVMMIN(*q + 1, *q_high);
 
-      // Adjust Q
-      *q = (int)((*q * low_err_target) / kf_err);
+      // Adjust Q in linear Q-step space (SSE scales ~ Q^2).
+      const double target_q = cur_q * sqrt((double)low_err_target / kf_err);
+      *q = av2_find_qindex(target_q, cm->seq_params.bit_depth, *q_low, *q_high);
       *q = AVMMIN(*q, (*q_high + *q_low + 1) >> 1);
     }
 
@@ -301,13 +335,12 @@ static AVM_INLINE void recode_loop_update_q(
     // Frame is too large
     if (rc->projected_frame_size > rc->this_frame_target) {
       // Special case if the projected size is > the max allowed.
-      if (*q == *q_high &&
-          rc->projected_frame_size >= rc->max_frame_bandwidth) {
+      if (*q == *q_high && rc->projected_frame_size >= eff_max_bw) {
         const double q_val_high_current =
             av2_convert_qindex_to_q(*q_high, cm->seq_params.bit_depth);
         const double q_val_high_new =
             q_val_high_current *
-            ((double)rc->projected_frame_size / rc->max_frame_bandwidth);
+            ((double)rc->projected_frame_size / AVMMAX(1, eff_max_bw));
         *q_high = av2_find_qindex(q_val_high_new, cm->seq_params.bit_depth,
                                   rc->best_quality, rc->worst_quality);
       }
