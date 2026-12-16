@@ -6466,8 +6466,11 @@ static int64_t handle_inter_mode(
       continue;
 
     assert(pb_mv_precision <= mbmi->max_mv_precision);
-    // Dry pass: try only the top N MV precisions.
-    if (x->apply_dry_pass_shortcuts &&
+    // Dry pass: try only the top N MV precisions (only when PB MV precision
+    // search is active and not during must_find_valid_partition retries, since
+    // integer-MV SCC frames have max_mv_precision below the top index).
+    if (is_pb_mv_prec_active && !x->must_find_valid_partition &&
+        x->apply_dry_pass_shortcuts &&
         precision_dx < precision_def->num_precisions - cfg->precisions_from_top)
       break;
 
@@ -9629,7 +9632,9 @@ static void av2_evaluate_intra_modes_in_inter_frame(
                   bsize > BLOCK_16X16)) &&
                 mode_idx != DC_PRED)
               continue;
-            if (early_terminate_intra_mode_search(
+            if (!(x->must_find_valid_partition &&
+                  search_state->best_rd == INT64_MAX) &&
+                early_terminate_intra_mode_search(
                     x, search_state, mode_idx,
                     sf->intra_sf.skip_intra_in_interframe)) {
               set_mv_precision(mbmi, mbmi->max_mv_precision);
@@ -10104,6 +10109,14 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
         (int)cpi->common.current_frame.pyramid_level >= skip_warp_level) {
       dry_pass_cfg.inter_mode_mask &= ~((1u << WARPMV) | (1u << WARP_NEWMV));
     }
+    if (cpi->oxcf.mode == GOOD && !cpi->oxcf.enable_low_complexity_decode &&
+        cpi->oxcf.speed >= 8) {
+      if (!frame_is_kf_gf_arf(cpi)) {
+        dry_pass_cfg.inter_mode_mask &= ~((1u << WARPMV) | (1u << WARP_NEWMV));
+      }
+      dry_pass_cfg.ref_mv_set_cap = 1;
+      dry_pass_cfg.precisions_from_top = 1;
+    }
   }
   AV2_COMMON *const cm = &cpi->common;
   const FeatureFlags *const features = &cm->features;
@@ -10400,7 +10413,7 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
   const int opfl_modes_allowed =
       cm->seq_params.enable_opfl_refine != AVM_OPFL_REFINE_NONE &&
       features->opfl_refine_type == REFINE_SWITCHABLE && !frame_is_sframe(cm) &&
-      !is_thin_4xn_nx4_block(bsize);
+      !is_thin_4xn_nx4_block(bsize) && inter_sf->prune_opfl < 3;
 
   const int num_mode_ref_pairs =
       (bsize == BLOCK_4X4) ? 0 : ref_frame_centric_eval_order_num;

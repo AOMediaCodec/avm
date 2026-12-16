@@ -205,9 +205,12 @@ static void set_good_speed_feature_framesize_dependent(
     { 0, 1, 1, 0, 0, 0, 2, 2 },  // 4K and larger.
   };
   sf->inter_sf.inter_cand_gate_level =
-      (is_1080p_or_larger && !cpi->is_screen_content_type)
-          ? inter_cand_gate_level[is_4k_or_larger][AVMMIN(speed, 7)]
-          : 0;
+      (cpi->oxcf.mode == GOOD && speed >= 8 && is_720p_or_larger &&
+       !av2_is_strong_scc(cpi))
+          ? (frame_is_boosted(cpi) ? 4 : 5)
+          : ((is_1080p_or_larger && !cpi->is_screen_content_type)
+                 ? inter_cand_gate_level[is_4k_or_larger][AVMMIN(speed, 7)]
+                 : 0);
 
   if (is_480p_or_larger) {
     if (is_720p_or_larger)
@@ -354,6 +357,8 @@ static void set_good_speed_feature_framesize_dependent(
     sf->part_sf.intra_two_pass_max_qindex =
         (is_270p_or_lesser || is_4k_or_larger) ? 95 : 255;
     if (is_720p_or_larger && !is_1080p_or_larger &&
+        !(cpi->oxcf.mode == GOOD && !cpi->oxcf.enable_low_complexity_decode &&
+          speed >= 8) &&
         (frame_is_boosted(cpi) || cm->current_frame.pyramid_level <= 2)) {
       sf->tx_sf.tx_type_search.prune_tx_type_using_stats = 0;
     }
@@ -362,8 +367,19 @@ static void set_good_speed_feature_framesize_dependent(
   // below 1080p (especially A4/A5) and on screen content (B2), pruning
   // WARPMV+MVD and fine-precision WARP_NEWMV costs large BD-rate loss for
   // negligible speedup.
+  if (cpi->oxcf.mode == GOOD && speed >= 8 && is_720p_or_larger) {
+    if (!av2_is_strong_scc(cpi)) {
+      sf->part_sf.default_min_partition_size = BLOCK_8X8;
+      sf->part_sf.dry_pass_simple_motion_search_split = 1;
+      sf->part_sf.prune_by_struct_orient =
+          (is_1080p_or_larger && !frame_is_boosted(cpi)) ? 2 : 1;
+      sf->part_sf.wet_pass_keep_skip_none_min_side = is_4k_or_larger ? 128 : 8;
+    }
+  }
   sf->inter_sf.prune_warp_delta_modes =
-      (is_1080p_or_larger && !cpi->is_screen_content_type)
+      ((cpi->oxcf.mode == GOOD && speed >= 8 && is_720p_or_larger &&
+        !av2_is_strong_scc(cpi)) ||
+       (is_1080p_or_larger && !cpi->is_screen_content_type))
           ? prune_warp_delta_modes_level(speed, is_4k_or_larger)
           : 0;
   // Speeds 1-8 override this in av2_set_speed_features_qindex_dependent().
@@ -1115,20 +1131,127 @@ static void set_good_speed_features_framesize_independent(
         is_4k_or_larger ? 0 : ((!boosted && !is_scc_any && pyr >= 3) ? 1 : 0);
   }
 
-  if (cpi->oxcf.mode == GOOD && speed >= 8) {
-    sf->inter_sf.disable_bawp_non_boosted = 1;
-    sf->lpf_sf.disable_lf_sub_pu = 1;
-  }
-
   if (enable_motion_mode_search_in_winner_mode(&sf->inter_sf)) {
     sf->winner_mode_sf.motion_mode_for_winner_cand = 2;
     if (speed >= 7) sf->winner_mode_sf.motion_mode_for_winner_cand = 3;
   }
 
-  if (sf->mv_sf.fast_mv_search) sf->mv_sf.search_method = DIAMOND;
+  // GOOD-mode speed 8 preset (bit-exact for speed <= 7).
+  if (cpi->oxcf.mode == GOOD && speed >= 8) {
+    const int is_leaf = (gf_group->update_type[gf_group->index] == LF_UPDATE);
+    const int is_kf = frame_is_intra_only(cm);
+    const int is_scc_strict = av2_is_strong_scc(cpi);
+    const int is_scc = is_scc_strict || is_scc_any;
+    sf->inter_sf.disable_bawp_non_boosted = 1;
+    sf->lpf_sf.disable_lf_sub_pu = 1;
+    sf->tpl_sf.disable_filtered_key_tpl = 0;
+    sf->tpl_sf.reduce_first_step_size = is_720p_or_larger ? 9 : 7;
+    if (is_720p_or_larger && !is_scc_strict) {
+      sf->tpl_sf.search_method = FAST_DIAMOND;
+      sf->tpl_sf.subpel_force_stop = FULL_PEL;
+      sf->tpl_sf.prune_ref_frames_in_tpl = 1;
+      sf->tpl_sf.skip_alike_starting_mv = 2;
+    }
+    if (is_720p_or_larger) {
+      sf->part_sf.sms_unified_prune_vert = 1;
+    }
+    if (!is_scc_strict) {
+      if (is_720p_or_larger) {
+        sf->part_sf.sms_unified_prune_horz = 1;
+        sf->part_sf.partition_pruning_with_mlp_none_thresh =
+            is_1080p_or_larger ? 1.15f : 1.25f;
+        if (!boosted) {
+          sf->mv_sf.subpel_search_method =
+              (is_leaf || cm->current_frame.pyramid_level >= 4)
+                  ? SUBPEL_TREE_PRUNED_EVENMORE
+                  : SUBPEL_TREE_PRUNED_MORE;
+          sf->inter_sf.dry_pass_skip_warp_min_pyr_level = 1;
+        }
+      }
+      sf->inter_sf.prune_opfl = cpi->oxcf.enable_low_complexity_decode
+                                    ? (boosted ? 2 : 3)
+                                    : ((boosted || !is_leaf) ? 2 : 3);
+      sf->inter_sf.disable_switchable_refinemv = 1;
+      if (!boosted) {
+        sf->inter_sf.prune_cwp_search = 1;
+        sf->lpf_sf.gdf_prune_qp_cands = 2;
+      }
+      if (!is_kf) {
+        sf->tx_sf.tx_type_search.prune_2d_txfm_mode =
+            boosted ? TX_TYPE_PRUNE_3 : TX_TYPE_PRUNE_4;
+      }
+    }
+    if (!is_kf && !is_scc) {
+      sf->tx_sf.enable_tx_partition = false;
+      sf->tx_sf.tx_type_search.use_reduced_intra_txset = 1;
+      sf->tx_sf.tx_size_search_method = USE_LARGESTALL;
+    }
+    sf->inter_sf.limit_single_ref_mv_idx =
+        (boosted || is_scc_strict) ? 2 : (is_leaf ? 1 : 2);
+    sf->inter_sf.prune_comp_search_by_single_result = 3;
+    sf->inter_sf.prune_motion_mode_level = 3;
+    sf->inter_sf.prune_warped_prob_thresh = boosted ? 32 : 96;
+    if (!is_scc_strict) {
+      sf->inter_sf.prune_warp_extend_sse_pct = 60;
+    }
+    sf->inter_sf.dry_pass_mv_prec_from_top = (!boosted && !is_scc_any) ? 1 : 0;
+    sf->inter_sf.skip_eval_intrabc_in_inter_frame =
+        is_scc_any ? ((!cpi->oxcf.enable_low_complexity_decode && !is_kf)
+                          ? (boosted ? 2 : 1)
+                          : 0)
+                   : 1;
+    if (!is_kf && !is_scc_strict) {
+      sf->inter_sf.selective_ref_frame = 3;
+      sf->inter_sf.reduce_comp_refs = boosted ? 2 : 1;
+      sf->winner_mode_sf.motion_mode_for_winner_cand = boosted ? 2 : 1;
+      if (!boosted) {
+        sf->rd_sf.perform_coeff_opt = 6;
+        sf->rd_sf.perform_coeff_opt_based_on_satd = 2;
+        if (!cpi->oxcf.enable_low_complexity_decode) {
+          sf->inter_sf.prune_subblock_ref_frames = 2;
+        }
+      }
+    }
+    if (!is_scc_strict) {
+      sf->mv_sf.fast_mv_search = 1;
+      sf->mv_sf.simple_motion_subpel_force_stop = FULL_PEL;
+      sf->mv_sf.search_method = FAST_DIAMOND;
+    }
+    sf->hl_sf.high_precision_mv_usage = QTR_ONLY;
+    sf->flexmv_sf.do_not_search_8_pel_precision = 1;
+    sf->flexmv_sf.do_not_search_4_pel_precision = 1;
+    if (!cpi->is_screen_content_type) sf->intra_sf.disable_palette = true;
+    if (!is_kf && !is_scc) {
+      sf->intra_sf.intra_mode_prune_top = 1;
+    }
+    if (!cpi->oxcf.enable_low_complexity_decode || !is_leaf) {
+      sf->lpf_sf.lpf_pick = LPF_PICK_FROM_Q;
+    }
+    sf->lpf_sf.cdef_pick_method = CDEF_FAST_SEARCH_LVL3;
+    if (!is_scc_strict) {
+      sf->lpf_sf.ccso_terminate_search_luma_pass_count = 1;
+      sf->lpf_sf.ccso_terminate_search_chroma_pass_count = 2;
+      if (cpi->oxcf.enable_low_complexity_decode && is_leaf && !boosted) {
+        sf->lpf_sf.disable_lr_frame = 1;
+        sf->lpf_sf.disable_ccso_frame = 1;
+      }
+    }
+    if (!cpi->oxcf.enable_low_complexity_decode && !is_720p_or_larger &&
+        !boosted && !is_scc_strict) {
+      sf->mv_sf.subpel_search_method =
+          (is_leaf || cm->current_frame.pyramid_level >= 3)
+              ? SUBPEL_TREE_PRUNED_EVENMORE
+              : SUBPEL_TREE_PRUNED_MORE;
+    }
+    sf->gm_sf.max_ref_frames = 0;
+  }
+
+  if (sf->mv_sf.fast_mv_search && speed <= 7) {
+    sf->mv_sf.search_method = DIAMOND;
+  }
 
   if (is_scc_any && cpi->oxcf.mode == GOOD) {
-    if (speed >= 4) {
+    if (speed >= 4 && speed <= 7) {
       // Sub-pel refinement is critical for sharp synthetic edges and text.
       sf->mv_sf.subpel_search_method = SUBPEL_TREE;
       sf->mv_sf.skip_second_best_subpel = 0;
@@ -1773,6 +1896,8 @@ static AVM_INLINE void init_lpf_sf(LOOP_FILTER_SPEED_FEATURES *lpf_sf) {
   lpf_sf->lpf_pick = LPF_PICK_FROM_FULL_IMAGE;
   lpf_sf->cdef_pick_method = CDEF_FULL_SEARCH;
   lpf_sf->disable_lr_filter = 0;
+  lpf_sf->disable_lr_frame = 0;
+  lpf_sf->disable_ccso_frame = 0;
   lpf_sf->disable_lf_sub_pu = 0;
   lpf_sf->wienerns_refine_iters = 2;
   lpf_sf->enable_deblock_for_partition_search = 0;
@@ -2395,12 +2520,24 @@ static AVM_INLINE void set_post_none_early_term_level(AV2_COMP *cpi,
                 cm->current_frame.pyramid_level <= 2)
                    ? 5
                    : 8);
-  } else if (cpi->oxcf.mode == GOOD && speed >= 7) {
+  } else if (cpi->oxcf.mode == GOOD && speed == 7) {
     const int low_q = cm->quant_params.base_qindex <= 113 + qindex_offset;
     const int key_boost_p2 = frame_is_intra_only(cm) || frame_is_boosted(cpi) ||
                              cm->current_frame.pyramid_level <= 2;
     cpi->sf.part_sf.ml_post_none_early_term_thresh =
         low_q ? 14 : (key_boost_p2 ? 6 : 10);
+  } else if (cpi->oxcf.mode == GOOD && speed >= 8) {
+    const int low_q = cm->quant_params.base_qindex <= 113 + qindex_offset;
+    const int key_boost_p2 = frame_is_intra_only(cm) || frame_is_boosted(cpi) ||
+                             cm->current_frame.pyramid_level <= 2;
+    if (AVMMIN(cm->width, cm->height) >= 720) {
+      cpi->sf.part_sf.ml_post_none_early_term_thresh =
+          av2_is_strong_scc(cpi) ? (low_q ? 20 : (key_boost_p2 ? 8 : 17))
+                                 : (low_q ? 28 : (key_boost_p2 ? 10 : 25));
+    } else {
+      cpi->sf.part_sf.ml_post_none_early_term_thresh =
+          low_q ? 14 : (key_boost_p2 ? 6 : 13);
+    }
   }
 }
 
@@ -2964,9 +3101,13 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
         sf->part_sf.use_square_partition_only_threshold = BLOCK_64X64;
       }
     } else if (speed >= 7) {
-      if (!is_1080p_or_larger && is_720p_or_larger &&
-          !(cpi->oxcf.mode == GOOD &&
-            (boosted || cm->current_frame.pyramid_level <= 2))) {
+      if (cpi->oxcf.mode == GOOD && speed >= 8 && is_720p_or_larger &&
+          !av2_is_strong_scc(cpi)) {
+        sf->part_sf.use_square_partition_only_threshold =
+            boosted ? BLOCK_128X128 : BLOCK_64X64;
+      } else if (!is_1080p_or_larger && is_720p_or_larger &&
+                 !(cpi->oxcf.mode == GOOD &&
+                   (boosted || cm->current_frame.pyramid_level <= 2))) {
         sf->part_sf.use_square_partition_only_threshold =
             boosted ? BLOCK_128X128 : BLOCK_64X64;
       } else if (!is_720p_or_larger && !boosted) {
@@ -3005,6 +3146,39 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
   set_inter_frame_speed_features(cpi, speed);
   set_faster_speed_features(cpi, speed);
 
+  if (cpi->oxcf.mode == GOOD && speed >= 8 && !frame_is_intra_only(cm)) {
+    const int is_leaf =
+        (cpi->gf_group.update_type[cpi->gf_group.index] == LF_UPDATE);
+    const int is_scc_strict = av2_is_strong_scc(cpi);
+    sf->inter_sf.adaptive_rd_thresh = 4;
+    const int scc_s8_keep =
+        is_scc_strict && cpi->oxcf.enable_low_complexity_decode;
+    sf->inter_sf.prune_ref_frames = (boosted || scc_s8_keep) ? 2 : 3;
+    sf->inter_sf.full_pool_inter_mode_prune_top =
+        (boosted || scc_s8_keep) ? 3 : 2;
+    if (is_720p_or_larger) {
+      sf->tx_sf.use_largest_tx_size_for_small_bsize = true;
+      if (!is_2160p_or_larger) {
+        sf->part_sf.prune_rect_with_split_depth = 4;
+      }
+      if (!boosted && !is_scc_strict) {
+        sf->part_sf.simple_motion_search_split = 2;
+        sf->part_sf.simple_motion_search_early_term_none = 1;
+      }
+      if (is_1080p_or_larger &&
+          (is_leaf || cm->current_frame.pyramid_level >= 4) && !boosted &&
+          !is_scc_strict) {
+        sf->part_sf.default_min_partition_size = BLOCK_16X16;
+      }
+    }
+  }
+
+  if (cpi->oxcf.mode == GOOD && !cpi->oxcf.enable_low_complexity_decode &&
+      speed >= 8 && !frame_is_intra_only(cm) && !is_720p_or_larger &&
+      !boosted && !av2_is_strong_scc(cpi)) {
+    sf->tx_sf.use_largest_tx_size_for_small_bsize = true;
+  }
+
   if (cpi->oxcf.mode == GOOD && speed >= 7) {
     const int pyr = cm->current_frame.pyramid_level;
     const int low_qindex = !frame_is_intra_only(cm) && !boosted &&
@@ -3017,11 +3191,11 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
     if (is_2160p_or_larger && in_faster5_equiv) {
       sf->inter_sf.dry_pass_mv_prec_from_top = !is_scc_any;
     }
-    if (boost_or_pyr2_no_lowq) {
+    if (boost_or_pyr2_no_lowq && speed == 7) {
       sf->tx_sf.tx_type_search.winner_mode_tx_type_pruning = 1;
     }
-    if (is_1080p_or_larger && !is_2160p_or_larger && !is_scc_strong &&
-        boost_or_pyr2_no_lowq) {
+    if (speed == 7 && is_1080p_or_larger && !is_2160p_or_larger &&
+        !is_scc_strong && boost_or_pyr2_no_lowq) {
       sf->mv_sf.fast_mv_search = 0;
       sf->mv_sf.search_method = NSTEP;
     }
@@ -3034,7 +3208,9 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
       sf->part_sf.sms_unified_prune_horz = 0;
       sf->part_sf.sms_unified_prune_vert = 0;
     }
-    if (boost_or_pyr2_no_lowq) {
+    if (boost_or_pyr2_no_lowq &&
+        !(speed >= 8 &&
+          (is_720p_or_larger || !cpi->oxcf.enable_low_complexity_decode))) {
       sf->part_sf.prune_inter_modes_by_none_part = 0;
     }
     if (is_scc_strong && (frame_is_intra_only(cm) || boosted)) {
