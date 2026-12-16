@@ -93,12 +93,14 @@ void av2_read_color_info(int *color_description_idc, int *color_primaries,
 void avm_copy_metadata_persistence_fields(avm_metadata_t *dst,
                                           const avm_metadata_t *src);
 
-// Records 'src' as a persistent metadata candidate.
-void avm_store_persistent_metadata(AV2Decoder *const pbi,
+// Records 'src' as a persistent metadata candidate signaled on
+// 'obu_xlayer_id'.
+void avm_store_persistent_metadata(AV2Decoder *const pbi, int obu_xlayer_id,
                                    const avm_metadata_t *src);
 
-// Clears the persistent metadata unit(s) of type 'type'.
-void avm_clear_persistent_metadata(AV2Decoder *const pbi,
+// Clears the persistent metadata unit(s) of type 'type' signaled on
+// 'obu_xlayer_id'.
+void avm_clear_persistent_metadata(AV2Decoder *const pbi, int obu_xlayer_id,
                                    OBU_METADATA_TYPE type);
 
 // Appends persistent metadata that applies to this frame's

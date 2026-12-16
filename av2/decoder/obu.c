@@ -951,22 +951,22 @@ static void alloc_read_metadata(AV2Decoder *const pbi,
   pbi->metadata->sz++;
 }
 
-// Clears the persistent metadata unit of type 'type', if any. Scoped to the
-// xlayer the cancel OBU was signaled on (cm->xlayer_id), or to all xlayers
-// if that is GLOBAL_XLAYER_ID, per AV2 spec 6.16.3 (muh_cancel_flag). Per
-// the same spec section (GLOBAL_PERSISTENCE), the cancel flag does not
-// affect AVM_GLOBAL_PERSISTENCE entries.
-void avm_clear_persistent_metadata(AV2Decoder *const pbi,
+// Clears the persistent metadata unit of type 'type', if any. Scoped to
+// 'obu_xlayer_id' (the xlayer the cancel OBU was signaled on), or to all
+// xlayers if that is GLOBAL_XLAYER_ID, per AV2 spec 6.16.3
+// (muh_cancel_flag). Per the same spec section (GLOBAL_PERSISTENCE), the
+// cancel flag does not affect AVM_GLOBAL_PERSISTENCE entries.
+void avm_clear_persistent_metadata(AV2Decoder *const pbi, int obu_xlayer_id,
                                    OBU_METADATA_TYPE type) {
   if (type >= NUM_OBU_METADATA_TYPES) return;
   const AV2_COMMON *const cm = &pbi->common;
-  if (cm->xlayer_id < 0 || cm->xlayer_id >= MAX_NUM_XLAYERS) return;
+  if (obu_xlayer_id < 0 || obu_xlayer_id >= MAX_NUM_XLAYERS) return;
   if (cm->mlayer_id < 0 || cm->mlayer_id >= MAX_NUM_MLAYERS) return;
   if (cm->tlayer_id < 0 || cm->tlayer_id >= MAX_NUM_TLAYERS) return;
   const int first_xlayer =
-      cm->xlayer_id == GLOBAL_XLAYER_ID ? 0 : cm->xlayer_id;
+      obu_xlayer_id == GLOBAL_XLAYER_ID ? 0 : obu_xlayer_id;
   const int last_xlayer =
-      cm->xlayer_id == GLOBAL_XLAYER_ID ? GLOBAL_XLAYER_ID - 1 : cm->xlayer_id;
+      obu_xlayer_id == GLOBAL_XLAYER_ID ? GLOBAL_XLAYER_ID - 1 : obu_xlayer_id;
   for (int xlayer = first_xlayer; xlayer <= last_xlayer; xlayer++) {
     avm_metadata_t *const entry =
         pbi->persistent_metadata[xlayer][type][cm->mlayer_id][cm->tlayer_id];
@@ -995,14 +995,14 @@ void avm_copy_metadata_persistence_fields(avm_metadata_t *dst,
   dst->tlayer_id = src->tlayer_id;
 }
 
-// Records 'src' as a persistent metadata candidate, scoped to the xlayer,
-// originating mlayer and originating tlayer it was signaled on
-// (cm->xlayer_id, src->mlayer_id, src->tlayer_id). Keeping one slot per
-// originating (mlayer, tlayer), rather than one slot per type, means a
-// later unit signaled from a different embedded/temporal layer does not
-// clobber an earlier one that still applies to layers the later unit does
-// not reach; see 'persistent_metadata_seq' in decoder.h.
-void avm_store_persistent_metadata(AV2Decoder *const pbi,
+// Records 'src' as a persistent metadata candidate, scoped to
+// 'obu_xlayer_id' (the xlayer it was signaled on) and the originating
+// mlayer/tlayer it was signaled on (src->mlayer_id, src->tlayer_id).
+// Keeping one slot per originating (mlayer, tlayer), rather than one slot
+// per type, means a later unit signaled from a different embedded/temporal
+// layer does not clobber an earlier one that still applies to layers the
+// later unit does not reach; see 'persistent_metadata_seq' in decoder.h.
+void avm_store_persistent_metadata(AV2Decoder *const pbi, int obu_xlayer_id,
                                    const avm_metadata_t *src) {
   if (src->persistence_idc != AVM_GLOBAL_PERSISTENCE &&
       src->persistence_idc != AVM_BASIC_PERSISTENCE &&
@@ -1013,17 +1013,23 @@ void avm_store_persistent_metadata(AV2Decoder *const pbi,
   if (src->mlayer_id >= MAX_NUM_MLAYERS) return;
   if (src->tlayer_id >= MAX_NUM_TLAYERS) return;
   AV2_COMMON *const cm = &pbi->common;
-  if (cm->xlayer_id < 0 || cm->xlayer_id >= MAX_NUM_XLAYERS) return;
+  if (obu_xlayer_id < 0 || obu_xlayer_id >= MAX_NUM_XLAYERS) return;
 
   // A unit signaled on GLOBAL_XLAYER_ID applies across every real xlayer
-  // (0..GLOBAL_XLAYER_ID - 1); apply_persistent_metadata_to_img() only ever
-  // looks up a real xlayer, so storing it only at GLOBAL_XLAYER_ID's own
-  // slot would make it unreachable.
+  // (0..GLOBAL_XLAYER_ID - 1) that it is targeted at, per src->xlayer_map
+  // when layer_idc == AVM_LAYER_VALUES; apply_persistent_metadata_to_img()
+  // only ever looks up a real xlayer, so storing it only at
+  // GLOBAL_XLAYER_ID's own slot would make it unreachable.
   const int first_xlayer =
-      cm->xlayer_id == GLOBAL_XLAYER_ID ? 0 : cm->xlayer_id;
+      obu_xlayer_id == GLOBAL_XLAYER_ID ? 0 : obu_xlayer_id;
   const int last_xlayer =
-      cm->xlayer_id == GLOBAL_XLAYER_ID ? GLOBAL_XLAYER_ID - 1 : cm->xlayer_id;
+      obu_xlayer_id == GLOBAL_XLAYER_ID ? GLOBAL_XLAYER_ID - 1 : obu_xlayer_id;
   for (int xlayer = first_xlayer; xlayer <= last_xlayer; xlayer++) {
+    if (obu_xlayer_id == GLOBAL_XLAYER_ID &&
+        src->layer_idc == AVM_LAYER_VALUES &&
+        (src->xlayer_map & (1u << xlayer)) == 0) {
+      continue;
+    }
     avm_metadata_t *const dst = avm_img_metadata_alloc(
         src->type, src->payload, src->sz, src->insert_flag);
     if (!dst) {
@@ -1049,7 +1055,7 @@ void avm_store_persistent_metadata(AV2Decoder *const pbi,
 // matches 'metadata_type', and persists it. Must be called only after the
 // current OBU's own unit has already been appended via alloc_read_metadata()
 // (directly or through a type-specific reader), not before.
-static void finish_metadata_short_unit(AV2Decoder *const pbi,
+static void finish_metadata_short_unit(AV2Decoder *const pbi, int obu_xlayer_id,
                                        OBU_METADATA_TYPE metadata_type,
                                        uint8_t metadata_is_suffix,
                                        uint8_t muh_layer_idc,
@@ -1063,7 +1069,7 @@ static void finish_metadata_short_unit(AV2Decoder *const pbi,
   last_metadata->layer_idc = muh_layer_idc;
   last_metadata->cancel_flag = muh_cancel_flag;
   last_metadata->persistence_idc = muh_persistence_idc;
-  avm_store_persistent_metadata(pbi, last_metadata);
+  avm_store_persistent_metadata(pbi, obu_xlayer_id, last_metadata);
 }
 
 // On failure, calls avm_internal_error() and does not return.
@@ -1639,7 +1645,8 @@ static size_t read_metadata_obu(AV2Decoder *pbi, const uint8_t *data, size_t sz,
     }
     bytes_read += muh_size;
     if (metadata.cancel_flag) {
-      avm_clear_persistent_metadata(pbi, (OBU_METADATA_TYPE)metadata.type);
+      avm_clear_persistent_metadata(pbi, obu_header->obu_xlayer_id,
+                                    (OBU_METADATA_TYPE)metadata.type);
     } else {
       if (sz - bytes_read < metadata.sz) {
         cm->error.error_code = AVM_CODEC_CORRUPT_FRAME;
@@ -1656,7 +1663,8 @@ static size_t read_metadata_obu(AV2Decoder *pbi, const uint8_t *data, size_t sz,
           metadata.mlayer_id = (uint8_t)obu_header->obu_mlayer_id;
           metadata.tlayer_id = (uint8_t)obu_header->obu_tlayer_id;
           avm_copy_metadata_persistence_fields(last_metadata, &metadata);
-          avm_store_persistent_metadata(pbi, last_metadata);
+          avm_store_persistent_metadata(pbi, obu_header->obu_xlayer_id,
+                                        last_metadata);
         }
       }
     }
@@ -1677,7 +1685,8 @@ static size_t read_metadata_obu(AV2Decoder *pbi, const uint8_t *data, size_t sz,
 // expected_suffix: 0 for prefix metadata, 1 for suffix metadata, -1 for no
 // validation
 static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
-                                  size_t sz, int expected_suffix) {
+                                  size_t sz, int obu_xlayer_id,
+                                  int expected_suffix) {
   AV2_COMMON *const cm = &pbi->common;
   size_t type_length;
   uint64_t type_value;
@@ -1709,7 +1718,7 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
   // before the type
   ++type_length;
   if (muh_cancel_flag) {
-    avm_clear_persistent_metadata(pbi, metadata_type);
+    avm_clear_persistent_metadata(pbi, obu_xlayer_id, metadata_type);
     return sz;
   }
 
@@ -1728,9 +1737,9 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
   if (metadata_type == OBU_METADATA_TYPE_ITUT_T35) {
     // read_metadata_itut_t35() checks trailing bits.
     read_metadata_itut_t35_short(pbi, data + type_length, sz - type_length);
-    finish_metadata_short_unit(pbi, metadata_type, metadata_is_suffix,
-                               muh_layer_idc, muh_cancel_flag,
-                               muh_persistence_idc);
+    finish_metadata_short_unit(pbi, obu_xlayer_id, metadata_type,
+                               metadata_is_suffix, muh_layer_idc,
+                               muh_cancel_flag, muh_persistence_idc);
     return sz;
   } else if (metadata_type == OBU_METADATA_TYPE_HDR_CLL) {
     size_t bytes_read =
@@ -1741,9 +1750,9 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
       return 0;
     }
     // Update the metadata with the header fields we read
-    finish_metadata_short_unit(pbi, metadata_type, metadata_is_suffix,
-                               muh_layer_idc, muh_cancel_flag,
-                               muh_persistence_idc);
+    finish_metadata_short_unit(pbi, obu_xlayer_id, metadata_type,
+                               metadata_is_suffix, muh_layer_idc,
+                               muh_cancel_flag, muh_persistence_idc);
     return sz;
   } else if (metadata_type == OBU_METADATA_TYPE_HDR_MDCV) {
     size_t bytes_read =
@@ -1754,9 +1763,9 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
       return 0;
     }
     // Update the metadata with the header fields we read
-    finish_metadata_short_unit(pbi, metadata_type, metadata_is_suffix,
-                               muh_layer_idc, muh_cancel_flag,
-                               muh_persistence_idc);
+    finish_metadata_short_unit(pbi, obu_xlayer_id, metadata_type,
+                               metadata_is_suffix, muh_layer_idc,
+                               muh_cancel_flag, muh_persistence_idc);
     return sz;
   } else if (metadata_type == OBU_METADATA_TYPE_SCAN_TYPE) {
     const size_t kMinScanTypeHeaderSize = 1;
@@ -1766,9 +1775,9 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
     }
     av2_init_read_bit_buffer(pbi, &rb, data + type_length, data + sz);
     read_metadata_scan_type(pbi, &rb);
-    finish_metadata_short_unit(pbi, metadata_type, metadata_is_suffix,
-                               muh_layer_idc, muh_cancel_flag,
-                               muh_persistence_idc);
+    finish_metadata_short_unit(pbi, obu_xlayer_id, metadata_type,
+                               metadata_is_suffix, muh_layer_idc,
+                               muh_cancel_flag, muh_persistence_idc);
     return sz;
   } else if (metadata_type == OBU_METADATA_TYPE_TEMPORAL_POINT_INFO) {
     const size_t kMinTemporalPointInfoHeaderSize = 1;
@@ -1796,9 +1805,9 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
     // Banding hints metadata is variable bits, not byte-aligned
     read_metadata_banding_hints_from_rb(pbi, &rb);
     // Update the metadata with the header fields we read
-    finish_metadata_short_unit(pbi, metadata_type, metadata_is_suffix,
-                               muh_layer_idc, muh_cancel_flag,
-                               muh_persistence_idc);
+    finish_metadata_short_unit(pbi, obu_xlayer_id, metadata_type,
+                               metadata_is_suffix, muh_layer_idc,
+                               muh_cancel_flag, muh_persistence_idc);
   } else if (metadata_type == OBU_METADATA_TYPE_ICC_PROFILE) {
     // ICC profile is byte-aligned binary data
     // Find the last nonzero byte (should be 0x80 trailing byte)
@@ -1811,9 +1820,9 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
     // ICC payload size excludes the trailing 0x80 byte
     const size_t icc_payload_size = last_nonzero_idx;
     read_metadata_icc_profile(pbi, data + type_length, icc_payload_size);
-    finish_metadata_short_unit(pbi, metadata_type, metadata_is_suffix,
-                               muh_layer_idc, muh_cancel_flag,
-                               muh_persistence_idc);
+    finish_metadata_short_unit(pbi, obu_xlayer_id, metadata_type,
+                               metadata_is_suffix, muh_layer_idc,
+                               muh_cancel_flag, muh_persistence_idc);
     return sz;
   } else if (metadata_type == OBU_METADATA_TYPE_USER_DATA_UNREGISTERED) {
     // User data unregistered is byte-aligned binary data
@@ -1828,9 +1837,9 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
     const size_t user_data_payload_size = last_nonzero_idx;
     read_metadata_user_data_unregistered(pbi, data + type_length,
                                          user_data_payload_size);
-    finish_metadata_short_unit(pbi, metadata_type, metadata_is_suffix,
-                               muh_layer_idc, muh_cancel_flag,
-                               muh_persistence_idc);
+    finish_metadata_short_unit(pbi, obu_xlayer_id, metadata_type,
+                               metadata_is_suffix, muh_layer_idc,
+                               muh_cancel_flag, muh_persistence_idc);
     return sz;
   } else {
     assert(metadata_type == OBU_METADATA_TYPE_TIMECODE);
@@ -3251,7 +3260,8 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
         if (cm->error.error_code != AVM_CODEC_OK) return -1;
         break;
       case OBU_METADATA_SHORT:
-        decoded_payload_size = read_metadata_short(pbi, data, payload_size, 0);
+        decoded_payload_size = read_metadata_short(pbi, data, payload_size,
+                                                   obu_header.obu_xlayer_id, 0);
         if (cm->error.error_code != AVM_CODEC_OK) return -1;
         break;
       case OBU_METADATA_GROUP:
@@ -3353,10 +3363,13 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
     } else if (is_metadata_obu(obu_header.type)) {
       // Suffix metadata OBUs are scanned in a separate pass after the main
       // per-OBU loop has moved on, and consecutive suffix metadata OBUs can
-      // themselves span different layers (including GLOBAL_XLAYER_ID), so
-      // cm->xlayer_id/mlayer_id/tlayer_id (last set by the main loop) would
-      // otherwise be stale for this OBU's own layer.
-      cm->xlayer_id = obu_header.obu_xlayer_id;
+      // themselves span different layers, so cm->mlayer_id/tlayer_id (last
+      // set by the main loop) would otherwise be stale for this OBU's own
+      // layer. cm->xlayer_id is intentionally left untouched here (it is
+      // tied to the live stream context saved/restored by
+      // av2_store_xlayer_context()/av2_restore_xlayer_context()); this
+      // OBU's own xlayer_id is instead passed explicitly to
+      // read_metadata_obu()/read_metadata_short() below.
       cm->tlayer_id = obu_header.obu_tlayer_id;
       cm->mlayer_id = obu_header.obu_mlayer_id;
 
@@ -3376,7 +3389,8 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
         decoded_payload_size =
             read_metadata_obu(pbi, data, payload_size, &obu_header, 1);
       } else {
-        decoded_payload_size = read_metadata_short(pbi, data, payload_size, 1);
+        decoded_payload_size = read_metadata_short(pbi, data, payload_size,
+                                                   obu_header.obu_xlayer_id, 1);
       }
       obu_info *const curr_obu_info = &obu_list[count_obus_with_frame_unit];
       curr_obu_info->obu_type = obu_header.type;
