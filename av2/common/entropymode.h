@@ -13,6 +13,10 @@
 #ifndef AVM_AV2_COMMON_ENTROPYMODE_H_
 #define AVM_AV2_COMMON_ENTROPYMODE_H_
 
+#include <assert.h>
+
+#include "config/avm_config.h"
+
 #include "av2/common/entropy.h"
 #include "av2/common/entropymv.h"
 #include "av2/common/enums.h"
@@ -617,6 +621,64 @@ static const int
 int av2_get_palette_color_index_context(const uint8_t *color_map, int stride,
                                         int r, int c, uint8_t *color_order,
                                         int *color_idx);
+
+#if CONFIG_AV2_ENCODER
+/*!\cond */
+// Branchless encoder-only helpers matching av2_get_palette_color_index_context
+// without constructing color_order[].
+static INLINE int av2_get_palette_color_idx_border(int neighbor, int cur) {
+  assert(neighbor >= 0 && neighbor < PALETTE_MAX_SIZE);
+  assert(cur >= 0 && cur < PALETTE_MAX_SIZE);
+  return (cur == neighbor) ? 0 : cur + (cur < neighbor);
+}
+
+// Derives (ctx, *color_idx) for an interior pixel with neighbors
+// (n0, n1, n2) = (left, top-left, top):
+// - (a, b, c) are the 1..3 distinct prioritized neighbor colors placed at
+//   color_order[0..2] (or -1 when fewer than 3 are distinct).
+// - A non-matching cur shifts right by the count of prioritized colors > cur
+//   (since -1 < cur, absent slots contribute 0).
+// - Context mapping: all distinct -> 1, n0 == n1 or n1 == n2 -> 2,
+//   n0 == n2 -> 3, all equal -> 4.
+static INLINE int av2_get_palette_color_ctx_interior(int n0, int n1, int n2,
+                                                     int cur, int *color_idx) {
+  assert(n0 >= 0 && n0 < PALETTE_MAX_SIZE);
+  assert(n1 >= 0 && n1 < PALETTE_MAX_SIZE);
+  assert(n2 >= 0 && n2 < PALETTE_MAX_SIZE);
+  assert(cur >= 0 && cur < PALETTE_MAX_SIZE);
+  assert(color_idx != NULL);
+  const int eq01 = (n0 == n1);
+  const int eq02 = (n0 == n2);
+  const int eq12 = (n1 == n2);
+  const int a = (eq12 && !eq02) ? n2 : n0;
+  const int b = eq02 ? (eq01 ? -1 : n1) : (eq12 ? n0 : n2);
+  const int c = (eq01 || eq02 || eq12) ? -1 : n1;
+  int idx = cur + (cur < a) + (cur < b) + (cur < c);
+  if (cur == c) idx = 2;
+  if (cur == b) idx = 1;
+  if (cur == a) idx = 0;
+  *color_idx = idx;
+  return 1 + eq01 + eq02 + eq12 + (eq02 && !eq01);
+}
+
+static INLINE int av2_get_palette_color_ctx_enc(const uint8_t *color_map,
+                                                int stride, int r, int c,
+                                                int *color_idx) {
+  assert(r >= 0 && c >= 0 && (r > 0 || c > 0));
+  assert(color_idx != NULL);
+  const int cur = color_map[r * stride + c];
+  if (r > 0 && c > 0) {
+    return av2_get_palette_color_ctx_interior(
+        color_map[r * stride + c - 1], color_map[(r - 1) * stride + c - 1],
+        color_map[(r - 1) * stride + c], cur, color_idx);
+  }
+  const int neighbor =
+      (c == 0) ? color_map[(r - 1) * stride] : color_map[c - 1];
+  *color_idx = av2_get_palette_color_idx_border(neighbor, cur);
+  return 0;
+}
+/*!\endcond */
+#endif  // CONFIG_AV2_ENCODER
 #ifdef __cplusplus
 }  // extern "C"
 #endif
