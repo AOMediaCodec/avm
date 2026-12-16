@@ -1331,7 +1331,7 @@ void avm_apply_persistent_metadata_to_img(AV2Decoder *pbi, avm_image_t *img) {
         // 6.16.3); this applies even to the source layer k itself.
         const bool targeted_at_m =
             persisted->layer_idc != AVM_LAYER_VALUES ||
-            (m < MAX_NUM_MLAYERS && x < GLOBAL_XLAYER_ID &&
+            (m >= 0 && m < MAX_NUM_MLAYERS && x < GLOBAL_XLAYER_ID &&
              (persisted->mlayer_map[x] & (1u << m)) != 0);
         int applies;
         if (m == k) {
