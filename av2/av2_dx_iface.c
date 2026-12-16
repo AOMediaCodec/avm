@@ -1307,7 +1307,8 @@ void avm_apply_persistent_metadata_to_img(AV2Decoder *pbi, avm_image_t *img) {
   const SequenceHeader *seq = &cm->seq_params;
   if (x != cm->xlayer_id) {
     const int stream_idx = av2_get_stream_index(cm, x);
-    if (stream_idx >= 0 && pbi->stream_info != NULL)
+    if (stream_idx >= 0 && pbi->stream_info != NULL &&
+        stream_idx < pbi->stream_info_num_allocated)
       seq = &pbi->stream_info[stream_idx].seq_params_buf;
   }
 
