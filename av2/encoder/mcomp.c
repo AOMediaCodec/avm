@@ -48,16 +48,14 @@ get_faster_search_method(SEARCH_METHODS search_method) {
   // Note on search method's accuracy:
   //  1. NSTEP
   //  2. DIAMOND
-  //  3. BIGDIA \approx SQUARE
-  //  4. HEX.
-  //  5. FAST_HEX \approx FAST_DIAMOND
+  //  3. BIGDIA
+  //  4. HEX
+  //  5. FAST_DIAMOND
   switch (search_method) {
     case NSTEP: return DIAMOND;
     case DIAMOND: return BIGDIA;
     case BIGDIA: return HEX;
-    case SQUARE: return HEX;
-    case HEX: return FAST_HEX;
-    case FAST_HEX: return FAST_HEX;
+    case HEX: return FAST_DIAMOND;
     case FAST_DIAMOND: return FAST_DIAMOND;
     case FAST_BIGDIA: return FAST_BIGDIA;
     default: assert(0 && "Invalid search method!"); return DIAMOND;
@@ -885,67 +883,7 @@ void av2_init_motion_compensation_bigdia(search_site_config *cfg,
   cfg->num_search_steps = max_search_steps;
 }
 
-// Search site initialization for SQUARE search method.
-void av2_init_motion_compensation_square(search_site_config *cfg,
-                                         int enable_high_motion, int stride) {
-  cfg->stride = stride;
-  // All scales have 8 closest points in square shape.
-  static const int square_num_candidates[MAX_PATTERN_SCALES] = {
-    8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8,
-  };
-
-  // Square search method candidates.
-  // Note that the largest candidate step at each scale is 2^scale.
-  /* clang-format off */
-    static const FULLPEL_MV
-        square_candidates[MAX_PATTERN_SCALES][MAX_PATTERN_CANDIDATES] = {
-             { { -1, -1 }, { 0, -1 }, { 1, -1 }, { 1, 0 }, { 1, 1 }, { 0, 1 },
-               { -1, 1 }, { -1, 0 } },
-             { { -2, -2 }, { 0, -2 }, { 2, -2 }, { 2, 0 }, { 2, 2 }, { 0, 2 },
-               { -2, 2 }, { -2, 0 } },
-             { { -4, -4 }, { 0, -4 }, { 4, -4 }, { 4, 0 }, { 4, 4 }, { 0, 4 },
-               { -4, 4 }, { -4, 0 } },
-             { { -8, -8 }, { 0, -8 }, { 8, -8 }, { 8, 0 }, { 8, 8 }, { 0, 8 },
-               { -8, 8 }, { -8, 0 } },
-             { { -16, -16 }, { 0, -16 }, { 16, -16 }, { 16, 0 }, { 16, 16 },
-               { 0, 16 }, { -16, 16 }, { -16, 0 } },
-             { { -32, -32 }, { 0, -32 }, { 32, -32 }, { 32, 0 }, { 32, 32 },
-               { 0, 32 }, { -32, 32 }, { -32, 0 } },
-             { { -64, -64 }, { 0, -64 }, { 64, -64 }, { 64, 0 }, { 64, 64 },
-               { 0, 64 }, { -64, 64 }, { -64, 0 } },
-             { { -128, -128 }, { 0, -128 }, { 128, -128 }, { 128, 0 },
-               { 128, 128 }, { 0, 128 }, { -128, 128 }, { -128, 0 } },
-             { { -256, -256 }, { 0, -256 }, { 256, -256 }, { 256, 0 },
-               { 256, 256 }, { 0, 256 }, { -256, 256 }, { -256, 0 } },
-             { { -512, -512 }, { 0, -512 }, { 512, -512 }, { 512, 0 },
-               { 512, 512 }, { 0, 512 }, { -512, 512 }, { -512, 0 } },
-             { { -1024, -1024 }, { 0, -1024 }, { 1024, -1024 }, { 1024, 0 },
-               { 1024, 1024 }, { 0, 1024 }, { -1024, 1024 }, { -1024, 0 } },
-          { { -2048, -2048 }, { 0, -2048 }, { 2048, -2048 }, { 2048, 0 },
-            { 2048, 2048 }, { 0, 2048 }, { -2048, 2048 }, { -2048, 0 } },
-          { { -4096, -4096 }, { 0, -4096 }, { 4096, -4096 }, { 4096, 0 },
-            { 4096, 4096 }, { 0, 4096 }, { -4096, 4096 }, { -4096, 0 } },
-    };
-
-  /* clang-format on */
-  int radius = 1;
-  cfg->enable_high_motion = enable_high_motion;
-  const int max_search_steps =
-      enable_high_motion ? MAX_PATTERN_SCALES : MAX_PATTERN_SCALES - 2;
-  for (int i = 0; i < max_search_steps; ++i) {
-    cfg->searches_per_step[i] = square_num_candidates[i];
-    cfg->radius[i] = radius;
-    for (int j = 0; j < MAX_PATTERN_CANDIDATES; ++j) {
-      search_site *const site = &cfg->site[i][j];
-      site->mv = square_candidates[i][j];
-      site->offset = get_offset_from_fullmv(&site->mv, stride);
-    }
-    radius *= 2;
-  }
-  cfg->num_search_steps = max_search_steps;
-}
-
-// Search site initialization for HEX / FAST_HEX search methods.
+// Search site initialization for HEX search method.
 void av2_init_motion_compensation_hex(search_site_config *cfg,
                                       int enable_high_motion, int stride) {
   cfg->stride = stride;
@@ -1702,23 +1640,6 @@ static int bigdia_search(const FULLPEL_MV start_mv,
                          int *cost_list, FULLPEL_MV *best_mv) {
   return pattern_search(start_mv, ms_params, search_step, do_init_search,
                         cost_list, best_mv);
-}
-
-static int square_search(const FULLPEL_MV start_mv,
-                         const FULLPEL_MOTION_SEARCH_PARAMS *ms_params,
-                         const int search_step, const int do_init_search,
-                         int *cost_list, FULLPEL_MV *best_mv) {
-  return pattern_search(start_mv, ms_params, search_step, do_init_search,
-                        cost_list, best_mv);
-}
-
-static int fast_hex_search(const FULLPEL_MV start_mv,
-                           const FULLPEL_MOTION_SEARCH_PARAMS *ms_params,
-                           const int search_step, const int do_init_search,
-                           int *cost_list, FULLPEL_MV *best_mv) {
-  return hex_search(start_mv, ms_params,
-                    AVMMAX(MAX_MVSEARCH_STEPS - 2, search_step), do_init_search,
-                    cost_list, best_mv);
 }
 
 static int fast_dia_search(const FULLPEL_MV start_mv,
@@ -2975,16 +2896,8 @@ int av2_full_pixel_search(const FULLPEL_MV start_mv,
       var = fast_dia_search(start_mv, ms_params, step_param, 0, cost_list,
                             best_mv);
       break;
-    case FAST_HEX:
-      var = fast_hex_search(start_mv, ms_params, step_param, 0, cost_list,
-                            best_mv);
-      break;
     case HEX:
       var = hex_search(start_mv, ms_params, step_param, 1, cost_list, best_mv);
-      break;
-    case SQUARE:
-      var =
-          square_search(start_mv, ms_params, step_param, 1, cost_list, best_mv);
       break;
     case BIGDIA:
       var =

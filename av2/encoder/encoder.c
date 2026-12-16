@@ -2760,8 +2760,7 @@ typedef void (*av2_init_search_site_config)(search_site_config *cfg,
 av2_init_search_site_config
     av2_init_motion_compensation[NUM_DISTINCT_SEARCH_METHODS] = {
       av2_init_dsmotion_compensation, av2_init_motion_compensation_nstep,
-      av2_init_motion_compensation_hex, av2_init_motion_compensation_bigdia,
-      av2_init_motion_compensation_square
+      av2_init_motion_compensation_hex, av2_init_motion_compensation_bigdia
     };
 
 static void init_motion_estimation(AV2_COMP *cpi) {

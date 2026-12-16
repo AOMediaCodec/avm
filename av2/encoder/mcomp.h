@@ -143,18 +143,14 @@ enum {
   // up to 11 search stages. First stage consists of 4 search
   // points and the rest with 8 search points each.
   BIGDIA = 3,
-  // Search 8-points in the square grid around center, up to 11 search stages.
-  SQUARE = 4,
-  // HEX search with up to 2 stages.
-  FAST_HEX = 5,
   // BIGDIA search with up to 2 stages.
-  FAST_DIAMOND = 6,
+  FAST_DIAMOND = 4,
   // BIGDIA search with up to 3 stages.
-  FAST_BIGDIA = 7,
+  FAST_BIGDIA = 5,
   // Total number of search methods.
   NUM_SEARCH_METHODS,
   // Number of distinct search methods.
-  NUM_DISTINCT_SEARCH_METHODS = SQUARE + 1,
+  NUM_DISTINCT_SEARCH_METHODS = BIGDIA + 1,
 } UENUM1BYTE(SEARCH_METHODS);
 
 typedef struct warp_search_config {
@@ -241,12 +237,9 @@ void av2_init_motion_compensation_nstep(search_site_config *cfg,
 // motion search method.
 void av2_init_motion_compensation_bigdia(search_site_config *cfg,
                                          int enable_high_motion, int stride);
-// Sets up configs for HEX or FAST_HEX motion search method.
+// Sets up configs for HEX motion search method.
 void av2_init_motion_compensation_hex(search_site_config *cfg,
                                       int enable_high_motion, int stride);
-// Sets up configs for SQUARE motion search method.
-void av2_init_motion_compensation_square(search_site_config *cfg,
-                                         int enable_high_motion, int stride);
 
 // Mv beyond the range do not produce new/different prediction block.
 static INLINE void av2_set_mv_search_method(
@@ -260,8 +253,6 @@ static INLINE void av2_set_mv_search_method(
     NSTEP,    // NSTEP
     HEX,      // HEX
     BIGDIA,   // BIGDIA
-    SQUARE,   // SQUARE
-    HEX,      // FAST_HEX
     BIGDIA,   // FAST_DIAMOND
     BIGDIA    // FAST_BIGDIA
   };
