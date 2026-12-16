@@ -884,8 +884,6 @@ static void init_tf_search_sites(
   av2_init_motion_compensation_hex(&sites[HEX], enable_high_motion, stride);
   av2_init_motion_compensation_bigdia(&sites[BIGDIA], enable_high_motion,
                                       stride);
-  av2_init_motion_compensation_square(&sites[SQUARE], enable_high_motion,
-                                      stride);
 }
 
 /*!\endcond */
