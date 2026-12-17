@@ -37,7 +37,7 @@ namespace {
 using libavm_test::ACMRandom;
 
 typedef void (*QuantizeFuncHbd)(
-    int use_tcq_deadzone_boost, const tran_low_t *coeff_ptr, intptr_t n_coeffs,
+    int use_deadzone_boost, const tran_low_t *coeff_ptr, intptr_t n_coeffs,
     const int32_t *zbin_ptr, const int32_t *round_ptr, const int32_t *quant_ptr,
     const int32_t *quant_shift_ptr, tran_low_t *qcoeff_ptr,
     tran_low_t *dqcoeff_ptr, const int32_t *dequant_ptr, uint16_t *eob_ptr,
@@ -242,7 +242,7 @@ class QuantizeTest : public ::testing::TestWithParam<QuantizeParam> {
   QuantType type_;
   avm_bit_depth_t bd_;
   LogScale LogScale_;
-  int boost_;  // use_tcq_deadzone_boost
+  int boost_;  // use_deadzone_boost
 };
 
 TEST_P(QuantizeTest, ZeroInput) {
@@ -963,7 +963,7 @@ TEST_P(QuantizeBTest, MisalignedCoeffAndOutputs) {
   }
 }
 
-// The C reference ignores use_tcq_deadzone_boost and the facade passes 0.
+// The C reference ignores use_deadzone_boost and the facade passes 0.
 TEST_P(QuantizeBTest, TcqDeadzoneBoostIgnored) {
   SetCoeffOffset(0);
   for (const int q : QIndices()) {

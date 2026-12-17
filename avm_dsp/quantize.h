@@ -59,7 +59,7 @@ void avm_highbd_quantize_b_helper_c(
     const qm_val_t *iqm_ptr, const int log_scale);
 
 void avm_highbd_quantize_b_c(
-    int use_tcq_deadzone_boost, const tran_low_t *coeff_ptr, intptr_t n_coeffs,
+    int use_deadzone_boost, const tran_low_t *coeff_ptr, intptr_t n_coeffs,
     const int32_t *zbin_ptr, const int32_t *round_ptr, const int32_t *quant_ptr,
     const int32_t *quant_shift_ptr, tran_low_t *qcoeff_ptr,
     tran_low_t *dqcoeff_ptr, const int32_t *dequant_ptr, uint16_t *eob_ptr,

@@ -1385,8 +1385,11 @@ typedef struct TX_SPEED_FEATURES {
 
   // Enable adaptive tx search level
   bool enable_adaptive_tx_search_level;
+  // Apply the increased quantizer deadzone to every trellis-quantized block,
+  // not only to the TCQ ones.
+  bool enable_trellis_deadzone_boost;
   // Enable adaptive TCQ threshold:
-  bool enable_adaptive_tcq_threshold;
+  bool enable_tcq_deadzone_boost;
 
   // Base qindex upper bound for applying the adaptive TCQ threshold
   int adaptive_tcq_threshold_qidx;
