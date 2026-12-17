@@ -1467,7 +1467,8 @@ class AV2ConvolveXHighbdCompoundTest
   }
 
   void SpeedTest() {
-    TestConvolveSpeed(EIGHTTAP_REGULAR, 8, 20000, GetCompoundParams().front());
+    TestConvolveSpeed(FilterParams(EIGHTTAP_REGULAR, GetParam().Block()), "f0",
+                      8, 20000, GetCompoundParams().front());
   }
 
  protected:
@@ -1478,6 +1479,57 @@ class AV2ConvolveXHighbdCompoundTest
 
   virtual highbd_convolve_x_func ReferenceFunc() const {
     return av2_highbd_cwp_convolve_x_c;
+  }
+
+  void TestConvolveSpeed(const InterpFilterParams *filter_params,
+                         const char *label, const int sub_pix,
+                         const int num_iters, const CompoundParam &compound) {
+    const int width = GetParam().Block().Width();
+    const int height = GetParam().Block().Height();
+    const int bit_depth = GetParam().BitDepth();
+    const uint16_t *input1 = FirstRandomInput12(GetParam());
+    const uint16_t *input2 = SecondRandomInput12(GetParam());
+    highbd_convolve_x_func ref_func = ReferenceFunc();
+    highbd_convolve_x_func test_func = GetParam().TestFunction();
+
+    DECLARE_ALIGNED(32, uint16_t, reference[MAX_SB_SQUARE]);
+    DECLARE_ALIGNED(32, CONV_BUF_TYPE, reference_conv_buf[MAX_SB_SQUARE]);
+    ConvolveParams conv_params_ref0 = GetConvolveParams(
+        0, reference_conv_buf, kOutputStride, bit_depth, compound);
+    ConvolveParams conv_params_ref1 = GetConvolveParams(
+        1, reference_conv_buf, kOutputStride, bit_depth, compound);
+
+    avm_usec_timer timer;
+    avm_usec_timer_start(&timer);
+    for (int i = 0; i < num_iters; ++i) {
+      ref_func(input1, width, reference, kOutputStride, width, height,
+               filter_params, sub_pix, &conv_params_ref0, bit_depth);
+      ref_func(input2, width, reference, kOutputStride, width, height,
+               filter_params, sub_pix, &conv_params_ref1, bit_depth);
+    }
+    avm_usec_timer_mark(&timer);
+    const int time1 = static_cast<int>(avm_usec_timer_elapsed(&timer));
+
+    DECLARE_ALIGNED(32, uint16_t, test[MAX_SB_SQUARE]);
+    DECLARE_ALIGNED(32, CONV_BUF_TYPE, test_conv_buf[MAX_SB_SQUARE]);
+    ConvolveParams conv_params_mod0 =
+        GetConvolveParams(0, test_conv_buf, kOutputStride, bit_depth, compound);
+    ConvolveParams conv_params_mod1 =
+        GetConvolveParams(1, test_conv_buf, kOutputStride, bit_depth, compound);
+    avm_usec_timer_start(&timer);
+    for (int i = 0; i < num_iters; ++i) {
+      test_func(input1, width, test, kOutputStride, width, height,
+                filter_params, sub_pix, &conv_params_mod0, bit_depth);
+      test_func(input2, width, test, kOutputStride, width, height,
+                filter_params, sub_pix, &conv_params_mod1, bit_depth);
+    }
+    avm_usec_timer_mark(&timer);
+    const int time2 = static_cast<int>(avm_usec_timer_elapsed(&timer));
+
+    printf("%s %3dx%-3d bd: %d ref: %d mod: %d (%3.2f)\n", label, width, height,
+           bit_depth, time1, time2, (double)time1 / time2);
+    AssertOutputBufferEq(reference_conv_buf, test_conv_buf, width, height);
+    AssertOutputBufferEq(reference, test, width, height);
   }
 
  private:
@@ -1520,58 +1572,6 @@ class AV2ConvolveXHighbdCompoundTest
     test_func(src2, width, dst, kOutputStride, width, height, filter_params,
               sub_pix, &conv_params, bit_depth);
   }
-
-  void TestConvolveSpeed(const InterpFilter filter, const int sub_pix,
-                         const int num_iters, const CompoundParam &compound) {
-    const int width = GetParam().Block().Width();
-    const int height = GetParam().Block().Height();
-    const int bit_depth = GetParam().BitDepth();
-    const InterpFilterParams *filter_params =
-        FilterParams(filter, GetParam().Block());
-    const uint16_t *input1 = FirstRandomInput12(GetParam());
-    const uint16_t *input2 = SecondRandomInput12(GetParam());
-    highbd_convolve_x_func ref_func = ReferenceFunc();
-    highbd_convolve_x_func test_func = GetParam().TestFunction();
-
-    DECLARE_ALIGNED(32, uint16_t, reference[MAX_SB_SQUARE]);
-    DECLARE_ALIGNED(32, CONV_BUF_TYPE, reference_conv_buf[MAX_SB_SQUARE]);
-    ConvolveParams conv_params_ref0 = GetConvolveParams(
-        0, reference_conv_buf, kOutputStride, bit_depth, compound);
-    ConvolveParams conv_params_ref1 = GetConvolveParams(
-        1, reference_conv_buf, kOutputStride, bit_depth, compound);
-
-    avm_usec_timer timer;
-    avm_usec_timer_start(&timer);
-    for (int i = 0; i < num_iters; ++i) {
-      ref_func(input1, width, reference, kOutputStride, width, height,
-               filter_params, sub_pix, &conv_params_ref0, bit_depth);
-      ref_func(input2, width, reference, kOutputStride, width, height,
-               filter_params, sub_pix, &conv_params_ref1, bit_depth);
-    }
-    avm_usec_timer_mark(&timer);
-    const int time1 = static_cast<int>(avm_usec_timer_elapsed(&timer));
-
-    DECLARE_ALIGNED(32, uint16_t, test[MAX_SB_SQUARE]);
-    DECLARE_ALIGNED(32, CONV_BUF_TYPE, test_conv_buf[MAX_SB_SQUARE]);
-    ConvolveParams conv_params_mod0 =
-        GetConvolveParams(0, test_conv_buf, kOutputStride, bit_depth, compound);
-    ConvolveParams conv_params_mod1 =
-        GetConvolveParams(1, test_conv_buf, kOutputStride, bit_depth, compound);
-    avm_usec_timer_start(&timer);
-    for (int i = 0; i < num_iters; ++i) {
-      test_func(input1, width, test, kOutputStride, width, height,
-                filter_params, sub_pix, &conv_params_mod0, bit_depth);
-      test_func(input2, width, test, kOutputStride, width, height,
-                filter_params, sub_pix, &conv_params_mod1, bit_depth);
-    }
-    avm_usec_timer_mark(&timer);
-    const int time2 = static_cast<int>(avm_usec_timer_elapsed(&timer));
-
-    printf("f%d %3dx%-3d bd: %d ref: %d mod: %d (%3.2f)\n", filter, width,
-           height, bit_depth, time1, time2, (double)time1 / time2);
-    AssertOutputBufferEq(reference_conv_buf, test_conv_buf, width, height);
-    AssertOutputBufferEq(reference, test, width, height);
-  }
 };
 
 TEST_P(AV2ConvolveXHighbdCompoundTest, RunTest) { RunTest(); }
@@ -1608,6 +1608,44 @@ INSTANTIATE_TEST_SUITE_P(NEON, AV2ConvolveXHighbdCompoundTest,
 
 // Again, the X and Y convolve functions have the same type signature and logic.
 class AV2ConvolveYHighbdCompoundTest : public AV2ConvolveXHighbdCompoundTest {
+ public:
+  // Times the 4-, 6- and 8-tap paths of the y kernel separately. The kernel
+  // picks its path from the zero taps of the phase, so each entry is a
+  // (filter, phase) whose kernel has exactly that many live taps. The labels
+  // keep the "f<filter>" prefix that the speed log filters on.
+  void SpeedTest() {
+    static const struct {
+      InterpFilter filter;
+      int sub_pix;
+      int taps;
+      const char *label;
+    } kPaths[] = {
+      { EIGHTTAP_SMOOTH, 4, 4, "f1-4tap" },
+      { EIGHTTAP_REGULAR, 8, 6, "f0-6tap" },
+      { MULTITAP_SHARP, 8, 8, "f2-8tap" },
+    };
+    for (const auto &path : kPaths) {
+      // Take the long-filter table at every height. FilterParams() gives
+      // h <= 4 the 4-tap table, which would leave the 6- and 8-tap paths
+      // untimed on those blocks.
+      const InterpFilterParams *filter_params =
+          av2_get_interp_filter_params_with_block_size(path.filter, 8);
+      const int16_t *kernel =
+          av2_get_interp_filter_subpel_kernel(filter_params, path.sub_pix);
+      ASSERT_EQ(path.taps, PathTaps(kernel));
+      TestConvolveSpeed(filter_params, path.label, path.sub_pix, 20000,
+                        GetCompoundParams().front());
+    }
+  }
+
+ private:
+  // Mirrors the tap dispatch in av2_highbd_cwp_convolve_y_avx2.
+  static int PathTaps(const int16_t *kernel) {
+    if (!(kernel[0] | kernel[1] | kernel[6] | kernel[7])) return 4;
+    if (!(kernel[0] | kernel[7])) return 6;
+    return 8;
+  }
+
   virtual highbd_convolve_x_func ReferenceFunc() const override {
     return av2_highbd_cwp_convolve_y_c;
   }
@@ -1618,6 +1656,7 @@ class AV2ConvolveYHighbdCompoundTest : public AV2ConvolveXHighbdCompoundTest {
 };
 
 TEST_P(AV2ConvolveYHighbdCompoundTest, RunTest) { RunTest(); }
+TEST_P(AV2ConvolveYHighbdCompoundTest, DISABLED_Speed) { SpeedTest(); }
 
 INSTANTIATE_TEST_SUITE_P(C, AV2ConvolveYHighbdCompoundTest,
                          BuildHighbdLumaParams(av2_highbd_cwp_convolve_y_c));
