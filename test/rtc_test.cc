@@ -24,6 +24,7 @@
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
 #include "test/codec_factory.h"
 #include "test/encode_test_driver.h"
+#include "test/md5_helper.h"
 #include "test/util.h"
 #include "test/video_source.h"
 #include "test/y4m_video_source.h"
@@ -93,6 +94,12 @@ class RtcTest : public ::libavm_test::CodecTestWithParam<int>,
       if (enable_cfl_intra_ >= 0) {
         encoder->Control(AV2E_SET_ENABLE_CFL_INTRA, enable_cfl_intra_);
       }
+      if (tile_columns_ >= 0) {
+        encoder->Control(AV2E_SET_TILE_COLUMNS, tile_columns_);
+      }
+      if (row_mt_ >= 0) {
+        encoder->Control(AV2E_SET_ROW_MT, row_mt_);
+      }
       encoder->Control(AV2E_SET_MAX_REFERENCE_FRAMES, max_reference_frames_);
       encoder->Control(AV2E_SET_ENABLE_EXPLICIT_REF_FRAME_MAP,
                        explicit_ref_frame_map_);
@@ -107,6 +114,12 @@ class RtcTest : public ::libavm_test::CodecTestWithParam<int>,
                             ::libavm_test::DxDataIterator * /*dec_iter*/) {
     if (pkt->kind == AVM_CODEC_CX_FRAME_PKT) {
       total_bytes_ += pkt->data.frame.sz;
+      if (record_md5_) {
+        ::libavm_test::MD5 md5;
+        md5.Add(reinterpret_cast<const uint8_t *>(pkt->data.frame.buf),
+                pkt->data.frame.sz);
+        pkt_md5s_.push_back(md5.Get());
+      }
     }
   }
 
@@ -124,6 +137,10 @@ class RtcTest : public ::libavm_test::CodecTestWithParam<int>,
   int enable_sdp_ = -1;
   int enable_cctx_ = -1;
   int enable_cfl_intra_ = -1;
+  int tile_columns_ = -1;
+  int row_mt_ = -1;
+  bool record_md5_ = false;
+  std::vector<std::string> pkt_md5s_;
   bool reconfig_on_frame0_ = false;
   int explicit_ref_frame_map_ = 1;
   bool enable_screen_tools_ = false;
@@ -365,6 +382,46 @@ TEST_P(RtcTest, RtcSpeed8CctxTest) {
   EXPECT_NE(total_bytes_, bytes_cctx0);
   EXPECT_GT(psnr_ / nframes_,
             tune_content_ == AVM_CONTENT_SCREEN ? 22.0 : 27.0);
+}
+
+TEST_P(RtcTest, RtcSpeed8CdefMtBitExactTest) {
+  cpu_used_ = 8;
+  aq_mode_ = 3;
+  tile_columns_ = 1;
+  row_mt_ = 0;
+  record_md5_ = true;
+  cfg_.rc_end_usage = AVM_CBR;
+  cfg_.rc_min_quantizer = 20;
+  cfg_.rc_max_quantizer = 200;
+  cfg_.rc_target_bitrate = 400;
+
+  const char *clip = "niklas_1280_720_30.y4m";
+  if (tune_content_ == AVM_CONTENT_SCREEN) {
+    enable_screen_tools_ = true;
+    cfg_.g_w = 640;
+    cfg_.g_h = 480;
+    clip = "screendata.y4m";
+  } else {
+    cfg_.g_w = 1280;
+    cfg_.g_h = 720;
+  }
+
+  cfg_.g_threads = 1;
+  pkt_md5s_.clear();
+  {
+    ::libavm_test::Y4mVideoSource v1(clip, 0, 10);
+    ASSERT_NO_FATAL_FAILURE(RunLoop(&v1));
+  }
+  const std::vector<std::string> ref_md5s = pkt_md5s_;
+  ASSERT_EQ(ref_md5s.size(), 10u);
+
+  cfg_.g_threads = 2;
+  pkt_md5s_.clear();
+  {
+    ::libavm_test::Y4mVideoSource v2(clip, 0, 10);
+    ASSERT_NO_FATAL_FAILURE(RunLoop(&v2));
+  }
+  EXPECT_EQ(ref_md5s, pkt_md5s_);
 }
 
 AV2_INSTANTIATE_TEST_SUITE(RtcTest, ::testing::Range(0, 2));
