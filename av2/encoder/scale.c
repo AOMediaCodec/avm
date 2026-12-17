@@ -64,7 +64,6 @@
 #define RESIZE_DYNAMIC_SUBGOP_LOW_ACR_MAX 0.088
 #define RESIZE_DYNAMIC_SUBGOP_LOW_ACR_MIN_UNI 0.021
 #define RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_MIN 0.40
-#define RESIZE_DYNAMIC_SUBGOP_EXTREME_ACR_HYST_STEP 0.50
 #define RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_HYST_STEP 0.62
 #define RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_HYST_KEEP 1.43
 #define RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_Q_SLOPE 0.045
@@ -109,7 +108,6 @@
 #define RESIZE_DYN_SYNERGY_QCAP_MID_LOW_UNI 0.60
 #define RESIZE_DYN_SYNERGY_QCAP_HIGH_UNI 0.36
 #define RESIZE_DYN_SYNERGY_QCAP_HIGH_LOW_UNI 0.05
-#define RESIZE_DYN_SYNERGY_HOLD_QCAP_MULT 1.25
 #define RESIZE_DYN_SYNERGY_QREF_MID 2.80
 #define RESIZE_DYN_SYNERGY_QREF_HIGH 0.70
 #define RESIZE_DYN_SYNERGY_MAX_MID 45.0
@@ -119,8 +117,6 @@
 #define RESIZE_DYN_EXTREME_MC_ACR_MIN 0.46
 #define RESIZE_DYN_EXTREME_MC_P50_MIN 60.0
 #define RESIZE_DYN_EXTREME_MC_UNI_MIN 0.335
-#define RESIZE_DYN_D9_SHARP_DIST_MAX 16.0
-#define RESIZE_DYN_D9_SHARP_ROLLOFF_MIN 2.45
 #define RESIZE_DYN_EXTREME_MC_MAX_DENOM (SCALE_NUMERATOR + 2)
 #define RESIZE_DYN_EXTREME_MC_THRESH_FLOOR 0.0185
 #define RESIZE_DYN_EXTREME_MC_QRAT_FLOOR 0.90
@@ -137,7 +133,6 @@
 #define RESIZE_DYN_COARSE_HIGH_ACT_Q_MULT 7.2
 #define RESIZE_DYN_COARSE_HIGH_ACT_CONTENT_MULT 1.65
 #define RESIZE_DYN_HIGHRES_HIGH_ACR_Q_BOOST 1.90
-#define RESIZE_DYN_UNLOCK_KF_MAX_Q_NORM 0.95
 #define RESIZE_DYN_SMOOTH_ROLLOFF_MAX 2.42
 #define RESIZE_DYN_VERY_SMOOTH_ROLLOFF_MAX 2.20
 #define RESIZE_DYN_HIGH_ACR_SMOOTH_P50_MIN 20.0
@@ -201,9 +196,6 @@
 #define RESIZE_DYN_ANISO_EFF_CAP_MOD 0.915
 #define RESIZE_DYN_ANISO_EFF_CAP_HIGH 0.74
 #define RESIZE_DYN_ANISO_HIGH_RATIO_EFF_CAP 0.82
-#define RESIZE_DYN_ANISO_CHAOTIC_ACR_MIN 0.45
-#define RESIZE_DYN_ANISO_CHAOTIC_NZ_MIN 250.0
-#define RESIZE_DYN_ANISO_CHAOTIC_MIN_RATIO 4.0
 #define RESIZE_DYN_ANISO_DEC_BONUS_WEIGHT 0.35
 #define RESIZE_DYN_ANISO_LOWRES_SYN_QCAP 0.85
 #define RESIZE_DYN_ANISO_LOWRES_SYN_QREF 0.60
@@ -1592,11 +1584,6 @@ static uint8_t evaluate_calibrated_resize_segment(
       mc_acr > RESIZE_DYN_COARSE_HIGH_ACT_ACR_MIN &&
       mc_nz > RESIZE_DYN_COARSE_HIGH_ACT_NZ_MIN * bds2 &&
       mc_p50 > RESIZE_DYN_COARSE_HIGH_ACT_P50_MIN * bds2;
-  const int is_sharp_non_extreme =
-      !is_extreme_mc && !is_coarse_high_act &&
-      max_eval_d >= SCALE_NUMERATOR + 1 &&
-      avg_dist_arr[SCALE_NUMERATOR + 1] > RESIZE_DYN_D9_SHARP_DIST_MAX * bds2 &&
-      rolloff >= RESIZE_DYN_D9_SHARP_ROLLOFF_MIN;
 
   int high_acr_smooth = 0;
   int hr_high_acr = 0;
@@ -1606,10 +1593,7 @@ static uint8_t evaluate_calibrated_resize_segment(
                            RESIZE_DYNAMIC_MC_RATIO_MAX);
   } else if (have_mc && pel_ratio <= 1.0 && !is_low_acr_soft_1080 &&
              mc_acr > RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_MIN) {
-    if (mc_acr > 1.0 && mc_uni > 0.35) {
-      hyst_step = RESIZE_DYNAMIC_SUBGOP_EXTREME_ACR_HYST_STEP;
-    } else if ((mc_uni > 0.20 && mc_uni < 0.48) ||
-               (mc_acr > 0.70 && mc_uni > 0.04)) {
+    if ((mc_uni > 0.20 && mc_uni < 0.48) || (mc_acr > 0.70 && mc_uni > 0.04)) {
       hyst_step = RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_HYST_STEP;
       hyst_keep = RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_HYST_KEEP;
       if ((double)pel_count >= RESIZE_DYNAMIC_REF_PELS &&
@@ -1626,7 +1610,7 @@ static uint8_t evaluate_calibrated_resize_segment(
                 ? RESIZE_DYN_HIGH_ACR_SMOOTH_Q_BOOST_COARSE
                 : RESIZE_DYN_HIGH_ACR_SMOOTH_Q_BOOST_MID;
         seg_thresh *= q_boost;
-      } else if (!is_sharp_non_extreme) {
+      } else {
         const double max_q_boost =
             (mc_uni > 0.34 && mc_acr > 0.50)
                 ? RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_Q_MAX_HIGH
@@ -1741,7 +1725,6 @@ static uint8_t evaluate_calibrated_resize_segment(
   double eff_q_thresh_arr[SCALE_NUMERATOR * 2 + 1] = { 0.0 };
   int still_contiguous = 1;
   uint8_t raw_best = SCALE_NUMERATOR;
-  uint8_t unlock_q_boosted[SCALE_NUMERATOR * 2 + 1] = { 0 };
 
   // Ultra-low-distortion 1080p band-limited activity gate with Schmitt hold
   // hysteresis; carried monotonically across q8=155 so active scenes with
@@ -1793,7 +1776,6 @@ static uint8_t evaluate_calibrated_resize_segment(
             AVMMAX(q_thresh_d, RESIZE_DYN_LOWQP_ISO_Q_MULT * base_thresh);
         content_thresh_d =
             AVMMAX(content_thresh_d, RESIZE_DYN_LOWQP_ISO_MC_THRESH);
-        unlock_q_boosted[d] = 1;
       } else {
         q_thresh_d = 0.0;
         content_thresh_d = 0.0;
@@ -1806,7 +1788,6 @@ static uint8_t evaluate_calibrated_resize_segment(
             AVMMAX(q_thresh_d, RESIZE_DYN_LOWQP_ISO_Q_MULT * base_thresh);
         content_thresh_d =
             AVMMAX(content_thresh_d, RESIZE_DYN_LOWQP_ISO_MID_MC_THRESH);
-        unlock_q_boosted[d] = 1;
       }
       // Moderate-QP (q < QREF) extreme-ACR (>1.0) ultra-smooth Full-HD d<=10
       // boost: when temporal residual variance exceeds intra AC variance on
@@ -1819,7 +1800,6 @@ static uint8_t evaluate_calibrated_resize_segment(
             AVMMAX(q_thresh_d, RESIZE_DYN_EXTREME_ACR_MID_Q_MULT * base_thresh);
         content_thresh_d =
             AVMMAX(content_thresh_d, RESIZE_DYN_EXTREME_ACR_MID_MC_THRESH);
-        unlock_q_boosted[d] = 1;
       }
       // Moderate-QP (q < QREF) high-res (>1080p) soft-optics active motion
       // (d <= 10), still guarded by background-safe bg_ratio < 1.0.
@@ -1829,7 +1809,6 @@ static uint8_t evaluate_calibrated_resize_segment(
         if (is_highres_pan) {
           q_thresh_d = AVMMAX(q_thresh_d,
                               RESIZE_DYN_HIGHRES_SOFT_PAN_Q_MULT * base_thresh);
-          if (avg_ratio >= seg_thresh) unlock_q_boosted[d] = 1;
         } else if (hr_high_acr &&
                    mc_p50 > RESIZE_DYN_HIGHRES_SOFT_HIGH_ACR_P50_MIN * bds2) {
           q_thresh_d =
@@ -1837,7 +1816,6 @@ static uint8_t evaluate_calibrated_resize_segment(
                      RESIZE_DYN_HIGHRES_SOFT_HIGH_ACR_Q_MULT * base_thresh);
           content_thresh_d = AVMMAX(content_thresh_d,
                                     RESIZE_DYN_HIGHRES_SOFT_HIGH_ACR_MC_THRESH);
-          if (avg_ratio >= seg_thresh) unlock_q_boosted[d] = 1;
         }
       }
     }
@@ -1852,17 +1830,11 @@ static uint8_t evaluate_calibrated_resize_segment(
       content_thresh_d =
           AVMMAX(content_thresh_d,
                  RESIZE_DYN_COARSE_HIGH_ACT_CONTENT_MULT * base_content_thresh);
-      if (avg_ratio >= seg_thresh) unlock_q_boosted[d] = 1;
     }
 
-    const double syn_q_cap_d =
-        (prev_denom >= RESIZE_DYN_SYNERGY_HOLD_MIN_DENOM &&
-         d <= (int)prev_denom && !is_smooth_1080_syn)
-            ? AVMMIN(syn_q_cap * RESIZE_DYN_SYNERGY_HOLD_QCAP_MULT, 0.98)
-            : syn_q_cap;
     const double eff_content_thresh =
         use_syn_d ? compute_subgop_synergy_content_thresh(
-                        content_thresh_d, avg_ratio, base_thresh, syn_q_cap_d,
+                        content_thresh_d, avg_ratio, base_thresh, syn_q_cap,
                         syn_q_ref, syn_max)
                   : content_thresh_d;
     content_ratio_arr[d] = content_ratio;
@@ -1910,7 +1882,6 @@ static uint8_t evaluate_calibrated_resize_segment(
 
   if (best_denom == SCALE_NUMERATOR + 1 &&
       (pel_ratio >= RESIZE_DYNAMIC_HIGHRES_PEL_RATIO ||
-       (max_qindex < base_qref_qp && !is_extreme_mc) || is_sharp_non_extreme ||
        (prev_denom != SCALE_NUMERATOR + 1 &&
         mc_uni > RESIZE_DYNAMIC_SUBGOP_LOW_ACR_MIN_UNI &&
         content_ratio_arr[SCALE_NUMERATOR + 1] >=
@@ -1932,11 +1903,6 @@ static uint8_t evaluate_calibrated_resize_segment(
   if (is_smooth_1080_syn || is_low_acr_soft_1080 ||
       (high_acr_smooth && (is_very_coarse_qp || mc_uni < 0.30))) {
     kf_q_thresh = syn_kf_qnorm * seg_thresh;
-  }
-  if (best_denom > SCALE_NUMERATOR && best_denom <= max_eval_d &&
-      unlock_q_boosted[best_denom]) {
-    kf_q_thresh = AVMMAX(kf_q_thresh, RESIZE_DYN_UNLOCK_KF_MAX_Q_NORM *
-                                          eff_q_thresh_arr[best_denom]);
   }
   if (out_is_uniform_noise != NULL) *out_is_uniform_noise = is_uniform_noise;
   if (out_kf_q_thresh != NULL) *out_kf_q_thresh = kf_q_thresh;
@@ -2469,21 +2435,14 @@ static void refine_subgop_anisotropic_hv(
     min_aniso = RESIZE_DYN_ANISO_HIGHRES_D8_MIN_RATIO;
   }
 
-  // Single-axis synergy: enabled for <1080p high-anisotropy scenes and for
-  // Full-HD full-frame motion scenes when entering coherently at GOP start or
-  // holding existing anisotropy.
+  // Single-axis synergy for <1080p high-anisotropy scenes.
   const int allow_syn_1d =
-      (d_iso <= SCALE_NUMERATOR && th->qstep_ratio_sq >= 1.2 &&
-       ((is_lowres && th->mc_p50 > 4.0 * th->bds2 &&
-         th->mc_nz > 30.0 * th->bds2 &&
-         ((th->mc_acr > 0.10 && aniso_ratio >= 1.80) ||
-          (is_trans &&
-           th->mc_acr > RESIZE_DYN_ANISO_LOWRES_TRANS_STRONG_ACR_MIN &&
-           aniso_ratio >= RESIZE_DYN_ANISO_LOWRES_TRANS_STRONG_RATIO))) ||
-        (!is_lowres && th->pel_ratio <= 1.0 && th->mc_acr > 0.10 &&
-         (from_keyframe || prev_was_aniso) &&
-         aniso_ratio >= RESIZE_DYN_ANISO_MIN_RATIO &&
-         th->mc_p50 > 12.0 * th->bds2 && th->mc_nz > 35.0 * th->bds2)));
+      (d_iso <= SCALE_NUMERATOR && th->qstep_ratio_sq >= 1.2 && is_lowres &&
+       th->mc_p50 > 4.0 * th->bds2 && th->mc_nz > 30.0 * th->bds2 &&
+       ((th->mc_acr > 0.10 && aniso_ratio >= 1.80) ||
+        (is_trans &&
+         th->mc_acr > RESIZE_DYN_ANISO_LOWRES_TRANS_STRONG_ACR_MIN &&
+         aniso_ratio >= RESIZE_DYN_ANISO_LOWRES_TRANS_STRONG_RATIO)));
 
   // Anisotropic temporal hold: keep (prev_ah, prev_av) steady across subgops
   // on the same soft axis within hold tolerance to preserve same-resolution
@@ -2508,16 +2467,6 @@ static void refine_subgop_anisotropic_hv(
   }
 
   if (aniso_ratio < min_aniso) return;
-
-  // Under extreme temporal MC activity or dense high-energy motion texture
-  // (e.g. shaking foliage/gravel), require strong directional anisotropy so
-  // moderate directional texture stays cleanly isotropic.
-  if ((th->is_extreme_mc ||
-       (th->mc_acr > RESIZE_DYN_ANISO_CHAOTIC_ACR_MIN &&
-        th->mc_nz > RESIZE_DYN_ANISO_CHAOTIC_NZ_MIN * th->bds2)) &&
-      aniso_ratio < RESIZE_DYN_ANISO_CHAOTIC_MIN_RATIO) {
-    return;
-  }
 
   // Mid-GOP entry hysteresis: avoid breaking isotropic GOP coherence mid-GOP
   // unless directional anisotropy is strong.
@@ -2555,10 +2504,6 @@ static void refine_subgop_anisotropic_hv(
   // Active isotropic refinement (d_iso in [9..15]).
   if (d_iso >= SCALE_NUMERATOR * 2 || iso_dist <= 1e-6) return;
   if (th->qstep_ratio_sq < 1.0 && aniso_ratio < 4.0) return;
-  if (is_lowres && d_iso == SCALE_NUMERATOR + 1 && mid_gop_from_iso &&
-      aniso_ratio < 2.50) {
-    return;
-  }
   if (mid_gop_from_iso &&
       aniso_ratio < RESIZE_DYN_ANISO_MID_GOP_ACTIVE_MIN_RATIO) {
     return;
