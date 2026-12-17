@@ -1108,37 +1108,7 @@ static void init_config(struct AV2_COMP *cpi, AV2EncoderConfig *oxcf) {
   cpi->resize_scale_denom = SCALE_NUMERATOR;
   cpi->resize_scale_denom_v = SCALE_NUMERATOR;
   cpi->resize_subgop_denom = 0;
-  cpi->resize_dyn_gf_ready = 0;
-  cpi->resize_dyn_prev_denom = 0;
-  cpi->resize_dyn_prev_aniso_h = 0;
-  cpi->resize_dyn_prev_aniso_v = 0;
-  cpi->resize_dyn_have_ema_mc = 0;
-  cpi->resize_dyn_have_ema_dist = 0;
-  cpi->resize_dyn_causal_hold = 0;
-  cpi->resize_dyn_gop_coscaled = 0;
-  cpi->resize_dyn_is_screen_content = 0;
-  cpi->kf_resize_dyn_is_sc = 0;
-  cpi->resize_dyn_base_qindex = 0;
-  cpi->resize_dyn_gf_mc_acr = -1.0;
-  cpi->resize_dyn_causal_boost_qindex = 0;
-  cpi->resize_dyn_causal_leaf_qindex = 0;
-  cpi->resize_dyn_ema_p50 = 0.0;
-  cpi->resize_dyn_ema_p50_nz = 0.0;
-  cpi->resize_dyn_ema_nz = 0.0;
-  cpi->resize_dyn_ema_acr = 0.0;
-  memset(cpi->resize_dyn_ema_dist, 0, sizeof(cpi->resize_dyn_ema_dist));
-  memset(cpi->resize_dyn_ema_ac, 0, sizeof(cpi->resize_dyn_ema_ac));
-  cpi->resize_dyn_downscaled_buf = NULL;
-  cpi->resize_dyn_upscaled_y = NULL;
-  cpi->resize_dyn_upscaled_uv = NULL;
-  cpi->resize_dyn_scratch_pels = 0;
-  cpi->resize_dyn_sharp_mse = NULL;
-  cpi->resize_dyn_sharp_ac = NULL;
-  cpi->resize_dyn_sharp_blocks = 0;
-  cpi->resize_dyn_kf_predecided = 0;
-  cpi->resize_dyn_kf_denom = SCALE_NUMERATOR;
-  cpi->resize_dyn_kf_denom_v = SCALE_NUMERATOR;
-  memset(cpi->resize_dyn_tf_bufs, 0, sizeof(cpi->resize_dyn_tf_bufs));
+  av2_init_resize_dyn_state(&cpi->resize_dyn);
 
   // Setup identity scale factor
   av2_setup_scale_factors_for_frame(&cm->sf_identity, 1, 1, 1, 1);
@@ -2531,7 +2501,7 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
     cpi->is_screen_content_type = features->allow_screen_content_tools
                                       ? SCC_FRAME_STRONG
                                       : SCC_FRAME_NONE;
-    cpi->resize_dyn_is_screen_content =
+    cpi->resize_dyn.is_screen_content =
         (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN) || (force_sc == 1);
     return features->allow_screen_content_tools ? GOP_SCC_STRONG : GOP_SCC_NONE;
   }
@@ -2539,7 +2509,7 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
   if (force_sc == 0) {
     features->allow_screen_content_tools = features->allow_intrabc = 0;
     cpi->is_screen_content_type = SCC_FRAME_NONE;
-    cpi->resize_dyn_is_screen_content =
+    cpi->resize_dyn.is_screen_content =
         is_dynamic_resize_mode(cpi->oxcf.resize_cfg.resize_mode)
             ? av2_is_unfiltered_source_resize_dyn_sc(cpi)
             : (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN);
@@ -2551,7 +2521,7 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
         cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN;
     cpi->is_screen_content_type =
         is_screen_tune ? SCC_FRAME_STRONG : SCC_FRAME_WEAK;
-    cpi->resize_dyn_is_screen_content = 1;
+    cpi->resize_dyn.is_screen_content = 1;
     return is_screen_tune ? GOP_SCC_STRONG : GOP_SCC_WEAK_NO_PAL;
   }
   // Estimate if the source frame is screen content, based on the portion of
@@ -2644,7 +2614,7 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
   // Flag sharp low-color screen/UI/voxel content (> 1/128 ~= 0.78% of frame
   // area with 2..4 colors and 8-bit per-pixel variance >= 8) so
   // RESIZE_DYNAMIC keeps native resolution.
-  cpi->resize_dyn_is_screen_content =
+  cpi->resize_dyn.is_screen_content =
       (int64_t)num_sharp_blks * blk_area * 128 > area;
 
   // Penalize counts by 1/16 of textured (> 40-color) blocks so camera sequences
@@ -5389,10 +5359,10 @@ static int encode_frame_to_data_rate(AV2_COMP *cpi, size_t *size, uint8_t *dest,
       av2_set_screen_content_options(cpi, features);
   if (cm->current_frame.frame_type == KEY_FRAME) {
     cpi->kf_scc_level = detect_level;
-    cpi->kf_resize_dyn_is_sc = cpi->resize_dyn_is_screen_content;
+    cpi->resize_dyn.kf_is_screen_content = cpi->resize_dyn.is_screen_content;
   } else {
     if (frame_is_kf_gf_arf(cpi)) {
-      cpi->resize_dyn_is_screen_content |= cpi->kf_resize_dyn_is_sc;
+      cpi->resize_dyn.is_screen_content |= cpi->resize_dyn.kf_is_screen_content;
     }
     const bool kf_has_sc = cpi->kf_scc_level >= GOP_SCC_WEAK_NO_PAL;
     const bool kf_strict_sc =
