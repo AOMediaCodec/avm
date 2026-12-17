@@ -946,9 +946,10 @@ int av2_receive_compressed_data(AV2Decoder *pbi, size_t size,
 
   avm_clear_system_state();
   if (cm->seg.enabled) {
-    if (cm->prev_frame && (cm->mi_params.mi_rows == cm->prev_frame->mi_rows) &&
-        (cm->mi_params.mi_cols == cm->prev_frame->mi_cols)) {
-      cm->last_frame_seg_map = cm->prev_frame->seg_map;
+    const RefCntBuffer *const prev_frame = cm->prev_frame;
+    if (prev_frame && (cm->mi_params.mi_rows == prev_frame->mi_rows) &&
+        (cm->mi_params.mi_cols == prev_frame->mi_cols)) {
+      cm->last_frame_seg_map = prev_frame->seg_map;
     } else {
       cm->last_frame_seg_map = NULL;
     }
