@@ -2262,6 +2262,107 @@ typedef struct {
 } ResizePendingParams;
 
 /*!
+ * \brief Persistent per-encoder state and scratch buffers for dynamic RPR
+ * (RESIZE_DYNAMIC / RESIZE_DYNAMIC_SUBGOP).
+ */
+typedef struct {
+  /*! Non-zero if gf_denom/gf_denom_v are populated for the current GF group. */
+  uint8_t gf_ready;
+  /*! Preceding frame/segment isotropic denominator in the current closed GOP.
+   */
+  uint8_t prev_denom;
+  /*! Preceding segment horizontal anisotropic denominator (kept separate from
+   * prev_denom so anisotropic refinement does not perturb isotropic
+   * hysteresis). */
+  uint8_t prev_aniso_h;
+  /*! Preceding segment vertical anisotropic denominator. */
+  uint8_t prev_aniso_v;
+  /*! Non-zero if causal temporal MC EMA stats are valid for the current shot.
+   */
+  uint8_t have_ema_mc;
+  /*! Non-zero if causal spatial resampling EMA arrays are valid. */
+  uint8_t have_ema_dist;
+  /*! Remaining causal frames to hold prev_denom in Low-Delay mini-GOPs. */
+  uint8_t causal_hold;
+  /*! Non-zero if the current closed GOP's keyframe was co-scaled with its first
+   * inter subgop. */
+  uint8_t gop_coscaled;
+  /*! Non-zero if the current frame is flagged as sharp low-color screen/UI
+   * content (or screen-content tuning) to keep native resolution. */
+  uint8_t is_screen_content;
+  /*! Latched is_screen_content flag from the current GOP's keyframe. */
+  uint8_t kf_is_screen_content;
+  /*! Unboosted full-resolution leaf baseline qindex for the current GF group.
+   */
+  int base_qindex;
+  /*! Lookahead frame-wide temporal-to-spatial activity ratio (mc_acr) for the
+   * current GF group (-1.0 when unavailable or static-background-confined). */
+  double gf_mc_acr;
+  /*! Tracked full-resolution boosted-frame qindex across causal LD mini-GOPs.
+   */
+  int causal_boost_qindex;
+  /*! Tracked full-resolution unboosted leaf qindex across causal LD mini-GOPs.
+   */
+  int causal_leaf_qindex;
+  /*! Per-frame horizontal/vertical denominators indexed by GF group index. */
+  uint8_t gf_denom[MAX_STATIC_GF_GROUP_LENGTH];
+  uint8_t gf_denom_v[MAX_STATIC_GF_GROUP_LENGTH];
+  /*! Exponentially smoothed causal MC and spatial round-trip distortion stats.
+   */
+  double ema_p50;
+  double ema_p50_nz;
+  double ema_nz;
+  double ema_acr;
+  double ema_dist[SCALE_NUMERATOR * 2 + 1];
+  double ema_ac[SCALE_NUMERATOR * 2 + 1];
+  /*! Reusable plane scratch buffers for round-trip resampling probes. */
+  uint16_t *downscaled_buf;
+  uint16_t *upscaled_y;
+  uint16_t *upscaled_uv;
+  /*! Allocated pixel capacity of downscaled_buf, upscaled_y, upscaled_uv. */
+  size_t scratch_pels;
+  /*! Reusable per-block sharpness-weighted MSE/AC percentile scratch arrays. */
+  double *sharp_mse;
+  double *sharp_ac;
+  /*! Allocated block capacity of sharp_mse and sharp_ac. */
+  int sharp_blocks;
+  /*! Cached keyframe denominators pre-decided prior to temporal filtering. */
+  uint8_t kf_predecided;
+  uint8_t kf_denom;
+  uint8_t kf_denom_v;
+  /*! Reusable resized frame buffers for temporal filtering at target scale. */
+  YV12_BUFFER_CONFIG tf_bufs[MAX_LAG_BUFFERS];
+} ResizeDynState;
+
+static INLINE void av2_init_resize_dyn_state(ResizeDynState *s) {
+  memset(s, 0, sizeof(*s));
+  s->gf_mc_acr = -1.0;
+  s->kf_denom = SCALE_NUMERATOR;
+  s->kf_denom_v = SCALE_NUMERATOR;
+}
+
+static INLINE void av2_reset_resize_dyn_prev(ResizeDynState *s, uint8_t denom) {
+  s->prev_denom = denom;
+  s->prev_aniso_h = denom;
+  s->prev_aniso_v = denom;
+}
+
+static INLINE void av2_reset_resize_dyn_gop(ResizeDynState *s, uint8_t denom,
+                                            int reset_qindex) {
+  s->gf_ready = 0;
+  av2_reset_resize_dyn_prev(s, denom);
+  s->have_ema_mc = 0;
+  s->have_ema_dist = 0;
+  s->causal_hold = 0;
+  s->gop_coscaled = 0;
+  if (reset_qindex) {
+    s->base_qindex = 0;
+    s->causal_boost_qindex = 0;
+    s->causal_leaf_qindex = 0;
+  }
+}
+
+/*!
  * \brief Refrence frame distance related variables.
  */
 typedef struct {
@@ -2983,208 +3084,9 @@ typedef struct AV2_COMP {
   uint8_t resize_subgop_denom;
 
   /*!
-   * Non-zero if per-frame dynamic resize denominators in resize_dyn_gf_denom
-   * have been computed for the current lookahead GF group in dynamic resize
-   * modes (reset to 0 at each new GF group and keyframe).
+   * Persistent per-encoder state and scratch buffers for dynamic RPR modes.
    */
-  uint8_t resize_dyn_gf_ready;
-
-  /*!
-   * Resize scale denominator chosen for the preceding frame or segment in the
-   * current closed GOP in RESIZE_DYNAMIC mode (0 if none or reset at keyframe),
-   * used for Schmitt-trigger temporal scale hysteresis.
-   */
-  uint8_t resize_dyn_prev_denom;
-
-  /*!
-   * Previous segment's horizontal anisotropic resize denominator in the
-   * current closed GOP in RESIZE_DYNAMIC mode (0 if none or reset at keyframe),
-   * kept separate from resize_dyn_prev_denom so anisotropic refinement never
-   * perturbs isotropic hysteresis.
-   */
-  uint8_t resize_dyn_prev_aniso_h;
-
-  /*!
-   * Previous segment's vertical anisotropic resize denominator in the current
-   * closed GOP in RESIZE_DYNAMIC mode (0 if none or reset at keyframe).
-   */
-  uint8_t resize_dyn_prev_aniso_v;
-
-  /*!
-   * Non-zero if causal temporal MC EMA statistics are valid for the current
-   * shot in RESIZE_DYNAMIC mode (reset at keyframes and hard scene cuts).
-   */
-  uint8_t resize_dyn_have_ema_mc;
-
-  /*!
-   * Non-zero if causal spatial resampling distortion EMA arrays are valid for
-   * the current shot in RESIZE_DYNAMIC mode.
-   */
-  uint8_t resize_dyn_have_ema_dist;
-
-  /*!
-   * Remaining causal frames to hold resize_dyn_prev_denom within a Low-Delay
-   * mini-GOP unless a cut or large blur transition occurs.
-   */
-  uint8_t resize_dyn_causal_hold;
-
-  /*!
-   * Non-zero if the current closed GOP's keyframe was co-scaled with its first
-   * inter subgop in RESIZE_DYNAMIC mode.
-   */
-  uint8_t resize_dyn_gop_coscaled;
-
-  /*!
-   * Non-zero if the current frame is flagged as sharp low-color screen/UI
-   * content (or explicitly signaled via screen-content tuning) to keep
-   * RESIZE_DYNAMIC at native resolution.
-   */
-  uint8_t resize_dyn_is_screen_content;
-
-  /*!
-   * Latched resize_dyn_is_screen_content flag from the current GOP's keyframe,
-   * propagated onto GF/ARF frames to protect transition frames inside a screen
-   * content GOP.
-   */
-  uint8_t kf_resize_dyn_is_sc;
-
-  /*!
-   * Unboosted full-resolution leaf baseline qindex for the current GF group in
-   * RESIZE_DYNAMIC mode.
-   */
-  int resize_dyn_base_qindex;
-
-  /*!
-   * Lookahead frame-wide temporal-to-spatial activity ratio (mc_acr) for the
-   * current GF group in RESIZE_DYNAMIC mode (-1.0 when unavailable or when
-   * motion is confined to a static background).
-   */
-  double resize_dyn_gf_mc_acr;
-
-  /*!
-   * Tracked full-resolution boosted-frame qindex across causal Low-Delay
-   * mini-GOPs in RESIZE_DYNAMIC mode.
-   */
-  int resize_dyn_causal_boost_qindex;
-
-  /*!
-   * Tracked full-resolution unboosted leaf qindex across causal Low-Delay
-   * mini-GOPs in RESIZE_DYNAMIC mode.
-   */
-  int resize_dyn_causal_leaf_qindex;
-
-  /*!
-   * Per-frame horizontal dynamic resize denominators indexed by GF group index
-   * for the current lookahead GF group in RESIZE_DYNAMIC mode.
-   */
-  uint8_t resize_dyn_gf_denom[MAX_STATIC_GF_GROUP_LENGTH];
-
-  /*!
-   * Per-frame vertical dynamic resize denominators indexed by GF group index
-   * for the current lookahead GF group in RESIZE_DYNAMIC mode.
-   */
-  uint8_t resize_dyn_gf_denom_v[MAX_STATIC_GF_GROUP_LENGTH];
-
-  /*!
-   * Exponentially smoothed causal median 16x16 motion-compensated block MSE for
-   * zero-lag / single-frame RESIZE_DYNAMIC evaluation.
-   */
-  double resize_dyn_ema_p50;
-
-  /*!
-   * Exponentially smoothed causal non-flat-block median 16x16 MC MSE for
-   * zero-lag / single-frame RESIZE_DYNAMIC evaluation.
-   */
-  double resize_dyn_ema_p50_nz;
-
-  /*!
-   * Exponentially smoothed causal active-block 16x16 motion-compensated MSE for
-   * zero-lag / single-frame RESIZE_DYNAMIC evaluation.
-   */
-  double resize_dyn_ema_nz;
-
-  /*!
-   * Exponentially smoothed causal motion-compensated residual-to-AC-variance
-   * ratio for zero-lag / single-frame RESIZE_DYNAMIC evaluation.
-   */
-  double resize_dyn_ema_acr;
-
-  /*!
-   * Exponentially smoothed causal spatial round-trip distortion per candidate
-   * scale denominator for zero-lag / single-frame RESIZE_DYNAMIC evaluation.
-   */
-  double resize_dyn_ema_dist[SCALE_NUMERATOR * 2 + 1];
-
-  /*!
-   * Exponentially smoothed causal sharpness-weighted AC-normalized distortion
-   * ratio per candidate scale denominator in RESIZE_DYNAMIC mode.
-   */
-  double resize_dyn_ema_ac[SCALE_NUMERATOR * 2 + 1];
-
-  /*!
-   * Reusable downscaled-plane scratch buffer for dynamic resize round-trip
-   * probing, allocated on demand and freed in av2_remove_compressor().
-   */
-  uint16_t *resize_dyn_downscaled_buf;
-
-  /*!
-   * Reusable upscaled luma-plane scratch buffer for dynamic resize round-trip
-   * probing, allocated on demand and freed in av2_remove_compressor().
-   */
-  uint16_t *resize_dyn_upscaled_y;
-
-  /*!
-   * Reusable upscaled chroma-plane scratch buffer for dynamic resize round-trip
-   * probing, allocated on demand and freed in av2_remove_compressor().
-   */
-  uint16_t *resize_dyn_upscaled_uv;
-
-  /*!
-   * Allocated pixel capacity of resize_dyn_downscaled_buf,
-   * resize_dyn_upscaled_y, and resize_dyn_upscaled_uv.
-   */
-  size_t resize_dyn_scratch_pels;
-
-  /*!
-   * Reusable per-block sharpness-weighted MSE scratch array for dynamic resize
-   * percentile selection.
-   */
-  double *resize_dyn_sharp_mse;
-
-  /*!
-   * Reusable per-block sharpness-weighted AC scratch array for dynamic resize
-   * percentile selection.
-   */
-  double *resize_dyn_sharp_ac;
-
-  /*!
-   * Allocated block capacity of resize_dyn_sharp_mse and resize_dyn_sharp_ac.
-   */
-  int resize_dyn_sharp_blocks;
-
-  /*!
-   * Non-zero if the current keyframe's RESIZE_DYNAMIC denominator was
-   * pre-decided prior to temporal filtering and cached in resize_dyn_kf_denom.
-   */
-  uint8_t resize_dyn_kf_predecided;
-
-  /*!
-   * Cached horizontal RESIZE_DYNAMIC denominator pre-decided for the current
-   * keyframe prior to temporal filtering.
-   */
-  uint8_t resize_dyn_kf_denom;
-
-  /*!
-   * Cached vertical RESIZE_DYNAMIC denominator pre-decided for the current
-   * keyframe prior to temporal filtering.
-   */
-  uint8_t resize_dyn_kf_denom_v;
-
-  /*!
-   * Reusable resized frame buffers for running temporal filtering at the
-   * target resized resolution in RESIZE_DYNAMIC mode.
-   */
-  YV12_BUFFER_CONFIG resize_dyn_tf_bufs[MAX_LAG_BUFFERS];
+  ResizeDynState resize_dyn;
 
   /*!
    * Pointer to struct holding adaptive data/contexts/models for the tile during
