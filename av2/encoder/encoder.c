@@ -1579,9 +1579,11 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
     cpi->oxcf.gf_cfg.lag_in_frames = lap_lag_in_frames;
   }
 
-  cpi->frames_left = cpi->oxcf.input_cfg.limit;
+  const unsigned int limit = cpi->oxcf.input_cfg.limit;
+  cpi->frames_left = limit;
 
-  av2_rc_init(&cpi->oxcf, &cpi->rc);
+  RATE_CONTROL *const rc = &cpi->rc;
+  av2_rc_init(&cpi->oxcf, rc);
 
   // For two pass and lag_in_frames > 33 in LAP.
   cpi->rc.enable_scenecut_detection = ENABLE_SCENECUT_MODE_2;
@@ -1663,11 +1665,12 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
 
   assert(MAX_LAP_BUFFERS >= MAX_LAG_BUFFERS);
   int size = get_stats_buf_size(num_lap_buffers, MAX_LAG_BUFFERS);
+  TWO_PASS *const twopass = &cpi->twopass;
   for (int i = 0; i < size; i++)
-    cpi->twopass.frame_stats_arr[i] = &frame_stats_buf[i];
+    twopass->frame_stats_arr[i] = &frame_stats_buf[i];
 
-  cpi->twopass.stats_buf_ctx = stats_buf_context;
-  cpi->twopass.stats_in = cpi->twopass.stats_buf_ctx->stats_in_start;
+  twopass->stats_buf_ctx = stats_buf_context;
+  twopass->stats_in = twopass->stats_buf_ctx->stats_in_start;
 
   if (is_stat_consumption_stage(cpi)) {
     av2_init_single_pass_lap(cpi);
@@ -1752,10 +1755,12 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
    * called later when needed. This will avoid unnecessary calls of
    * av2_init_quantizer() for every frame.
    */
-  av2_init_quantizer(&cm->seq_params, &cpi->enc_quant_dequant_params, cm);
+  SequenceHeader *const seq_params = &cm->seq_params;
+  av2_init_quantizer(seq_params, &cpi->enc_quant_dequant_params, cm);
 
-  av2_qm_init(&cm->quant_params, av2_num_planes(cm));
-  cm->seq_params.df_par_bits_minus2 = DF_PAR_BITS - 2;
+  const int num_planes = av2_num_planes(cm);
+  av2_qm_init(&cm->quant_params, num_planes);
+  seq_params->df_par_bits_minus2 = DF_PAR_BITS - 2;
   av2_loop_filter_init(cm);
 
   // The buffers related to TIP are not used during LAP stage. Hence,
