@@ -47,7 +47,9 @@ static INLINE void prepare_coeffs_6t_avx512(
     __m512i *const coeffs /* [4] */) {
   const int16_t *filter = av2_get_interp_filter_subpel_kernel(
       filter_params, subpel_q4 & SUBPEL_MASK);
-  const __m128i coeff_8 = _mm_loadu_si128((const __m128i *)(filter + 1));
+  // Loading from filter + 1 would read past the last row of the filter table.
+  const __m128i coeff_8 =
+      _mm_srli_si128(_mm_loadu_si128((const __m128i *)filter), 2);
   const __m512i coeff = _mm512_broadcast_i32x4(coeff_8);
   coeffs[0] = _mm512_shuffle_epi32(coeff, 0x00);  // 1 2 1 2 ...
   coeffs[1] = _mm512_shuffle_epi32(coeff, 0x55);  // 3 4 3 4 ...
