@@ -216,15 +216,9 @@ static INLINE void highbd_sr_vert_2tap_pair_avx2(
         zero, &dst[i * dst_stride + j], dst_stride, w - j);                \
   }
 
-#if defined(_MSC_VER)
-#define CONVOLVE_NOINLINE __declspec(noinline)
-#else
-#define CONVOLVE_NOINLINE __attribute__((noinline))
-#endif
-
 // Blocks narrower than AVX2_WIDE_COLS. One scratch buffer, kept out of the
 // wide function so that function's second buffer is not on the stack.
-CONVOLVE_NOINLINE void highbd_convolve_2d_sr_narrow_avx2(
+AVM_NOINLINE void highbd_convolve_2d_sr_narrow_avx2(
     const uint16_t *src, int src_stride, uint16_t *dst, int dst_stride, int w,
     int h, const InterpFilterParams *filter_params_x,
     const InterpFilterParams *filter_params_y, const int subpel_x_qn,
@@ -455,7 +449,7 @@ void av2_highbd_convolve_2d_sr_specialized_avx2(
     }                                                                        \
   }
 
-CONVOLVE_NOINLINE void highbd_convolve_2d_sr_xy_4tap_avx2(
+AVM_NOINLINE void highbd_convolve_2d_sr_xy_4tap_avx2(
     const uint16_t *src, int src_stride, uint16_t *dst, int dst_stride, int w,
     int h, const InterpFilterParams *filter_params_x,
     const InterpFilterParams *filter_params_y, const int subpel_x_qn,
