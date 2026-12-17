@@ -10,6 +10,7 @@
  * aomedia.org/license/patent-license/.
  */
 
+#include <algorithm>
 #include <sstream>
 #include <string>
 #include <tuple>
@@ -1109,6 +1110,493 @@ INSTANTIATE_TEST_SUITE_P(
                        ::testing::Values(&avm_highbd_quantize_b_avx2),
                        ::testing::ValuesIn(kQbTxSizes),
                        ::testing::ValuesIn(kQbBitDepths)));
+#endif  // HAVE_AVX2
+
+struct YrdResult {
+  uint16_t eob = 0;
+  int satd = 0;
+  int64_t dist = 0;
+  int64_t sse = 0;
+};
+
+void AssertYrdEq(const YrdResult &a, const YrdResult &b, int q, int sse_mode) {
+  ASSERT_EQ(a.eob, b.eob) << "q=" << q << " sse=" << sse_mode;
+  ASSERT_EQ(a.satd, b.satd) << "q=" << q << " sse=" << sse_mode;
+  ASSERT_EQ(a.dist, b.dist) << "q=" << q << " sse=" << sse_mode;
+  ASSERT_EQ(a.sse, b.sse) << "q=" << q << " sse=" << sse_mode;
+}
+
+YrdResult ComputeYrdBaseline(const tran_low_t *coeff, int n_coeffs,
+                             TX_SIZE tx_size, int log_scale, avm_bit_depth_t bd,
+                             const QuanTable *qt, int q, int compute_sse) {
+  const SCAN_ORDER *const sc = get_default_scan(tx_size, DCT_DCT);
+  std::vector<tran_low_t> qcoeff(n_coeffs), dqcoeff(n_coeffs);
+  YrdResult r;
+  av2_highbd_quantize_fp_c(0, coeff, n_coeffs, qt->quant.y_zbin[q],
+                           qt->quant.y_round_fp[q], qt->quant.y_quant_fp[q],
+                           qt->quant.y_quant_shift[q], qcoeff.data(),
+                           dqcoeff.data(), qt->dequant.y_dequant_QTX[q], &r.eob,
+                           sc->scan, sc->iscan, log_scale);
+  r.dist =
+      av2_highbd_block_error_c(coeff, dqcoeff.data(), n_coeffs, &r.sse, bd);
+  r.satd = avm_satd_c(qcoeff.data(), n_coeffs);
+  if (!compute_sse) {
+    r.dist -= r.sse;
+    r.sse = 0;
+  }
+  return r;
+}
+
+template <typename Fn>
+double TimeMs(int iters, Fn &&fn) {
+  avm_usec_timer timer;
+  avm_usec_timer_start(&timer);
+  for (int i = 0; i < iters; ++i) fn();
+  avm_usec_timer_mark(&timer);
+  return static_cast<double>(avm_usec_timer_elapsed(&timer)) / 1000.0;
+}
+
+class YrdQuantTables {
+ public:
+  void Init(avm_bit_depth_t bd) {
+    constexpr int kDcDeltas[3] = { 0, 12, -12 };
+    for (int i = 0; i < 3; ++i) {
+      tables_[i] =
+          static_cast<QuanTable *>(avm_memalign(32, sizeof(QuanTable)));
+      ASSERT_NE(tables_[i], nullptr);
+      av2_build_quantizer(bd, kDcDeltas[i], 0, 0, 0, 0, 0, 0, 0,
+                          &tables_[i]->quant, &tables_[i]->dequant);
+    }
+  }
+  void Reset() {
+    for (QuanTable *&qt : tables_) {
+      avm_free(qt);
+      qt = nullptr;
+    }
+  }
+  QuanTable *const *begin() const { return tables_; }
+  QuanTable *const *end() const { return tables_ + 3; }
+  const QuanTable *front() const { return tables_[0]; }
+
+ private:
+  QuanTable *tables_[3] = { nullptr, nullptr, nullptr };
+};
+
+using QuantizeFpYrdFunc = void (*)(const tran_low_t *coeff_ptr,
+                                   intptr_t n_coeffs, const int32_t *round_ptr,
+                                   const int32_t *quant_ptr,
+                                   const int32_t *dequant_ptr,
+                                   const int16_t *iscan, int log_scale, int bd,
+                                   uint16_t *eob_ptr, int *satd_ptr,
+                                   int64_t *dist_ptr, int64_t *sse_ptr);
+
+using QuantizeFpYrdParam =
+    std::tuple<QuantizeFpYrdFunc, QuantizeFpYrdFunc, TX_SIZE, avm_bit_depth_t>;
+
+class QuantizeFpYrdTest : public ::testing::TestWithParam<QuantizeFpYrdParam> {
+ protected:
+  void SetUp() override {
+    ref_fn_ = GET_PARAM(0);
+    tst_fn_ = GET_PARAM(1);
+    tx_size_ = GET_PARAM(2);
+    bd_ = GET_PARAM(3);
+    n_coeffs_ = av2_get_max_eob(tx_size_);
+    log_scale_ = av2_get_tx_scale(tx_size_);
+    ASSERT_NO_FATAL_FAILURE(qtabs_.Init(bd_));
+    coeff_ = static_cast<tran_low_t *>(
+        avm_memalign(32, (n_coeffs_ + 8) * sizeof(*coeff_)));
+    ASSERT_NE(coeff_, nullptr);
+    rnd_.Reset(ACMRandom::DeterministicSeed());
+  }
+
+  void TearDown() override {
+    avm_free(coeff_);
+    qtabs_.Reset();
+    libavm_test::ClearSystemState();
+  }
+
+  void CheckCase(const QuanTable *qt, int q, int coeff_offset = 0) {
+    const tran_low_t *const coeff_ptr = coeff_ + coeff_offset;
+    const SCAN_ORDER *const sc = get_default_scan(tx_size_, DCT_DCT);
+    const int32_t *const round = qt->quant.y_round_fp[q];
+    const int32_t *const quant = qt->quant.y_quant_fp[q];
+    const int32_t *const dequant = qt->dequant.y_dequant_QTX[q];
+
+    YrdResult ref, tst;
+    ref_fn_(coeff_ptr, n_coeffs_, round, quant, dequant, sc->iscan, log_scale_,
+            bd_, &ref.eob, &ref.satd, &ref.dist, &ref.sse);
+    ASM_REGISTER_STATE_CHECK(tst_fn_(coeff_ptr, n_coeffs_, round, quant,
+                                     dequant, sc->iscan, log_scale_, bd_,
+                                     &tst.eob, &tst.satd, &tst.dist, &tst.sse));
+    ASSERT_NO_FATAL_FAILURE(AssertYrdEq(ref, tst, q, /*sse_mode=*/1));
+    const YrdResult sep = ComputeYrdBaseline(coeff_ptr, n_coeffs_, tx_size_,
+                                             log_scale_, bd_, qt, q, 1);
+    ASSERT_NO_FATAL_FAILURE(AssertYrdEq(ref, sep, q, /*sse_mode=*/1));
+  }
+
+  QuantizeFpYrdFunc ref_fn_ = nullptr;
+  QuantizeFpYrdFunc tst_fn_ = nullptr;
+  TX_SIZE tx_size_ = TX_8X8;
+  avm_bit_depth_t bd_ = AVM_BITS_8;
+  int n_coeffs_ = 0;
+  int log_scale_ = 0;
+  YrdQuantTables qtabs_;
+  tran_low_t *coeff_ = nullptr;
+  ACMRandom rnd_;
+};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(QuantizeFpYrdTest);
+
+TEST_P(QuantizeFpYrdTest, BitExact) {
+  const int max_q = QINDEX_RANGE_8_BITS + (bd_ - AVM_BITS_8) * MAXQ_OFFSET - 1;
+  const int qs[] = { 0, 1, 24, 64, 128, 200, max_q };
+  const int max_coeff = (1 << (7 + bd_)) - 1;
+
+  for (const QuanTable *qt : qtabs_) {
+    for (int q : qs) {
+      // Zero and DC-only.
+      for (int dc : { 0, max_coeff, -max_coeff }) {
+        std::fill_n(coeff_, n_coeffs_ + 8, 0);
+        coeff_[0] = dc;
+        ASSERT_NO_FATAL_FAILURE(CheckCase(qt, q));
+      }
+
+      // Near deadzone threshold.
+      const int32_t *dequant = qt->dequant.y_dequant_QTX[q];
+      for (int i = 0; i < n_coeffs_; ++i) {
+        const int thr =
+            (dequant[i != 0] >> (1 + log_scale_ + QUANT_TABLE_BITS)) + 1;
+        const int mag = static_cast<int>(rnd_.Rand31() % (2 * thr + 1));
+        coeff_[i] = (rnd_.Rand8() & 1) ? -mag : mag;
+      }
+      ASSERT_NO_FATAL_FAILURE(CheckCase(qt, q));
+
+      // Random sparse, dense, and misaligned coeff_ptr blocks.
+      for (int iter = 0; iter < 6; ++iter) {
+        const int off = (iter == 1) ? 1 : ((iter == 2) ? 3 : 0);
+        std::fill_n(coeff_, n_coeffs_ + 8, 0);
+        const int count = (iter == 0) ? n_coeffs_ : (rnd_.Rand16() % n_coeffs_);
+        for (int i = 0; i < count; ++i) {
+          const int val = static_cast<int>(rnd_.Rand31() % (max_coeff + 1));
+          coeff_[off + i] = (rnd_.Rand8() & 1) ? -val : val;
+        }
+        ASSERT_NO_FATAL_FAILURE(CheckCase(qt, q, off));
+      }
+    }
+  }
+}
+
+TEST_P(QuantizeFpYrdTest, DISABLED_Speed) {
+  if (ref_fn_ == tst_fn_ || bd_ != AVM_BITS_8) return;
+  const int q = 128;
+  const QuanTable *const qt = qtabs_.front();
+  const SCAN_ORDER *const sc = get_default_scan(tx_size_, DCT_DCT);
+  const int32_t *const zbin = qt->quant.y_zbin[q];
+  const int32_t *const round = qt->quant.y_round_fp[q];
+  const int32_t *const quant = qt->quant.y_quant_fp[q];
+  const int32_t *const quant_shift = qt->quant.y_quant_shift[q];
+  const int32_t *const dequant = qt->dequant.y_dequant_QTX[q];
+
+  // Realistic sparse YRD block: ~25% nonzero low-frequency coefficients.
+  std::fill_n(coeff_, n_coeffs_, 0);
+  const int nz_end = AVMMAX(8, n_coeffs_ / 4);
+  for (int i = 0; i < nz_end; ++i) {
+    coeff_[i] = static_cast<tran_low_t>(rnd_.Rand16() % 4096) - 2048;
+  }
+
+  const int kNumIter = 2000000 / AVMMAX(1, n_coeffs_ / 16);
+  ASSERT_LE(n_coeffs_, 4096);
+  DECLARE_ALIGNED(32, tran_low_t, qcoeff[4096]);
+  DECLARE_ALIGNED(32, tran_low_t, dqcoeff[4096]);
+  YrdResult r;
+  volatile int64_t sink = 0;
+
+  const double t_c = TimeMs(kNumIter, [&] {
+    ref_fn_(coeff_, n_coeffs_, round, quant, dequant, sc->iscan, log_scale_,
+            bd_, &r.eob, &r.satd, &r.dist, &r.sse);
+    sink += r.dist;
+  });
+  const double t_u = TimeMs(kNumIter, [&] {
+    av2_highbd_quantize_fp(0, coeff_, n_coeffs_, zbin, round, quant,
+                           quant_shift, qcoeff, dqcoeff, dequant, &r.eob,
+                           sc->scan, sc->iscan, log_scale_);
+    r.dist = av2_highbd_block_error(coeff_, dqcoeff, n_coeffs_, &r.sse, bd_);
+    r.satd = avm_satd(qcoeff, n_coeffs_);
+    sink += r.dist + r.satd;
+  });
+  const double t_s = TimeMs(kNumIter, [&] {
+    tst_fn_(coeff_, n_coeffs_, round, quant, dequant, sc->iscan, log_scale_,
+            bd_, &r.eob, &r.satd, &r.dist, &r.sse);
+    sink += r.dist;
+  });
+  printf(
+      "quantize_fp_yrd %dx%d ls=%d: C=%6.1fms UnfusedSIMD=%6.1fms "
+      "FusedAVX2=%6.1fms (vsC=%.2fx, vsUnfused=%.2fx)\n",
+      tx_size_wide[tx_size_], tx_size_high[tx_size_], log_scale_, t_c, t_u, t_s,
+      t_c / t_s, t_u / t_s);
+  (void)sink;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    C, QuantizeFpYrdTest,
+    ::testing::Combine(
+        ::testing::Values(&av2_highbd_quantize_fp_yrd_c),
+        ::testing::Values(&av2_highbd_quantize_fp_yrd_c),
+        ::testing::Values(TX_4X4, TX_8X8, TX_16X16, TX_32X32, TX_64X64),
+        ::testing::Values(AVM_BITS_8, AVM_BITS_10, AVM_BITS_12)));
+
+#if HAVE_AVX2
+INSTANTIATE_TEST_SUITE_P(
+    AVX2, QuantizeFpYrdTest,
+    ::testing::Combine(
+        ::testing::Values(&av2_highbd_quantize_fp_yrd_c),
+        ::testing::Values(&av2_highbd_quantize_fp_yrd_avx2),
+        ::testing::Values(TX_4X4, TX_8X8, TX_16X16, TX_32X32, TX_64X64),
+        ::testing::Values(AVM_BITS_8, AVM_BITS_10, AVM_BITS_12)));
+#endif  // HAVE_AVX2
+
+using HadamardQuantizeFpYrdParam = std::tuple<int, bool>;
+
+class HadamardQuantizeFpYrdTest
+    : public ::testing::TestWithParam<HadamardQuantizeFpYrdParam> {
+ protected:
+  static constexpr int kStride = 37;
+  static constexpr int kBufSize = kStride * 16 + 16;
+
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(qtabs_.Init(AVM_BITS_8));
+    rnd_.Reset(ACMRandom::DeterministicSeed());
+  }
+
+  void TearDown() override {
+    qtabs_.Reset();
+    libavm_test::ClearSystemState();
+  }
+
+  void CheckBlock(int size, const int16_t *src, ptrdiff_t stride,
+                  const QuanTable *qt, int q, bool test_avx2) {
+    const TX_SIZE tx_size = (size == 8) ? TX_8X8 : TX_16X16;
+    const int n_coeffs = size * size;
+    const SCAN_ORDER *const sc = get_default_scan(tx_size, DCT_DCT);
+    const int32_t *const round = qt->quant.y_round_fp[q];
+    const int32_t *const quant = qt->quant.y_quant_fp[q];
+    const int32_t *const dequant = qt->dequant.y_dequant_QTX[q];
+
+    DECLARE_ALIGNED(32, tran_low_t, coeff_c[256]);
+    if (size == 8) {
+      avm_highbd_hadamard_8x8_c(src, stride, coeff_c);
+    } else {
+      avm_highbd_hadamard_16x16_c(src, stride, coeff_c);
+    }
+
+    const int num_modes = (size == 8) ? 2 : 1;
+    for (int m = 0; m < num_modes; ++m) {
+      const int compute_sse = (m == 0) ? 1 : 0;
+      const YrdResult base_c = ComputeYrdBaseline(
+          coeff_c, n_coeffs, tx_size, 0, AVM_BITS_8, qt, q, compute_sse);
+      YrdResult c_res;
+      if (size == 8) {
+        av2_highbd_hadamard_8x8_quantize_fp_yrd_c(
+            src, stride, round, quant, dequant, sc->iscan, compute_sse,
+            &c_res.eob, &c_res.satd, &c_res.dist, &c_res.sse);
+      } else {
+        av2_highbd_hadamard_16x16_quantize_fp_yrd_c(
+            src, stride, round, quant, dequant, sc->iscan, &c_res.eob,
+            &c_res.satd, &c_res.dist, &c_res.sse);
+      }
+      ASSERT_NO_FATAL_FAILURE(AssertYrdEq(c_res, base_c, q, compute_sse));
+
+      if (test_avx2) {
+#if HAVE_AVX2
+        // AVX2 Hadamard uses column permutation [0,4,1,5,2,6,3,7] without a
+        // final transpose, so exact EOB parity is verified against
+        // avm_highbd_hadamard_*_avx2 + quantize_fp_c, while permutation-
+        // invariant satd/dist/sse also match pure-C.
+        DECLARE_ALIGNED(32, tran_low_t, coeff_avx2[256]);
+        YrdResult tst;
+        if (size == 8) {
+          ASM_REGISTER_STATE_CHECK(
+              avm_highbd_hadamard_8x8_avx2(src, stride, coeff_avx2));
+          ASM_REGISTER_STATE_CHECK(av2_highbd_hadamard_8x8_quantize_fp_yrd_avx2(
+              src, stride, round, quant, dequant, sc->iscan, compute_sse,
+              &tst.eob, &tst.satd, &tst.dist, &tst.sse));
+        } else {
+          ASM_REGISTER_STATE_CHECK(
+              avm_highbd_hadamard_16x16_avx2(src, stride, coeff_avx2));
+          ASM_REGISTER_STATE_CHECK(
+              av2_highbd_hadamard_16x16_quantize_fp_yrd_avx2(
+                  src, stride, round, quant, dequant, sc->iscan, &tst.eob,
+                  &tst.satd, &tst.dist, &tst.sse));
+        }
+        const YrdResult base_avx2 = ComputeYrdBaseline(
+            coeff_avx2, n_coeffs, tx_size, 0, AVM_BITS_8, qt, q, compute_sse);
+        ASSERT_NO_FATAL_FAILURE(AssertYrdEq(tst, base_avx2, q, compute_sse));
+        ASSERT_EQ(tst.satd, c_res.satd) << "q=" << q << " sse=" << compute_sse;
+        ASSERT_EQ(tst.dist, c_res.dist) << "q=" << q << " sse=" << compute_sse;
+        ASSERT_EQ(tst.sse, c_res.sse) << "q=" << q << " sse=" << compute_sse;
+#endif  // HAVE_AVX2
+      }
+    }
+  }
+
+  YrdQuantTables qtabs_;
+  ACMRandom rnd_;
+};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(HadamardQuantizeFpYrdTest);
+
+TEST_P(HadamardQuantizeFpYrdTest, BitExact) {
+  const int size = std::get<0>(GetParam());
+  const bool test_avx2 = std::get<1>(GetParam());
+  const int qs[] = { 0, 1, 24, 64, 128, 200, 255 };
+  int16_t src[kBufSize];
+
+  auto run_all_q = [&](const int16_t *ptr) {
+    for (const QuanTable *qt : qtabs_) {
+      for (int q : qs) {
+        ASSERT_NO_FATAL_FAILURE(
+            CheckBlock(size, ptr, kStride, qt, q, test_avx2));
+      }
+    }
+  };
+
+  // All zeros, max positive, max negative.
+  for (int16_t val : { static_cast<int16_t>(0), static_cast<int16_t>(255),
+                       static_cast<int16_t>(-255) }) {
+    std::fill_n(src, kBufSize, val);
+    ASSERT_NO_FATAL_FAILURE(run_all_q(src + 3));
+  }
+
+  // Max-amplitude checkerboards with quadrant sign flips (+/-32640 across
+  // c0/c1/c2/c3 including q0-q1 and b0-b2).
+  for (int q_mask = 0; q_mask < 4; ++q_mask) {
+    for (int r = 0; r < size; ++r) {
+      for (int c = 0; c < size; ++c) {
+        int sign = ((r ^ c) & 1) ? 1 : -1;
+        if ((q_mask & 1) && c >= 8) sign = -sign;
+        if ((q_mask & 2) && r >= 8) sign = -sign;
+        src[r * kStride + c] = static_cast<int16_t>(sign * 255);
+      }
+    }
+    ASSERT_NO_FATAL_FAILURE(run_all_q(src));
+  }
+
+  // Single-pixel impulse tests exact EOB / coefficient layout parity.
+  std::fill_n(src, kBufSize, static_cast<int16_t>(0));
+  src[3 * kStride + 5] = 200;
+  ASSERT_NO_FATAL_FAILURE(run_all_q(src));
+
+  // Small-amplitude residuals exercise the all-zero AC fast path and
+  // v_thresh_ac deadzone boundary.
+  for (int max_amp : { 2, 8 }) {
+    for (int16_t &v : src) {
+      v = static_cast<int16_t>(rnd_.Rand16() % (2 * max_amp + 1)) -
+          static_cast<int16_t>(max_amp);
+    }
+    ASSERT_NO_FATAL_FAILURE(run_all_q(src + 1));
+  }
+
+  // Random 8-bit residuals in [-255, 255].
+  for (int iter = 0; iter < 24; ++iter) {
+    for (int16_t &v : src) v = static_cast<int16_t>(rnd_.Rand16() % 511) - 255;
+    ASSERT_NO_FATAL_FAILURE(run_all_q(src + (iter & 7)));
+  }
+}
+
+TEST_P(HadamardQuantizeFpYrdTest, DISABLED_Speed) {
+  if (!std::get<1>(GetParam())) return;
+#if HAVE_AVX2
+  const int size = std::get<0>(GetParam());
+  const int q = 128;
+  const QuanTable *const qt = qtabs_.front();
+  const TX_SIZE tx_size = (size == 8) ? TX_8X8 : TX_16X16;
+  const int n_coeffs = size * size;
+  const SCAN_ORDER *const sc = get_default_scan(tx_size, DCT_DCT);
+  const int32_t *const zbin = qt->quant.y_zbin[q];
+  const int32_t *const round = qt->quant.y_round_fp[q];
+  const int32_t *const quant = qt->quant.y_quant_fp[q];
+  const int32_t *const quant_shift = qt->quant.y_quant_shift[q];
+  const int32_t *const dequant = qt->dequant.y_dequant_QTX[q];
+
+  DECLARE_ALIGNED(32, int16_t, src[16 * 16]);
+  for (int16_t &v : src) v = static_cast<int16_t>(rnd_.Rand16() % 65) - 32;
+
+  DECLARE_ALIGNED(32, tran_low_t, coeff[256]);
+  DECLARE_ALIGNED(32, tran_low_t, qcoeff[256]);
+  DECLARE_ALIGNED(32, tran_low_t, dqcoeff[256]);
+  const int kNumIter = (size == 8) ? 2000000 : 1000000;
+  YrdResult r;
+  volatile int64_t sink = 0;
+
+  for (int compute_sse = 1; compute_sse >= (size == 8 ? 0 : 1); --compute_sse) {
+    const double t_c = TimeMs(kNumIter, [&] {
+      if (size == 8) {
+        av2_highbd_hadamard_8x8_quantize_fp_yrd_c(
+            src, 16, round, quant, dequant, sc->iscan, compute_sse, &r.eob,
+            &r.satd, &r.dist, &r.sse);
+      } else {
+        av2_highbd_hadamard_16x16_quantize_fp_yrd_c(src, 16, round, quant,
+                                                    dequant, sc->iscan, &r.eob,
+                                                    &r.satd, &r.dist, &r.sse);
+      }
+      sink += r.dist;
+    });
+    const double t_u = TimeMs(kNumIter, [&] {
+      if (size == 8) {
+        avm_highbd_hadamard_8x8_avx2(src, 16, coeff);
+      } else {
+        avm_highbd_hadamard_16x16_avx2(src, 16, coeff);
+      }
+      av2_highbd_quantize_fp_avx2(0, coeff, n_coeffs, zbin, round, quant,
+                                  quant_shift, qcoeff, dqcoeff, dequant, &r.eob,
+                                  sc->scan, sc->iscan, 0);
+      if (compute_sse) {
+        r.dist =
+            av2_highbd_block_error_avx2(coeff, dqcoeff, n_coeffs, &r.sse, 8);
+        r.satd = avm_satd_avx2(qcoeff, n_coeffs);
+      } else {
+        int64_t d = 0;
+        int s = 0;
+        for (int k = 0; k < r.eob; ++k) {
+          const int pos = sc->scan[k];
+          const int64_t dq = dqcoeff[pos];
+          if (dq) {
+            d += dq * (dq - 2 * static_cast<int64_t>(coeff[pos]));
+            s += abs(qcoeff[pos]);
+          }
+        }
+        r.dist = d;
+        r.satd = s;
+      }
+      sink += r.dist + r.satd;
+    });
+    const double t_s = TimeMs(kNumIter, [&] {
+      if (size == 8) {
+        av2_highbd_hadamard_8x8_quantize_fp_yrd_avx2(
+            src, 16, round, quant, dequant, sc->iscan, compute_sse, &r.eob,
+            &r.satd, &r.dist, &r.sse);
+      } else {
+        av2_highbd_hadamard_16x16_quantize_fp_yrd_avx2(
+            src, 16, round, quant, dequant, sc->iscan, &r.eob, &r.satd, &r.dist,
+            &r.sse);
+      }
+      sink += r.dist;
+    });
+    printf(
+        "hadamard_%dx%d_quantize_fp_yrd sse=%d: C=%6.1fms "
+        "UnfusedAVX2=%6.1fms FusedAVX2=%6.1fms (vsC=%.2fx, vsUnfused=%.2fx)\n",
+        size, size, compute_sse, t_c, t_u, t_s, t_c / t_s, t_u / t_s);
+  }
+  (void)sink;
+#endif  // HAVE_AVX2
+}
+
+INSTANTIATE_TEST_SUITE_P(C, HadamardQuantizeFpYrdTest,
+                         ::testing::Combine(::testing::Values(8, 16),
+                                            ::testing::Values(false)));
+
+#if HAVE_AVX2
+INSTANTIATE_TEST_SUITE_P(AVX2, HadamardQuantizeFpYrdTest,
+                         ::testing::Combine(::testing::Values(8, 16),
+                                            ::testing::Values(true)));
 #endif  // HAVE_AVX2
 
 }  // namespace
