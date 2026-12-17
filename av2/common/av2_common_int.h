@@ -849,8 +849,8 @@ typedef struct LayerConfigurationRecord {
   bool lcr_from_leading;
 } LayerConfigurationRecord;
 
-// Each AtlasSegmentInfo represents ONE atlas OBU
-// identified by obu_xlayer_id, atlas_segment_id) pair
+// Each AtlasInfo represents ONE atlas OBU
+// identified by obu_xlayer_id, atlas_id) pair
 // This is the main one.
 typedef struct AtlasLabelSegmentInfo {
   int ats_signalled_atlas_segment_ids_flag;
@@ -909,11 +909,11 @@ typedef struct AtlasBasicInfo {
   int ats_background_blue_value;
 } AtlasBasicInfo;
 
-typedef struct AtlasSegmentInfo {
+typedef struct AtlasInfo {
   int valid;          // Is this entry valid
   int obu_xlayer_id;  // From obu header
-  int atlas_segment_id;
-  int atlas_segment_mode_idc;
+  int atlas_id;
+  int atlas_mode_idc;
   uint32_t ats_nominal_width_minus1;
   uint32_t ats_nominal_height_minus1;
 
@@ -923,7 +923,7 @@ typedef struct AtlasSegmentInfo {
   struct AtlasRegionToSegmentMapping ats_reg_seg_map;
   struct AtlasLabelSegmentInfo ats_label_seg;
   int ats_extension_present_flag;
-} AtlasSegmentInfo;
+} AtlasInfo;
 
 typedef struct OpsColorInfo {
   int ops_color_description_idc;
@@ -2670,9 +2670,9 @@ typedef struct AV2Common {
   LayerConfigurationRecord global_lcr_params;
 
   /*!
-   * Elements part of the atlas segment
+   * Elements part of the atlas
    */
-  AtlasSegmentInfo atlas_params;
+  AtlasInfo atlas_params;
 
   /*!
    * Operating Point Set part of the operating point set
@@ -2955,7 +2955,7 @@ typedef struct AV2Common {
   /*!
    * Atlas structure.
    */
-  struct AtlasSegmentInfo *atlas;
+  struct AtlasInfo *atlas;
   /*!
    * Operating point set (OPS) id.
    */

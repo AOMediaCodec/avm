@@ -93,7 +93,7 @@
  * OBU_TEMPORAL_DELIMITER         | Marks start of temporal unit
  * OBU_MULTI_STREAM_DECODER_OPERATION | Step 2: multistream detection, xlayer list
  * OBU_LAYER_CONFIGURATION_RECORD | Step 2: xlayer discovery (global or local)
- * OBU_ATLAS_SEGMENT              | Cross-layer structural metadata
+ * OBU_ATLAS_INFO              | Cross-layer structural metadata
  * OBU_OPERATING_POINT_SET        | Steps 3/4: xlayer selection and map data
  * OBU_BUFFER_REMOVAL_TIMING      | Decoder timing model
  * OBU_METADATA_SHORT             | Global metadata, no SBE-relevant content
@@ -484,8 +484,7 @@ int av2_sbe_should_retain_obu(const SubBitstreamExtractionState *sbe,
       if (obu_type == OBU_SEQUENCE_HEADER ||
           obu_type == OBU_TEMPORAL_DELIMITER ||
           obu_type == OBU_LAYER_CONFIGURATION_RECORD ||
-          obu_type == OBU_ATLAS_SEGMENT ||
-          obu_type == OBU_OPERATING_POINT_SET) {
+          obu_type == OBU_ATLAS_INFO || obu_type == OBU_OPERATING_POINT_SET) {
         return 1;  // Preserve these essential OBU types
       }
     }

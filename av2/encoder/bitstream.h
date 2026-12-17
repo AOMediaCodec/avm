@@ -58,15 +58,13 @@ void av2_add_trailing_bits(struct avm_write_bit_buffer *wb);
 uint32_t av2_write_layer_configuration_record_obu(AV2_COMP *const cpi,
                                                   int xlayer_id,
                                                   uint8_t *const dst);
-uint32_t av2_write_atlas_segment_info_obu(AV2_COMP *const cpi,
-                                          uint8_t *const dst);
+uint32_t av2_write_atlas_info_obu(AV2_COMP *const cpi, uint8_t *const dst);
 uint32_t av2_write_operating_point_set_obu(AV2_COMP *const cpi, int xlayer_id,
                                            int obu_xlayer_id,
                                            uint8_t *const dst);
 
-int av2_set_atlas_segment_info_params(AV2_COMP *cpi,
-                                      struct AtlasSegmentInfo *atlas,
-                                      int xlayer_id);
+int av2_set_atlas_info_params(AV2_COMP *cpi, struct AtlasInfo *atlas,
+                              int xlayer_id);
 
 void av2_set_ops_params(struct OperatingPointSet *ops, int xlayer_id,
                         int ops_id, int ops_cnt);
