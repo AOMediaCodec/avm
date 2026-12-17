@@ -224,19 +224,34 @@
 #define RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_REL_THRESH 0.145
 #define RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ROLLOFF_ENTRY 2.15
 #define RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ROLLOFF_HOLD 2.30
+#define RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_P50_MIN 5.0
+#define RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_REL_THRESH 0.95
+#define RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_ROLLOFF_ENTRY 1.75
+#define RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_ROLLOFF_HOLD 1.82
 #define RESIZE_DYN_LOWRES_SOFT_MINQP 230
 #define RESIZE_DYN_LOWRES_SOFT_DIST10_MIN 0.5
 #define RESIZE_DYN_LOWRES_SOFT_ROLLOFF_ENTRY 2.35
 #define RESIZE_DYN_LOWRES_SOFT_ROLLOFF_HOLD 2.55
 #define RESIZE_DYN_LOWRES_SOFT_RATIO_ENTRY 0.14
 #define RESIZE_DYN_LOWRES_SOFT_RATIO_HOLD 0.18
+#define RESIZE_DYN_LOWRES_ACT_ACR_MIN 0.06
+#define RESIZE_DYN_LOWRES_ACT_P50_MIN 12.0
+#define RESIZE_DYN_LOWRES_ACT_UNI_MIN 0.20
+#define RESIZE_DYN_LOWRES_ACT_ROLLOFF_ENTRY 2.48
+#define RESIZE_DYN_LOWRES_ACT_ROLLOFF_HOLD 2.58
+#define RESIZE_DYN_LOWRES_ACT_RATIO_ENTRY 0.78
 #define RESIZE_DYN_LOWQP_MINQP 130
 #define RESIZE_DYN_LOWQP_PRE_ACR_MIN 0.30
+#define RESIZE_DYN_LOWQP_PRE_HOLD_ACR_MIN 0.15
 #define RESIZE_DYN_LOWQP_PRE_NZ_MIN 80.0
-#define RESIZE_DYN_LOWQP_ISO_ROLLOFF_MAX 2.15
+#define RESIZE_DYN_LOWQP_PRE_HOLD_NZ_MIN 50.0
+#define RESIZE_DYN_LOWQP_ISO_ROLLOFF_MAX 2.25
+#define RESIZE_DYN_LOWQP_ISO_HOLD_ROLLOFF_MAX 2.28
 #define RESIZE_DYN_LOWQP_ISO_DIST10_MAX 1.0
+#define RESIZE_DYN_LOWQP_ISO_HOLD_DIST10_MAX 1.25
 #define RESIZE_DYN_LOWQP_ISO_Q_MULT 6.0
 #define RESIZE_DYN_LOWQP_ISO_MC_THRESH 0.025
+#define RESIZE_DYN_LOWQP_ISO_MID_MC_THRESH 0.080
 #define RESIZE_DYN_LOWQP_ANISO_ACR_MIN 0.50
 #define RESIZE_DYN_LOWQP_ANISO_P50_MIN 50.0
 #define RESIZE_DYN_LOWQP_ANISO_UNI_MIN 0.30
@@ -1649,6 +1664,27 @@ static uint8_t evaluate_calibrated_resize_segment(
   uint8_t raw_best = SCALE_NUMERATOR;
   uint8_t unlock_q_boosted[SCALE_NUMERATOR * 2 + 1] = { 0 };
 
+  // Ultra-low-distortion 1080p band-limited activity gate with Schmitt hold
+  // hysteresis; carried monotonically across q8=155 so active scenes with
+  // sub-pixel-noise d=10 MSE do not drop back to native at moderate QPs.
+  const int low_dist_hold = (prev_denom >= SCALE_NUMERATOR + 2);
+  const double low_dist_acr = low_dist_hold ? RESIZE_DYN_LOWQP_PRE_HOLD_ACR_MIN
+                                            : RESIZE_DYN_LOWQP_PRE_ACR_MIN;
+  const double low_dist_nz = low_dist_hold ? RESIZE_DYN_LOWQP_PRE_HOLD_NZ_MIN
+                                           : RESIZE_DYN_LOWQP_PRE_NZ_MIN;
+  const double low_dist_roll = low_dist_hold
+                                   ? RESIZE_DYN_LOWQP_ISO_HOLD_ROLLOFF_MAX
+                                   : RESIZE_DYN_LOWQP_ISO_ROLLOFF_MAX;
+  const double low_dist_d10 = low_dist_hold
+                                  ? RESIZE_DYN_LOWQP_ISO_HOLD_DIST10_MAX
+                                  : RESIZE_DYN_LOWQP_ISO_DIST10_MAX;
+  const int is_low_dist_1080 =
+      (have_mc && (double)pel_count >= RESIZE_DYNAMIC_REF_PELS &&
+       pel_ratio <= 1.0 && mc_acr > low_dist_acr &&
+       mc_nz > low_dist_nz * bds2 && rolloff < low_dist_roll &&
+       max_eval_d >= SCALE_NUMERATOR + 2 &&
+       avg_dist_arr[SCALE_NUMERATOR + 2] < low_dist_d10 * bds2);
+
   for (int d = SCALE_NUMERATOR + 1; d <= max_eval_d; ++d) {
     const int use_syn_d = allow_synergy && d <= syn_max_denom;
     const double dec_frac =
@@ -1675,14 +1711,7 @@ static uint8_t evaluate_calibrated_resize_segment(
       // Fine-QP (q130..154) ultra-low-distortion 1080p isotropic entry (d<=10):
       // only activates on band-limited, high-activity Full-HD scenes whose
       // round-trip resampling MSE at d=10 is sub-pixel-noise level.
-      if (have_mc && (double)pel_count >= RESIZE_DYNAMIC_REF_PELS &&
-          pel_ratio <= 1.0 && d <= SCALE_NUMERATOR + 2 &&
-          mc_acr > RESIZE_DYN_LOWQP_PRE_ACR_MIN &&
-          mc_nz > RESIZE_DYN_LOWQP_PRE_NZ_MIN * bds2 &&
-          rolloff < RESIZE_DYN_LOWQP_ISO_ROLLOFF_MAX &&
-          max_eval_d >= SCALE_NUMERATOR + 2 &&
-          avg_dist_arr[SCALE_NUMERATOR + 2] <
-              RESIZE_DYN_LOWQP_ISO_DIST10_MAX * bds2) {
+      if (d <= SCALE_NUMERATOR + 2 && is_low_dist_1080) {
         q_thresh_d =
             AVMMAX(q_thresh_d, RESIZE_DYN_LOWQP_ISO_Q_MULT * base_thresh);
         content_thresh_d =
@@ -1693,6 +1722,15 @@ static uint8_t evaluate_calibrated_resize_segment(
         content_thresh_d = 0.0;
       }
     } else {
+      // Continue the ultra-low-distortion 1080p floor across q8=155 (up to
+      // d=12) so scaling depth increases monotonically with QP.
+      if (d <= SCALE_NUMERATOR + 4 && is_low_dist_1080) {
+        q_thresh_d =
+            AVMMAX(q_thresh_d, RESIZE_DYN_LOWQP_ISO_Q_MULT * base_thresh);
+        content_thresh_d =
+            AVMMAX(content_thresh_d, RESIZE_DYN_LOWQP_ISO_MID_MC_THRESH);
+        unlock_q_boosted[d] = 1;
+      }
       // Moderate-QP (q < QREF) extreme-ACR (>1.0) ultra-smooth Full-HD d<=10
       // boost: when temporal residual variance exceeds intra AC variance on
       // band-limited optics, mild 1.25x downscaling saves substantial bitrate.
@@ -2962,10 +3000,17 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
           ? mc_acr
           : -1.0;
   // Fast zero-probe exit for fine QPs (q130..154) unless strong high-activity
-  // Full-HD temporal residual warrants low-QP blur/anisotropy probing.
+  // Full-HD temporal residual warrants low-QP blur/anisotropy probing (with
+  // matching Schmitt hold thresholds while already scaled).
+  const int lowqp_hold_pre =
+      (!from_keyframe && cpi->resize_dyn_prev_denom >= SCALE_NUMERATOR + 2);
+  const double lowqp_pre_acr = lowqp_hold_pre
+                                   ? RESIZE_DYN_LOWQP_PRE_HOLD_ACR_MIN
+                                   : RESIZE_DYN_LOWQP_PRE_ACR_MIN;
+  const double lowqp_pre_nz = lowqp_hold_pre ? RESIZE_DYN_LOWQP_PRE_HOLD_NZ_MIN
+                                             : RESIZE_DYN_LOWQP_PRE_NZ_MIN;
   if (max_grp_qindex < RESIZE_DYNAMIC_SUBGOP_MINQP + qp_off_min &&
-      !(have_mc && mc_acr > RESIZE_DYN_LOWQP_PRE_ACR_MIN &&
-        mc_nz > RESIZE_DYN_LOWQP_PRE_NZ_MIN * bds2)) {
+      !(have_mc && mc_acr > lowqp_pre_acr && mc_nz > lowqp_pre_nz * bds2)) {
     cpi->resize_dyn_prev_denom = SCALE_NUMERATOR;
     cpi->resize_dyn_prev_aniso_h = SCALE_NUMERATOR;
     cpi->resize_dyn_prev_aniso_v = SCALE_NUMERATOR;
@@ -3285,6 +3330,8 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
   // is non-cliff, excluding screen content. For mid-QPs (q8 in [180, 205)),
   // additionally require non-trivial motion (with Schmitt hysteresis on hold)
   // and tighter spectral rolloff so crisp static/near-static 4K stays native.
+  // For q8 in [155, 180), allow only ultra-soft-optics 4K with non-trivial
+  // median-block motion.
   const int mid_coscaled_reval =
       !from_keyframe && prev_denom_raw == 0 && cpi->resize_dyn_gop_coscaled;
   const int is_hr_mid_entry = from_keyframe || mid_coscaled_reval;
@@ -3298,10 +3345,16 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
       max_grp_qindex >=
           RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_MINQP + qp_offset_pre &&
       full_thresh.have_mc && full_thresh.mc_acr > hr_ext_acr_min;
+  const int hr_ultrasoft_cand =
+      max_grp_qindex >= RESIZE_DYNAMIC_SUBGOP_MINQP + qp_offset_pre &&
+      max_grp_qindex <
+          RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_MINQP + qp_offset_pre &&
+      full_thresh.have_mc && full_thresh.mc_acr > hr_ext_acr_min &&
+      full_thresh.mc_p50 > RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_P50_MIN * bds2;
   if (chosen_L == SCALE_NUMERATOR && chosen_R == SCALE_NUMERATOR &&
       chosen_L_v == SCALE_NUMERATOR && chosen_R_v == SCALE_NUMERATOR &&
       pel_ratio >= RESIZE_DYNAMIC_HIGHRES_PEL_RATIO &&
-      (hr_mid_qp_ok || hr_ext_cand) &&
+      (hr_mid_qp_ok || hr_ext_cand || hr_ultrasoft_cand) &&
       !cm->features.allow_screen_content_tools &&
       (from_keyframe || prev_denom == SCALE_NUMERATOR + 2 ||
        mid_coscaled_reval)) {
@@ -3309,9 +3362,11 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
     double dist10 = 0.0, ratio10 = 0.0;
     const int have_10 = get_or_eval_subgop_iso_denom(
         &eval_ctx, d_mid, max_eval_d, d_eval, d_pruned, &dist10, &ratio10);
-    const double rel_thr = hr_ext_cand
-                               ? RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_REL_THRESH
-                               : RESIZE_DYN_HIGHRES_MID_SPATIAL_REL_THRESH;
+    const double rel_thr =
+        hr_ultrasoft_cand
+            ? RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_REL_THRESH
+            : (hr_ext_cand ? RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_REL_THRESH
+                           : RESIZE_DYN_HIGHRES_MID_SPATIAL_REL_THRESH);
     const double entry_thr = rel_thr * base_thresh_pre;
     const double eff_thr =
         is_hr_mid_entry ? entry_thr
@@ -3324,12 +3379,17 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
       const double roll_mid =
           (have_12 && dist12 > dist10) ? (dist12 / dist10) : 3.0;
       const double roll_lim =
-          hr_ext_cand
+          hr_ultrasoft_cand
               ? (is_hr_mid_entry
-                     ? RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ROLLOFF_ENTRY
-                     : RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ROLLOFF_HOLD)
-              : (is_hr_mid_entry ? RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_ENTRY
-                                 : RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_HOLD);
+                     ? RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_ROLLOFF_ENTRY
+                     : RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_ROLLOFF_HOLD)
+              : (hr_ext_cand
+                     ? (is_hr_mid_entry
+                            ? RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ROLLOFF_ENTRY
+                            : RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ROLLOFF_HOLD)
+                     : (is_hr_mid_entry
+                            ? RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_ENTRY
+                            : RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_HOLD));
       if (roll_mid < roll_lim) {
         chosen_L = chosen_R = (uint8_t)d_mid;
         chosen_L_v = chosen_R_v = (uint8_t)d_mid;
@@ -3361,12 +3421,24 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
     if (have_10 && have_12 &&
         dist10 > RESIZE_DYN_LOWRES_SOFT_DIST10_MIN * bds2) {
       const double roll_720 = (dist12 > dist10) ? (dist12 / dist10) : 3.0;
-      const double roll_lim_720 = from_keyframe
-                                      ? RESIZE_DYN_LOWRES_SOFT_ROLLOFF_ENTRY
-                                      : RESIZE_DYN_LOWRES_SOFT_ROLLOFF_HOLD;
+      const double mc_uni_720 =
+          have_mc ? AVMMIN(mc_p50 / AVMMAX(mc_nz, bds2), 1.0) : 0.0;
+      // Exclude sub-1080p-area cropped 2K CinemaScope (max dim >= 1920).
+      const int lowres_act = have_mc && AVMMAX(orig_w, orig_h) < 1920 &&
+                             mc_acr > RESIZE_DYN_LOWRES_ACT_ACR_MIN &&
+                             mc_p50 > RESIZE_DYN_LOWRES_ACT_P50_MIN * bds2 &&
+                             mc_uni_720 > RESIZE_DYN_LOWRES_ACT_UNI_MIN;
+      const double roll_lim_720 =
+          lowres_act ? (from_keyframe ? RESIZE_DYN_LOWRES_ACT_ROLLOFF_ENTRY
+                                      : RESIZE_DYN_LOWRES_ACT_ROLLOFF_HOLD)
+                     : (from_keyframe ? RESIZE_DYN_LOWRES_SOFT_ROLLOFF_ENTRY
+                                      : RESIZE_DYN_LOWRES_SOFT_ROLLOFF_HOLD);
       const double thr_720 =
-          (from_keyframe ? RESIZE_DYN_LOWRES_SOFT_RATIO_ENTRY
-                         : RESIZE_DYN_LOWRES_SOFT_RATIO_HOLD) *
+          (lowres_act ? (from_keyframe ? RESIZE_DYN_LOWRES_ACT_RATIO_ENTRY
+                                       : (RESIZE_DYN_LOWRES_ACT_RATIO_ENTRY *
+                                          RESIZE_DYN_HALF_SPATIAL_HOLD_MULT))
+                      : (from_keyframe ? RESIZE_DYN_LOWRES_SOFT_RATIO_ENTRY
+                                       : RESIZE_DYN_LOWRES_SOFT_RATIO_HOLD)) *
           base_thresh_pre;
       if (roll_720 < roll_lim_720 && ratio10 < thr_720) {
         chosen_L = chosen_R = (uint8_t)(SCALE_NUMERATOR + 2);
