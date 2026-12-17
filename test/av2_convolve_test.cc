@@ -1639,7 +1639,7 @@ class AV2ConvolveYHighbdCompoundTest : public AV2ConvolveXHighbdCompoundTest {
   }
 
  private:
-  // Mirrors the tap dispatch in av2_highbd_cwp_convolve_y_avx2.
+  // Mirrors the tap dispatch in av2_highbd_cwp_convolve_y_{avx2,avx512}.
   static int PathTaps(const int16_t *kernel) {
     if (!(kernel[0] | kernel[1] | kernel[6] | kernel[7])) return 4;
     if (!(kernel[0] | kernel[7])) return 6;
@@ -1670,6 +1670,12 @@ INSTANTIATE_TEST_SUITE_P(
 #if HAVE_AVX2
 INSTANTIATE_TEST_SUITE_P(AVX2, AV2ConvolveYHighbdCompoundTest,
                          BuildHighbdLumaParams(av2_highbd_cwp_convolve_y_avx2));
+#endif
+
+#if HAVE_AVX512
+INSTANTIATE_TEST_SUITE_P(
+    AVX512, AV2ConvolveYHighbdCompoundTest,
+    BuildHighbdLumaParams(av2_highbd_cwp_convolve_y_avx512));
 #endif
 
 #if HAVE_NEON
