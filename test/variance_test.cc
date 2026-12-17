@@ -14,6 +14,7 @@
 #include <new>
 #include <ostream>
 #include <tuple>
+#include <vector>
 
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
 
@@ -695,6 +696,7 @@ class MseHBDWxHTestClass
 
  protected:
   void RefMatchTestMse();
+  void StridedAndExtremeTestMse();
   void SpeedTest();
 
  protected:
@@ -767,6 +769,66 @@ void MseHBDWxHTestClass<MseHBDWxHFunctionType>::RefMatchTestMse() {
   }
 }
 
+template <typename MseHBDWxHFunctionType>
+void MseHBDWxHTestClass<MseHBDWxHFunctionType>::StridedAndExtremeTestMse() {
+  const int w = width();
+  const int h = height();
+  const int stride_pairs[][2] = {
+    { w, w },
+    { w + 7, w },
+    { w + 5, w + 9 },
+  };
+  // Allocate +1 extra element to test unaligned src pointers on the
+  // sstride == w path, and fill padding with non-zero sentinels to catch
+  // stride over-reads.
+  const size_t buf_len = static_cast<size_t>((w + 9) * h + 1);
+  std::vector<uint16_t> dst_buf(buf_len);
+  std::vector<uint16_t> src_buf(buf_len);
+  for (const auto &strides : stride_pairs) {
+    const int dstride = strides[0];
+    const int sstride = strides[1];
+    const int src_offset = (sstride == w) ? 1 : 0;
+    uint16_t *const dst_ptr = dst_buf.data();
+    uint16_t *const src_ptr = src_buf.data() + src_offset;
+    for (int mode = 0; mode < 5; ++mode) {
+      dst_buf.assign(buf_len, 0x1357);
+      src_buf.assign(buf_len, 0x2468);
+      for (int r = 0; r < h; ++r) {
+        for (int c = 0; c < w; ++c) {
+          if (mode == 0) {
+            dst_ptr[r * dstride + c] = 0;
+            src_ptr[r * sstride + c] = static_cast<uint16_t>(mask());
+          } else if (mode == 1) {
+            dst_ptr[r * dstride + c] = static_cast<uint16_t>(mask());
+            src_ptr[r * sstride + c] = 0;
+          } else if (mode == 2) {
+            dst_ptr[r * dstride + c] =
+                ((r + c) & 1) ? static_cast<uint16_t>(mask()) : 0;
+            src_ptr[r * sstride + c] =
+                ((r + c) & 1) ? 0 : static_cast<uint16_t>(mask());
+          } else if (mode == 3) {
+            // Exercise bit-31 set in 32-bit partial sums (4 * 32767^2 >
+            // INT32_MAX) to verify unsigned 32->64 zero-extension.
+            dst_ptr[r * dstride + c] = 0;
+            src_ptr[r * sstride + c] = 32767;
+          } else {
+            dst_ptr[r * dstride + c] = rnd_.Rand16() & mask();
+            src_ptr[r * sstride + c] = rnd_.Rand16() & mask();
+          }
+        }
+      }
+      uint64_t mse_ref = 0;
+      uint64_t mse_mod = 0;
+      ASM_REGISTER_STATE_CHECK(mse_ref = avm_mse_wxh_16bit_highbd_c(
+                                   dst_ptr, dstride, src_ptr, sstride, w, h));
+      ASM_REGISTER_STATE_CHECK(
+          mse_mod = params_.func(dst_ptr, dstride, src_ptr, sstride, w, h));
+      EXPECT_EQ(mse_ref, mse_mod) << "dstride=" << dstride
+                                  << " sstride=" << sstride << " mode=" << mode;
+    }
+  }
+}
+
 typedef TestParams<MseHBDWxH16bitFunc> MseHBDWxHParams;
 typedef MseHBDWxHTestClass<MseHBDWxH16bitFunc> MseHBDWxHTest;
 typedef MainTestClass<VarianceMxNFunc> AvxHBDMseTest;
@@ -776,6 +838,7 @@ typedef SubpelVarianceTest<SubpixVarMxNFunc> AvxHBDSubpelVarianceTest;
 typedef SubpelVarianceTest<SubpixAvgVarMxNFunc> AvxHBDSubpelAvgVarianceTest;
 
 TEST_P(MseHBDWxHTest, RefMse) { RefMatchTestMse(); }
+TEST_P(MseHBDWxHTest, StridedAndExtremeMse) { StridedAndExtremeTestMse(); }
 TEST_P(MseHBDWxHTest, DISABLED_SpeedMse) { SpeedTest(); }
 TEST_P(AvxHBDMseTest, RefMse) { RefTestMse(); }
 TEST_P(AvxHBDMseTest, MaxMse) { MaxTestMse(); }
@@ -795,7 +858,11 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(MseHBDWxHParams(3, 3, &avm_mse_wxh_16bit_highbd_c, 10),
                       MseHBDWxHParams(3, 2, &avm_mse_wxh_16bit_highbd_c, 10),
                       MseHBDWxHParams(2, 3, &avm_mse_wxh_16bit_highbd_c, 10),
-                      MseHBDWxHParams(2, 2, &avm_mse_wxh_16bit_highbd_c, 10)));
+                      MseHBDWxHParams(2, 2, &avm_mse_wxh_16bit_highbd_c, 10),
+                      MseHBDWxHParams(3, 3, &avm_mse_wxh_16bit_highbd_c, 12),
+                      MseHBDWxHParams(3, 2, &avm_mse_wxh_16bit_highbd_c, 12),
+                      MseHBDWxHParams(2, 3, &avm_mse_wxh_16bit_highbd_c, 12),
+                      MseHBDWxHParams(2, 2, &avm_mse_wxh_16bit_highbd_c, 12)));
 
 /* TODO(debargha): This test does not support the highbd version
 INSTANTIATE_TEST_SUITE_P(
@@ -1150,8 +1217,12 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(MseHBDWxHParams(3, 3, &avm_mse_wxh_16bit_highbd_sse2, 10),
                       MseHBDWxHParams(3, 2, &avm_mse_wxh_16bit_highbd_sse2, 10),
                       MseHBDWxHParams(2, 3, &avm_mse_wxh_16bit_highbd_sse2, 10),
+                      MseHBDWxHParams(2, 2, &avm_mse_wxh_16bit_highbd_sse2, 10),
+                      MseHBDWxHParams(3, 3, &avm_mse_wxh_16bit_highbd_sse2, 12),
+                      MseHBDWxHParams(3, 2, &avm_mse_wxh_16bit_highbd_sse2, 12),
+                      MseHBDWxHParams(2, 3, &avm_mse_wxh_16bit_highbd_sse2, 12),
                       MseHBDWxHParams(2, 2, &avm_mse_wxh_16bit_highbd_sse2,
-                                      10)));
+                                      12)));
 
 #if HAVE_SSE4_1
 INSTANTIATE_TEST_SUITE_P(
@@ -1282,8 +1353,12 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(MseHBDWxHParams(3, 3, &avm_mse_wxh_16bit_highbd_avx2, 10),
                       MseHBDWxHParams(3, 2, &avm_mse_wxh_16bit_highbd_avx2, 10),
                       MseHBDWxHParams(2, 3, &avm_mse_wxh_16bit_highbd_avx2, 10),
+                      MseHBDWxHParams(2, 2, &avm_mse_wxh_16bit_highbd_avx2, 10),
+                      MseHBDWxHParams(3, 3, &avm_mse_wxh_16bit_highbd_avx2, 12),
+                      MseHBDWxHParams(3, 2, &avm_mse_wxh_16bit_highbd_avx2, 12),
+                      MseHBDWxHParams(2, 3, &avm_mse_wxh_16bit_highbd_avx2, 12),
                       MseHBDWxHParams(2, 2, &avm_mse_wxh_16bit_highbd_avx2,
-                                      10)));
+                                      12)));
 
 const VarianceParams kArrayHBDVariance_avx2[] = {
   VarianceParams(8, 8, &avm_highbd_8_variance256x256_avx2, 8),
