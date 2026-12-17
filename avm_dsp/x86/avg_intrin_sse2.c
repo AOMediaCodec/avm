@@ -155,3 +155,62 @@ int avm_vector_var_sse2(const int16_t *ref, const int16_t *src, const int bwl) {
   const uint64_t meansq = (uint64_t)abs(mean) * (uint64_t)abs(mean);
   return sse - (uint32_t)(meansq >> (bwl + 2));
 }
+
+// Supports up to 12-bit input pixels (4-row sum <= 4 * 4095 = 16380 < 32768).
+unsigned int avm_highbd_avg_4x4_sse2(const uint16_t *s, int p) {
+  const ptrdiff_t stride = p;
+  const __m128i r0 = _mm_loadl_epi64((const __m128i *)s);
+  const __m128i r1 = _mm_loadl_epi64((const __m128i *)(s + stride));
+  const __m128i r2 = _mm_loadl_epi64((const __m128i *)(s + 2 * stride));
+  const __m128i r3 = _mm_loadl_epi64((const __m128i *)(s + 3 * stride));
+  const __m128i sum16 =
+      _mm_add_epi16(_mm_add_epi16(r0, r1), _mm_add_epi16(r2, r3));
+  const __m128i sum32 = _mm_madd_epi16(sum16, _mm_set1_epi16(1));
+  const __m128i sum_total = _mm_add_epi32(sum32, _mm_srli_epi64(sum32, 32));
+  return (unsigned int)((_mm_cvtsi128_si32(sum_total) + 8) >> 4);
+}
+
+// Sums the top 4 and bottom 4 rows of an 8x8 block (<= 12-bit pixels) into
+// pairs of 32-bit horizontal sums: lane k holds the sum of columns [2k, 2k+1].
+static INLINE void highbd_sum_8x8_halves_sse2(const uint16_t *s,
+                                              ptrdiff_t stride, __m128i *top32,
+                                              __m128i *bot32) {
+  const __m128i one = _mm_set1_epi16(1);
+  const __m128i s01 =
+      _mm_add_epi16(_mm_loadu_si128((const __m128i *)s),
+                    _mm_loadu_si128((const __m128i *)(s + stride)));
+  const __m128i s23 =
+      _mm_add_epi16(_mm_loadu_si128((const __m128i *)(s + 2 * stride)),
+                    _mm_loadu_si128((const __m128i *)(s + 3 * stride)));
+  const __m128i s45 =
+      _mm_add_epi16(_mm_loadu_si128((const __m128i *)(s + 4 * stride)),
+                    _mm_loadu_si128((const __m128i *)(s + 5 * stride)));
+  const __m128i s67 =
+      _mm_add_epi16(_mm_loadu_si128((const __m128i *)(s + 6 * stride)),
+                    _mm_loadu_si128((const __m128i *)(s + 7 * stride)));
+  *top32 = _mm_madd_epi16(_mm_add_epi16(s01, s23), one);
+  *bot32 = _mm_madd_epi16(_mm_add_epi16(s45, s67), one);
+}
+
+// Computes the four 4x4 sub-block averages of an 8x8 block (<= 12-bit pixels).
+void avm_highbd_avg_4x4_quad_sse2(const uint16_t *s, int p, int *avg) {
+  __m128i top32, bot32;
+  highbd_sum_8x8_halves_sse2(s, p, &top32, &bot32);
+  const __m128i lo = _mm_unpacklo_epi32(top32, bot32);
+  const __m128i hi = _mm_unpackhi_epi32(top32, bot32);
+  const __m128i sums =
+      _mm_add_epi32(_mm_unpacklo_epi32(lo, hi), _mm_unpackhi_epi32(lo, hi));
+  const __m128i avgs =
+      _mm_srli_epi32(_mm_add_epi32(sums, _mm_set1_epi32(8)), 4);
+  _mm_storeu_si128((__m128i *)avg, avgs);
+}
+
+// Supports up to 12-bit input pixels (4-row sum <= 4 * 4095 = 16380 < 32768).
+unsigned int avm_highbd_avg_8x8_sse2(const uint16_t *s, int p) {
+  __m128i top32, bot32;
+  highbd_sum_8x8_halves_sse2(s, p, &top32, &bot32);
+  __m128i sum32 = _mm_add_epi32(top32, bot32);
+  sum32 = _mm_add_epi32(sum32, _mm_srli_si128(sum32, 8));
+  sum32 = _mm_add_epi32(sum32, _mm_srli_epi64(sum32, 32));
+  return (unsigned int)((_mm_cvtsi128_si32(sum32) + 32) >> 6);
+}
