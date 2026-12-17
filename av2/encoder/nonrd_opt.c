@@ -219,6 +219,77 @@ void av2_find_best_ref_mvs_from_stack(
   }
 }
 
+// Returns true when the fused AVX2 YRD quantization kernels are active at
+// runtime; otherwise callers keep the separate av2_highbd_quantize_fp +
+// av2_highbd_block_error + avm_satd path so SSE4.1 and NEON targets retain
+// full SIMD acceleration.
+static INLINE bool use_fused_yrd_simd(void) {
+#if HAVE_AVX2
+#if !defined(av2_highbd_quantize_fp_yrd)
+  return av2_highbd_quantize_fp_yrd != av2_highbd_quantize_fp_yrd_c;
+#else
+  return true;
+#endif
+#else
+  return false;
+#endif
+}
+
+static void block_yrd_tu_unfused(const struct macroblock_plane *p,
+                                 const tran_low_t *coeff_buf, int pix_num,
+                                 const SCAN_ORDER *scan_order, int log_scale,
+                                 int bd, bool use_8x8_parseval,
+                                 bool use_known_sse_skip, uint16_t *eob_ptr,
+                                 int *satd_ptr, int64_t *dist_ptr,
+                                 int64_t *sse_ptr) {
+  DECLARE_ALIGNED(32, tran_low_t, qcoeff_buf[32 * 32]);
+  DECLARE_ALIGNED(32, tran_low_t, dqcoeff_buf[32 * 32]);
+  uint16_t eob = 0;
+  av2_highbd_quantize_fp(0, coeff_buf, pix_num, p->zbin_QTX, p->round_fp_QTX,
+                         p->quant_fp_QTX, p->quant_shift_QTX, qcoeff_buf,
+                         dqcoeff_buf, p->dequant_QTX, &eob, scan_order->scan,
+                         scan_order->iscan, log_scale);
+  *eob_ptr = eob;
+  *satd_ptr = 0;
+  *dist_ptr = 0;
+  *sse_ptr = 0;
+  if (use_8x8_parseval) {
+    if (eob > 0) {
+      const int16_t *const scan = scan_order->scan;
+      int64_t diff_sq_delta = 0;
+      int sub_satd = 0;
+      for (int k = 0; k < eob; ++k) {
+        const int pos = scan[k];
+        const int64_t dq = dqcoeff_buf[pos];
+        if (dq) {
+          diff_sq_delta += dq * (dq - 2 * (int64_t)coeff_buf[pos]);
+          sub_satd += abs(qcoeff_buf[pos]);
+        }
+      }
+      *dist_ptr = diff_sq_delta;
+      *satd_ptr = sub_satd;
+    }
+    return;
+  }
+  if (eob == 0 && use_known_sse_skip) return;
+  int64_t this_sse = 0;
+  *dist_ptr =
+      av2_highbd_block_error(coeff_buf, dqcoeff_buf, pix_num, &this_sse, bd);
+  *sse_ptr = this_sse;
+  if (eob == 1) {
+    *satd_ptr = abs(qcoeff_buf[0]);
+  } else if (eob > 1 && eob <= 16) {
+    const int16_t *const scan = scan_order->scan;
+    int sub_satd = 0;
+    for (int k = 0; k < eob; ++k) {
+      sub_satd += abs(qcoeff_buf[scan[k]]);
+    }
+    *satd_ptr = sub_satd;
+  } else if (eob > 16) {
+    *satd_ptr = avm_satd(qcoeff_buf, pix_num);
+  }
+}
+
 // Fast Hadamard transform + quantization RD estimation for a single 8x8,
 // 16x16, or 32x32 transform sub-block when primary_tx_type == DCT_DCT, or
 // pixel-domain deadzone quantization when primary_tx_type == IDTX.
@@ -325,18 +396,19 @@ void av2_block_yrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
   const bool single_tu = (bw == step_w && bh == step_h);
   // Hadamard 8x8 satisfies sum(c^2) == 64 * pixel_sse exactly (no right shifts
   // in hadamard_8x8). When per-TU early exit cannot trigger (either single TU
-  // or the full block's skip RD is below rd_thresh), compute distortion delta
-  // and SATD directly from scan[0..eob-1] without av2_highbd_block_error() or
-  // avm_satd().
+  // or the full block's skip RD is below rd_thresh), compute only the
+  // distortion delta and SATD (skipping per-TU SSE accumulation).
   const bool use_8x8_parseval =
       (tx_size == TX_8X8 && primary_tx_type == DCT_DCT && xd->bd == 8 &&
        known_sse >= 0 &&
        (single_tu || rd_thresh == INT64_MAX ||
         RDCOST(x->rdmult, base_rate, known_sse << 4) < rd_thresh));
+  const bool use_fused = use_fused_yrd_simd();
+  const bool use_fused_8bit_hadamard =
+      (use_fused && primary_tx_type == DCT_DCT && xd->bd == 8);
+  const bool use_known_sse_skip = (single_tu && xd->bd == 8 && known_sse >= 0);
 
   DECLARE_ALIGNED(32, tran_low_t, coeff_buf[32 * 32]);
-  DECLARE_ALIGNED(32, tran_low_t, qcoeff_buf[32 * 32]);
-  DECLARE_ALIGNED(32, tran_low_t, dqcoeff_buf[32 * 32]);
 
   int64_t total_dist = 0;
   int64_t total_dist_delta = 0;
@@ -351,73 +423,66 @@ void av2_block_yrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
       const int blk_c = c >> MI_SIZE_LOG2;
       const int16_t *const block_diff = src_diff + r * bw + c;
       uint16_t eob = 0;
+      int sub_satd = 0;
       int64_t this_sse = 0;
       int64_t this_dist = 0;
 
-      if (primary_tx_type == IDTX) {
-        const int idtx_scale = 1 << (3 - log_scale);
-        for (int idx_r = 0; idx_r < step_h; ++idx_r) {
-          for (int idx_c = 0; idx_c < step_w; ++idx_c) {
-            coeff_buf[idx_r * step_w + idx_c] =
-                (tran_low_t)block_diff[idx_r * bw + idx_c] * idtx_scale;
-          }
-        }
-      } else if (tx_size == TX_8X8) {
-        avm_highbd_hadamard_8x8(block_diff, bw, coeff_buf);
-      } else if (tx_size == TX_16X16) {
-        avm_highbd_hadamard_16x16(block_diff, bw, coeff_buf);
+      if (use_fused_8bit_hadamard && tx_size == TX_8X8) {
+        av2_highbd_hadamard_8x8_quantize_fp_yrd(
+            block_diff, bw, p->round_fp_QTX, p->quant_fp_QTX, p->dequant_QTX,
+            scan_order->iscan, !use_8x8_parseval, &eob, &sub_satd, &this_dist,
+            &this_sse);
+      } else if (use_fused_8bit_hadamard && tx_size == TX_16X16) {
+        av2_highbd_hadamard_16x16_quantize_fp_yrd(
+            block_diff, bw, p->round_fp_QTX, p->quant_fp_QTX, p->dequant_QTX,
+            scan_order->iscan, &eob, &sub_satd, &this_dist, &this_sse);
       } else {
-        assert(tx_size == TX_32X32);
-        avm_highbd_hadamard_32x32(block_diff, bw, coeff_buf);
-      }
+        if (primary_tx_type == IDTX) {
+          const int idtx_scale = 1 << (3 - log_scale);
+          for (int idx_r = 0; idx_r < step_h; ++idx_r) {
+            for (int idx_c = 0; idx_c < step_w; ++idx_c) {
+              coeff_buf[idx_r * step_w + idx_c] =
+                  (tran_low_t)block_diff[idx_r * bw + idx_c] * idtx_scale;
+            }
+          }
+        } else if (tx_size == TX_8X8) {
+          avm_highbd_hadamard_8x8(block_diff, bw, coeff_buf);
+        } else if (tx_size == TX_16X16) {
+          avm_highbd_hadamard_16x16(block_diff, bw, coeff_buf);
+        } else {
+          assert(tx_size == TX_32X32);
+          avm_highbd_hadamard_32x32(block_diff, bw, coeff_buf);
+        }
 
-      av2_highbd_quantize_fp(
-          0, coeff_buf, pix_num, p->zbin_QTX, p->round_fp_QTX, p->quant_fp_QTX,
-          p->quant_shift_QTX, qcoeff_buf, dqcoeff_buf, p->dequant_QTX, &eob,
-          scan_order->scan, scan_order->iscan, log_scale);
+        if (use_fused) {
+          av2_highbd_quantize_fp_yrd(coeff_buf, pix_num, p->round_fp_QTX,
+                                     p->quant_fp_QTX, p->dequant_QTX,
+                                     scan_order->iscan, log_scale, xd->bd, &eob,
+                                     &sub_satd, &this_dist, &this_sse);
+        } else {
+          block_yrd_tu_unfused(p, coeff_buf, pix_num, scan_order, log_scale,
+                               xd->bd, use_8x8_parseval, use_known_sse_skip,
+                               &eob, &sub_satd, &this_dist, &this_sse);
+        }
+      }
 
       eob_cost += get_msb(eob + 1);
       int sub_skip = 1;
       if (use_8x8_parseval) {
         if (eob > 0) {
-          const int16_t *const scan = scan_order->scan;
-          int64_t diff_sq_delta = 0;
-          int sub_satd = 0;
-          for (int k = 0; k < eob; ++k) {
-            const int pos = scan[k];
-            const int64_t dq = dqcoeff_buf[pos];
-            if (dq) {
-              diff_sq_delta += dq * (dq - 2 * (int64_t)coeff_buf[pos]);
-              sub_satd += abs(qcoeff_buf[pos]);
-            }
-          }
-          total_dist_delta += (diff_sq_delta >= 0)
-                                  ? (diff_sq_delta >> 2)
-                                  : -((3 - diff_sq_delta) >> 2);
+          total_dist_delta +=
+              (this_dist >= 0) ? (this_dist >> 2) : -((3 - this_dist) >> 2);
           total_satd += sub_satd;
           all_skip = 0;
           sub_skip = 0;
         }
-      } else if (eob == 0 && single_tu && xd->bd == 8 && known_sse >= 0) {
+      } else if (eob == 0 && use_known_sse_skip) {
         total_dist = known_sse << 4;
         total_sse = known_sse << 4;
       } else {
-        this_dist = av2_highbd_block_error(coeff_buf, dqcoeff_buf, pix_num,
-                                           &this_sse, xd->bd);
         if (eob == 0) {
           this_dist = this_sse;
         } else {
-          int sub_satd = 0;
-          if (eob == 1) {
-            sub_satd = abs(qcoeff_buf[0]);
-          } else if (eob <= 16) {
-            const int16_t *const scan = scan_order->scan;
-            for (int k = 0; k < eob; ++k) {
-              sub_satd += abs(qcoeff_buf[scan[k]]);
-            }
-          } else {
-            sub_satd = avm_satd(qcoeff_buf, pix_num);
-          }
           total_satd += sub_satd;
           all_skip = 0;
           sub_skip = 0;

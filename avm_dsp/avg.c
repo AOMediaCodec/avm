@@ -35,6 +35,13 @@ unsigned int avm_highbd_avg_4x4_c(const uint16_t *s, int p) {
   return (sum + 8) >> 4;
 }
 
+void avm_highbd_avg_4x4_quad_c(const uint16_t *s, int p, int *avg) {
+  avg[0] = (int)avm_highbd_avg_4x4_c(s, p);
+  avg[1] = (int)avm_highbd_avg_4x4_c(s + 4, p);
+  avg[2] = (int)avm_highbd_avg_4x4_c(s + 4 * p, p);
+  avg[3] = (int)avm_highbd_avg_4x4_c(s + 4 * p + 4, p);
+}
+
 void avm_highbd_minmax_8x8_c(const uint16_t *s, int p, const uint16_t *d,
                              int dp, int *min, int *max) {
   int i, j;
