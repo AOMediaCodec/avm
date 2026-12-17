@@ -701,9 +701,9 @@ int av2_compute_rd_mult_based_on_qindex(const AV2_COMP *cpi, int qindex) {
     // taper linearly back to scale_q12 by q8 = 210, preserving downscaled
     // detail without overspending syntax bits at coarse QPs.
     if (is_dynamic_resize_mode(cpi->oxcf.resize_cfg.resize_mode) &&
-        cpi->resize_dyn_base_qindex > 0) {
+        cpi->resize_dyn.base_qindex > 0) {
       const int q8_base =
-          cpi->resize_dyn_base_qindex -
+          cpi->resize_dyn.base_qindex -
           ((int)cpi->common.seq_params.bit_depth - AVM_BITS_8) * MAXQ_OFFSET;
       if (q8_base < 210) {
         const int scale2_q12 = ROUND_POWER_OF_TWO(scale_q12 * scale_q12, 12);
@@ -779,14 +779,14 @@ int av2_scale_resized_lpf_rdmult(const AV2_COMP *cpi, int rdmult, int is_uv) {
 }
 
 int64_t av2_scale_resized_txb_rdmult(const AV2_COMP *cpi, int64_t rdmult) {
-  if (rdmult <= 1 || cpi->resize_dyn_base_qindex <= 0 ||
+  if (rdmult <= 1 || cpi->resize_dyn.base_qindex <= 0 ||
       !is_dynamic_resize_mode(cpi->oxcf.resize_cfg.resize_mode) ||
       (cpi->resize_scale_denom <= SCALE_NUMERATOR &&
        cpi->resize_scale_denom_v <= SCALE_NUMERATOR)) {
     return rdmult;
   }
   const int q8_base =
-      cpi->resize_dyn_base_qindex -
+      cpi->resize_dyn.base_qindex -
       ((int)cpi->common.seq_params.bit_depth - AVM_BITS_8) * MAXQ_OFFSET;
   if (q8_base >= 235) return rdmult;
   // 0.90 in Q12 (3686/4096) for q8_base <= 210, linearly ramped back to 1.0
