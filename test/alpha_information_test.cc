@@ -338,8 +338,9 @@ TEST(AlphaInformation, EncoderWritesAndDecoderQueries) {
         EXPECT_EQ(frames[0].metadata_persistence_idc, AVM_GLOBAL_PERSISTENCE);
         EXPECT_EQ(frames[0].metadata_is_suffix, suffix);
         // a short metadata OBU has no necessity_idc
-        if (!use_short)
+        if (!use_short) {
           EXPECT_EQ(frames[0].metadata_necessity_idc, AVM_NECESSITY_NECESSARY);
+        }
         for (size_t f = 1; f < frames.size(); f++)
           EXPECT_EQ(frames[f].num_metadata, 0u) << "frame " << f;
       }
