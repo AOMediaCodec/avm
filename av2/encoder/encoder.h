@@ -2304,36 +2304,47 @@ typedef struct {
   /*! Tracked full-resolution unboosted leaf qindex across causal LD mini-GOPs.
    */
   int causal_leaf_qindex;
-  /*! Per-frame horizontal/vertical denominators indexed by GF group index. */
+  /*! Per-frame horizontal denominators indexed by GF group index. */
   uint8_t gf_denom[MAX_STATIC_GF_GROUP_LENGTH];
+  /*! Per-frame vertical denominators indexed by GF group index. */
   uint8_t gf_denom_v[MAX_STATIC_GF_GROUP_LENGTH];
-  /*! Exponentially smoothed causal MC and spatial round-trip distortion stats.
-   */
+  /*! Exponentially smoothed causal median MC energy (p50). */
   double ema_p50;
+  /*! Exponentially smoothed causal median non-zero MC energy (p50_nz). */
   double ema_p50_nz;
+  /*! Exponentially smoothed causal non-zero MC energy (nz). */
   double ema_nz;
+  /*! Exponentially smoothed causal temporal-to-spatial activity ratio (acr). */
   double ema_acr;
+  /*! Exponentially smoothed causal spatial round-trip distortion per denom. */
   double ema_dist[SCALE_NUMERATOR * 2 + 1];
+  /*! Exponentially smoothed causal source AC energy per denominator. */
   double ema_ac[SCALE_NUMERATOR * 2 + 1];
-  /*! Reusable plane scratch buffers for round-trip resampling probes. */
+  /*! Reusable downscaled plane scratch buffer for round-trip probes. */
   uint16_t *downscaled_buf;
+  /*! Reusable upscaled luma scratch buffer for round-trip probes. */
   uint16_t *upscaled_y;
+  /*! Reusable upscaled chroma scratch buffer for round-trip probes. */
   uint16_t *upscaled_uv;
   /*! Allocated pixel capacity of downscaled_buf, upscaled_y, upscaled_uv. */
   size_t scratch_pels;
-  /*! Reusable per-block sharpness-weighted MSE/AC percentile scratch arrays. */
+  /*! Reusable per-block sharpness-weighted MSE scratch array. */
   double *sharp_mse;
+  /*! Reusable per-block sharpness-weighted AC scratch array. */
   double *sharp_ac;
   /*! Allocated block capacity of sharp_mse and sharp_ac. */
   int sharp_blocks;
-  /*! Cached keyframe denominators pre-decided prior to temporal filtering. */
+  /*! Non-zero if keyframe denominators were pre-decided prior to TF. */
   uint8_t kf_predecided;
+  /*! Cached horizontal keyframe denominator pre-decided prior to TF. */
   uint8_t kf_denom;
+  /*! Cached vertical keyframe denominator pre-decided prior to TF. */
   uint8_t kf_denom_v;
   /*! Reusable resized frame buffers for temporal filtering at target scale. */
   YV12_BUFFER_CONFIG tf_bufs[MAX_LAG_BUFFERS];
 } ResizeDynState;
 
+/*!\cond */
 static INLINE void av2_init_resize_dyn_state(ResizeDynState *s) {
   memset(s, 0, sizeof(*s));
   s->gf_mc_acr = -1.0;
@@ -2361,6 +2372,7 @@ static INLINE void av2_reset_resize_dyn_gop(ResizeDynState *s, uint8_t denom,
     s->causal_leaf_qindex = 0;
   }
 }
+/*!\endcond */
 
 /*!
  * \brief Refrence frame distance related variables.
