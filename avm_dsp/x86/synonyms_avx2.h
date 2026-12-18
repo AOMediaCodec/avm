@@ -75,4 +75,17 @@ static INLINE __m256i yy_roundn_epu16(__m256i v_val_w, int bits) {
   const __m256i v_s_w = _mm256_srli_epi16(v_val_w, bits - 1);
   return _mm256_avg_epu16(v_s_w, _mm256_setzero_si256());
 }
+
+static INLINE int64_t yy_hsum_epi64(__m256i v) {
+  const __m128i v128 =
+      _mm_add_epi64(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+  const __m128i sum = _mm_add_epi64(v128, _mm_srli_si128(v128, 8));
+#if ARCH_X86_64
+  return (int64_t)_mm_cvtsi128_si64(sum);
+#else
+  int64_t res;
+  _mm_storel_epi64((__m128i *)&res, sum);
+  return res;
+#endif
+}
 #endif  // AVM_AVM_DSP_X86_SYNONYMS_AVX2_H_

@@ -931,14 +931,21 @@ static INLINE void recon_intra(const AV2_COMP *cpi, MACROBLOCK *x, int plane,
       int use_tcq =
           tcq_enable(cpi->common.features.tcq_mode,
                      xd->lossless[x->e_mbd.mi[0]->segment_id], plane, tx_class);
-      const int use_tcq_deadzone_boost =
-          use_tcq && quant_param_intra.use_optimize_b && !fsc_mode &&
-          cpi->sf.tx_sf.enable_adaptive_tcq_threshold &&
-          cm->quant_params.base_qindex <
-              cpi->sf.tx_sf.adaptive_tcq_threshold_qidx;
-      av2_xform_quant(use_tcq_deadzone_boost, cm, x, plane, block, blk_row,
-                      blk_col, plane_bsize, &txfm_param_intra,
-                      &quant_param_intra);
+      // When enable_trellis_deadzone_boost is set, the increased deadzone
+      // is applied for every trellis-quantized block, not only for TCQ.
+      int use_deadzone_boost = 0;
+      bool use_trellis_quant = quant_param_intra.use_optimize_b && !fsc_mode;
+      if (cpi->sf.tx_sf.enable_trellis_deadzone_boost &&
+          !xd->lossless[x->e_mbd.mi[0]->segment_id]) {
+        use_deadzone_boost = use_trellis_quant;
+      } else if (cpi->sf.tx_sf.enable_tcq_deadzone_boost &&
+                 !xd->lossless[x->e_mbd.mi[0]->segment_id]) {
+        use_deadzone_boost = use_tcq && use_trellis_quant &&
+                             cm->quant_params.base_qindex <
+                                 cpi->sf.tx_sf.adaptive_tcq_threshold_qidx;
+      }
+      av2_xform_quant(use_deadzone_boost, cm, x, plane, block, blk_row, blk_col,
+                      plane_bsize, &txfm_param_intra, &quant_param_intra);
 
       if (fsc_mode && quant_param_intra.use_optimize_b) {
         av2_optimize_fsc(cpi, x, plane, block, tx_size, best_tx_type, txb_ctx,
@@ -2311,11 +2318,18 @@ static AVM_FORCE_INLINE int64_t evaluate_tx_candidate(
       ((cm->seq_params.enable_fsc && ctx->is_fsc &&
         ctx->plane == AVM_PLANE_Y) ||
        use_inter_fsc(cm, ctx->plane, tx_type.primary_tx, ctx->is_inter));
-  const int use_tcq_deadzone_boost =
-      use_tcq && quant_param->use_optimize_b && !fsc_mode_in &&
-      tx_sf->enable_adaptive_tcq_threshold &&
-      cm->quant_params.base_qindex < tx_sf->adaptive_tcq_threshold_qidx;
-  av2_quant(use_tcq_deadzone_boost, x, ctx->plane, ctx->block, txfm_param,
+  // When enable_trellis_deadzone_boost is set, the increased deadzone is
+  // applied for every trellis-quantized block, not only for TCQ.
+  int use_deadzone_boost = 0;
+  bool use_trellis_quant = quant_param->use_optimize_b && !fsc_mode_in;
+  if (tx_sf->enable_trellis_deadzone_boost && !ctx->is_lossless) {
+    use_deadzone_boost = use_trellis_quant;
+  } else if (tx_sf->enable_tcq_deadzone_boost && !ctx->is_lossless) {
+    use_deadzone_boost =
+        use_tcq && use_trellis_quant &&
+        cm->quant_params.base_qindex < tx_sf->adaptive_tcq_threshold_qidx;
+  }
+  av2_quant(use_deadzone_boost, x, ctx->plane, ctx->block, txfm_param,
             quant_param);
   uint16_t *const eob = &mb_plane->eobs[ctx->block];
   if (fsc_mode_in) {

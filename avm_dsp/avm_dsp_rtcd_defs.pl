@@ -248,7 +248,7 @@ if (avm_config("CONFIG_AV2_ENCODER") eq "yes"){
 # Quantization
 #
 if (avm_config("CONFIG_AV2_ENCODER") eq "yes") {
-    add_proto qw/void avm_highbd_quantize_b/, "int use_tcq_deadzone_boost, const tran_low_t *coeff_ptr, intptr_t n_coeffs, const int32_t *zbin_ptr, const int32_t *round_ptr, const int32_t *quant_ptr, const int32_t *quant_shift_ptr, tran_low_t *qcoeff_ptr, tran_low_t *dqcoeff_ptr, const int32_t *dequant_ptr, uint16_t *eob_ptr, const int16_t *scan, const int16_t *iscan, const int log_scale";
+    add_proto qw/void avm_highbd_quantize_b/, "int use_deadzone_boost, const tran_low_t *coeff_ptr, intptr_t n_coeffs, const int32_t *zbin_ptr, const int32_t *round_ptr, const int32_t *quant_ptr, const int32_t *quant_shift_ptr, tran_low_t *qcoeff_ptr, tran_low_t *dqcoeff_ptr, const int32_t *dequant_ptr, uint16_t *eob_ptr, const int16_t *scan, const int16_t *iscan, const int log_scale";
     specialize qw/avm_highbd_quantize_b avx2 sse2 neon/;
 
     add_proto qw/void avm_highbd_quantize_b_adaptive/, "const tran_low_t *coeff_ptr, intptr_t n_coeffs, const int32_t *zbin_ptr, const int32_t *round_ptr, const int32_t *quant_ptr, const int32_t *quant_shift_ptr, tran_low_t *qcoeff_ptr, tran_low_t *dqcoeff_ptr, const int32_t *dequant_ptr, uint16_t *eob_ptr, const int16_t *scan, const int16_t *iscan";
@@ -560,7 +560,11 @@ if (avm_config("CONFIG_AV2_ENCODER") eq "yes") {
   # Avg
   #
   add_proto qw/unsigned int avm_highbd_avg_8x8/, "const uint16_t *, int p";
+  specialize qw/avm_highbd_avg_8x8 sse2/;
   add_proto qw/unsigned int avm_highbd_avg_4x4/, "const uint16_t *, int p";
+  specialize qw/avm_highbd_avg_4x4 sse2/;
+  add_proto qw/void avm_highbd_avg_4x4_quad/, "const uint16_t *, int p, int *avg";
+  specialize qw/avm_highbd_avg_4x4_quad sse2/;
   add_proto qw/void avm_highbd_minmax_8x8/, "const uint16_t *s, int p, const uint16_t *d, int dp, int *min, int *max";
 
   add_proto qw/void avm_int_pro_row/, "int16_t *hbuf, const uint16_t *ref, const int ref_stride, const int width, const int height, int norm_factor";

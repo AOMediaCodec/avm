@@ -399,6 +399,7 @@ static void set_good_speed_features_lowdelay_framesize_independent(
   if (speed >= 7) {
     sf->inter_sf.enable_skip_mode_wet_pass_ld = true;
     sf->inter_sf.disable_bawp = 1;
+    sf->tx_sf.enable_trellis_deadzone_boost = true;
     sf->rd_sf.enable_tcq_coeff_opt_threshold = true;
   }
 }
@@ -463,7 +464,7 @@ static void set_good_speed_features_framesize_independent(
   sf->tx_sf.model_based_prune_tx_search_level = 1;
   sf->tx_sf.prune_tx_rd_eval_sec_tx_sse = true;
   sf->tx_sf.tx_type_search.use_reduced_intra_txset = 1;
-  sf->tx_sf.enable_adaptive_tcq_threshold = false;
+  sf->tx_sf.enable_tcq_deadzone_boost = false;
   sf->tx_sf.adaptive_tcq_threshold_qidx = 185;
 
   if (cpi->twopass.fr_content_type == FC_HIGHMOTION || is_scc_any) {
@@ -559,7 +560,7 @@ static void set_good_speed_features_framesize_independent(
     sf->tx_sf.tx_type_search.eob_adapt_skip_tx_search = true;
     sf->tx_sf.tx_type_search.skip_tx_search_max_eob = 256;
 
-    sf->tx_sf.enable_adaptive_tcq_threshold = true;
+    sf->tx_sf.enable_tcq_deadzone_boost = true;
     sf->tx_sf.adaptive_tcq_threshold_qidx = 185;
     sf->tx_sf.prune_tx_part_stationarity = true;
     sf->inter_sf.enable_enhanced_inter_mode_cache_reuse = 1;
@@ -1710,6 +1711,7 @@ static AVM_INLINE void init_tx_sf(TX_SPEED_FEATURES *tx_sf) {
   tx_sf->prune_inter_tx_part_rd_eval = false;
   tx_sf->enable_tx_partition = true;
   tx_sf->enable_adaptive_tx_search_level = false;
+  tx_sf->enable_trellis_deadzone_boost = false;
   tx_sf->delay_trellis_start = false;
   tx_sf->prune_intra_ist_stx_by_zero_eob = false;
   tx_sf->prune_tx_part_stationarity = false;

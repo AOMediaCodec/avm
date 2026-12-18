@@ -484,7 +484,7 @@ class AVxEncoderMvCostUpdTileThreadTest : public AVxEncoderLrGdfThreadTest {
       encoder->Control(AV2E_SET_MV_COST_UPD_FREQ,
                        static_cast<unsigned int>(COST_UPD_TILE));
       encoder->Control(AV2E_SET_SUPERBLOCK_SIZE,
-                       static_cast<unsigned int>(AVM_SUPERBLOCK_SIZE_64X64));
+                       static_cast<int>(AVM_SUPERBLOCK_SIZE_64X64));
     }
     AVxEncoderLrGdfThreadTest::PreEncodeFrameHook(video, encoder);
   }
@@ -544,7 +544,7 @@ class AVxEncoderMvCostUpdTileRtThreadTest
       encoder->Control(AV2E_SET_MV_COST_UPD_FREQ,
                        static_cast<unsigned int>(COST_UPD_TILE));
       encoder->Control(AV2E_SET_SUPERBLOCK_SIZE,
-                       static_cast<unsigned int>(AVM_SUPERBLOCK_SIZE_64X64));
+                       static_cast<int>(AVM_SUPERBLOCK_SIZE_64X64));
       encoder->Control(AV2E_SET_TUNE_CONTENT, AVM_CONTENT_SCREEN);
       encoder->Control(AV2E_SET_ENABLE_INTRABC, 1);
       encoder_initialized_ = true;
@@ -700,7 +700,7 @@ class AVxEncoderTwoPassRcThreadTest
       encoder->Control(AV2E_SET_TILE_COLUMNS, 1);
       encoder->Control(AV2E_SET_ROW_MT, row_mt_);
       encoder->Control(AV2E_SET_SUPERBLOCK_SIZE,
-                       static_cast<unsigned int>(AVM_SUPERBLOCK_SIZE_64X64));
+                       static_cast<int>(AVM_SUPERBLOCK_SIZE_64X64));
       encoder->Control(AVME_SET_ENABLEAUTOALTREF, 1);
       encoder->Control(AV2E_SET_ENABLE_TPL_MODEL, 1);
       encoder->Control(AV2E_SET_DELTAQ_MODE, 1);

@@ -10,6 +10,8 @@
  * aomedia.org/license/patent-license/.
  */
 
+#include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <tuple>
@@ -19,6 +21,7 @@
 #include "config/avm_config.h"
 #include "config/avm_dsp_rtcd.h"
 
+#include "avm_ports/avm_timer.h"
 #include "avm_ports/mem.h"
 #include "test/acm_random.h"
 #include "test/clear_system_state.h"
@@ -357,7 +360,154 @@ TEST_P(VectorVarTest, Random) {
   }
 }
 
+constexpr int kHighbdAvgStride = 37;
+constexpr int kHighbdAvgBufSize = kHighbdAvgStride * 10 + 16;
+
+template <typename Fn>
+double TimeMs(int iters, Fn &&fn) {
+  avm_usec_timer timer;
+  avm_usec_timer_start(&timer);
+  for (int i = 0; i < iters; ++i) fn();
+  avm_usec_timer_mark(&timer);
+  return static_cast<double>(avm_usec_timer_elapsed(&timer)) / 1000.0;
+}
+
+using HighbdAvgFunc = unsigned int (*)(const uint16_t *s, int p);
+using HighbdAvgParam = std::tuple<int, HighbdAvgFunc, HighbdAvgFunc>;
+
+class HighbdAvgTest : public ::testing::TestWithParam<HighbdAvgParam> {
+ protected:
+  void RunAndCompare(const uint16_t *ptr) {
+    unsigned int c_res = 0, simd_res = 0;
+    API_REGISTER_STATE_CHECK(c_res = GET_PARAM(1)(ptr, kHighbdAvgStride));
+    API_REGISTER_STATE_CHECK(simd_res = GET_PARAM(2)(ptr, kHighbdAvgStride));
+    ASSERT_EQ(c_res, simd_res) << "bd=" << GET_PARAM(0);
+  }
+};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(HighbdAvgTest);
+
+TEST_P(HighbdAvgTest, BitExact) {
+  const uint16_t mask = static_cast<uint16_t>((1 << GET_PARAM(0)) - 1);
+  ACMRandom rnd(ACMRandom::DeterministicSeed());
+  uint16_t buf[kHighbdAvgBufSize];
+
+  for (uint16_t val : { static_cast<uint16_t>(0), mask }) {
+    std::fill_n(buf, kHighbdAvgBufSize, val);
+    ASSERT_NO_FATAL_FAILURE(RunAndCompare(buf + 3));
+  }
+  // Rounding boundary inputs (sum % 16 in {7, 8} and sum % 64 in {31, 32}).
+  for (int rem : { 7, 8, 31, 32 }) {
+    std::fill_n(buf, kHighbdAvgBufSize, static_cast<uint16_t>(0));
+    buf[0] = static_cast<uint16_t>(rem);
+    ASSERT_NO_FATAL_FAILURE(RunAndCompare(buf));
+  }
+  for (int iter = 0; iter < 100; ++iter) {
+    for (uint16_t &v : buf) v = rnd.Rand16() & mask;
+    ASSERT_NO_FATAL_FAILURE(RunAndCompare(buf + (iter & 7)));
+  }
+}
+
+TEST_P(HighbdAvgTest, DISABLED_Speed) {
+  if (GET_PARAM(0) != 8) return;
+  const HighbdAvgFunc c_func = GET_PARAM(1);
+  const HighbdAvgFunc simd_func = GET_PARAM(2);
+  ACMRandom rnd(ACMRandom::DeterministicSeed());
+  uint16_t buf[kHighbdAvgBufSize];
+  for (uint16_t &v : buf) v = rnd.Rand8();
+
+  volatile unsigned int sink = 0;
+  const double t_c =
+      TimeMs(10000000, [&] { sink += c_func(buf, kHighbdAvgStride); });
+  const double t_s =
+      TimeMs(10000000, [&] { sink += simd_func(buf, kHighbdAvgStride); });
+  printf("highbd_avg bd=8: C=%7.1fms SIMD=%7.1fms gain=%.2fx (sink=%u)\n", t_c,
+         t_s, t_c / t_s, static_cast<unsigned int>(sink));
+}
+
+using HighbdAvgQuadFunc = void (*)(const uint16_t *s, int p, int *avg);
+using HighbdAvgQuadParam =
+    std::tuple<int, HighbdAvgQuadFunc, HighbdAvgQuadFunc>;
+
+class HighbdAvgQuadTest : public ::testing::TestWithParam<HighbdAvgQuadParam> {
+ protected:
+  void RunAndCompare(const uint16_t *ptr) {
+    int c_avg[4] = { -1, -1, -1, -1 };
+    // Offset by 1 int to exercise unaligned 128-bit store in SSE2.
+    int simd_buf[5] = { -2, -2, -2, -2, -2 };
+    int *const simd_avg = simd_buf + 1;
+    API_REGISTER_STATE_CHECK(GET_PARAM(1)(ptr, kHighbdAvgStride, c_avg));
+    API_REGISTER_STATE_CHECK(GET_PARAM(2)(ptr, kHighbdAvgStride, simd_avg));
+    for (int i = 0; i < 4; ++i) ASSERT_EQ(c_avg[i], simd_avg[i]) << "q=" << i;
+  }
+};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(HighbdAvgQuadTest);
+
+TEST_P(HighbdAvgQuadTest, BitExact) {
+  const uint16_t mask = static_cast<uint16_t>((1 << GET_PARAM(0)) - 1);
+  ACMRandom rnd(ACMRandom::DeterministicSeed());
+  uint16_t buf[kHighbdAvgBufSize];
+
+  for (uint16_t val : { static_cast<uint16_t>(0), mask }) {
+    std::fill_n(buf, kHighbdAvgBufSize, val);
+    ASSERT_NO_FATAL_FAILURE(RunAndCompare(buf + 3));
+  }
+  // Distinct constant per 4x4 quadrant to catch lane ordering mistakes.
+  std::fill_n(buf, kHighbdAvgBufSize, static_cast<uint16_t>(0));
+  for (int r = 0; r < 8; ++r) {
+    for (int c = 0; c < 8; ++c) {
+      const int q = (r >= 4 ? 2 : 0) + (c >= 4 ? 1 : 0);
+      buf[r * kHighbdAvgStride + c] =
+          static_cast<uint16_t>(((q + 1) * 53) & mask);
+    }
+  }
+  ASSERT_NO_FATAL_FAILURE(RunAndCompare(buf));
+
+  for (int iter = 0; iter < 100; ++iter) {
+    for (uint16_t &v : buf) v = rnd.Rand16() & mask;
+    ASSERT_NO_FATAL_FAILURE(RunAndCompare(buf + (iter & 7)));
+  }
+}
+
+TEST_P(HighbdAvgQuadTest, DISABLED_Speed) {
+  if (GET_PARAM(0) != 8) return;
+  const HighbdAvgQuadFunc c_func = GET_PARAM(1);
+  const HighbdAvgQuadFunc simd_func = GET_PARAM(2);
+  ACMRandom rnd(ACMRandom::DeterministicSeed());
+  uint16_t buf[kHighbdAvgBufSize];
+  for (uint16_t &v : buf) v = rnd.Rand8();
+
+  int avg[4] = { 0 };
+  volatile int sink = 0;
+  const double t_c = TimeMs(10000000, [&] {
+    c_func(buf, kHighbdAvgStride, avg);
+    sink += avg[0];
+  });
+  const double t_s = TimeMs(10000000, [&] {
+    simd_func(buf, kHighbdAvgStride, avg);
+    sink += avg[0];
+  });
+  printf("highbd_avg_4x4_quad bd=8: C=%7.1fms SIMD=%7.1fms gain=%.2fx (%d)\n",
+         t_c, t_s, t_c / t_s, static_cast<int>(sink));
+}
+
 #if HAVE_SSE2
+INSTANTIATE_TEST_SUITE_P(
+    SSE2, HighbdAvgTest,
+    ::testing::Combine(::testing::Values(8, 10, 12),
+                       ::testing::Values(&avm_highbd_avg_4x4_c),
+                       ::testing::Values(&avm_highbd_avg_4x4_sse2)));
+
+INSTANTIATE_TEST_SUITE_P(
+    SSE2_8x8, HighbdAvgTest,
+    ::testing::Combine(::testing::Values(8, 10, 12),
+                       ::testing::Values(&avm_highbd_avg_8x8_c),
+                       ::testing::Values(&avm_highbd_avg_8x8_sse2)));
+
+INSTANTIATE_TEST_SUITE_P(
+    SSE2, HighbdAvgQuadTest,
+    ::testing::Combine(::testing::Values(8, 10, 12),
+                       ::testing::Values(&avm_highbd_avg_4x4_quad_c),
+                       ::testing::Values(&avm_highbd_avg_4x4_quad_sse2)));
 INSTANTIATE_TEST_SUITE_P(
     SSE2, IntProRowTest,
     ::testing::Combine(::testing::Values(16, 32, 64, 112, 128, 160, 224, 256,

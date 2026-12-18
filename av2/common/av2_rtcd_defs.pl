@@ -277,8 +277,17 @@ if (avm_config("CONFIG_AV2_ENCODER") eq "yes") {
   add_proto qw/int64_t av2_highbd_block_error/, "const tran_low_t *coeff, const tran_low_t *dqcoeff, intptr_t block_size, int64_t *ssz, int bd";
   specialize qw/av2_highbd_block_error sse2 avx2/;
 
-  add_proto qw/void av2_highbd_quantize_fp/, "const int use_tcq_deadzone_boost, const tran_low_t *coeff_ptr, intptr_t n_coeffs, const int32_t *zbin_ptr, const int32_t *round_ptr, const int32_t *quant_ptr, const int32_t *quant_shift_ptr, tran_low_t *qcoeff_ptr, tran_low_t *dqcoeff_ptr, const int32_t *dequant_ptr, uint16_t *eob_ptr, const int16_t *scan, const int16_t *iscan, int log_scale";
+  add_proto qw/void av2_highbd_quantize_fp/, "const int use_deadzone_boost, const tran_low_t *coeff_ptr, intptr_t n_coeffs, const int32_t *zbin_ptr, const int32_t *round_ptr, const int32_t *quant_ptr, const int32_t *quant_shift_ptr, tran_low_t *qcoeff_ptr, tran_low_t *dqcoeff_ptr, const int32_t *dequant_ptr, uint16_t *eob_ptr, const int16_t *scan, const int16_t *iscan, int log_scale";
   specialize qw/av2_highbd_quantize_fp sse4_1 avx2 neon/;
+
+  add_proto qw/void av2_highbd_quantize_fp_yrd/, "const tran_low_t *coeff_ptr, intptr_t n_coeffs, const int32_t *round_ptr, const int32_t *quant_ptr, const int32_t *dequant_ptr, const int16_t *iscan, int log_scale, int bd, uint16_t *eob_ptr, int *satd_ptr, int64_t *dist_ptr, int64_t *sse_ptr";
+  specialize qw/av2_highbd_quantize_fp_yrd avx2/;
+
+  add_proto qw/void av2_highbd_hadamard_8x8_quantize_fp_yrd/, "const int16_t *src_diff, ptrdiff_t src_stride, const int32_t *round_ptr, const int32_t *quant_ptr, const int32_t *dequant_ptr, const int16_t *iscan, int compute_sse, uint16_t *eob_ptr, int *satd_ptr, int64_t *dist_ptr, int64_t *sse_ptr";
+  specialize qw/av2_highbd_hadamard_8x8_quantize_fp_yrd avx2/;
+
+  add_proto qw/void av2_highbd_hadamard_16x16_quantize_fp_yrd/, "const int16_t *src_diff, ptrdiff_t src_stride, const int32_t *round_ptr, const int32_t *quant_ptr, const int32_t *dequant_ptr, const int16_t *iscan, uint16_t *eob_ptr, int *satd_ptr, int64_t *dist_ptr, int64_t *sse_ptr";
+  specialize qw/av2_highbd_hadamard_16x16_quantize_fp_yrd avx2/;
 
   add_proto qw/void av2_highbd_fwht4x4/, "const int16_t *input, tran_low_t *output, int stride";
   specialize qw/av2_highbd_fwht4x4 avx2 neon/;
@@ -321,7 +330,7 @@ if (avm_config("CONFIG_AV2_ENCODER") eq "yes") {
 
   # hash
   add_proto qw/uint32_t av2_get_crc32c_value/, "void *crc_calculator, uint8_t *p, size_t length";
-  specialize qw/av2_get_crc32c_value sse4_2/;
+  specialize qw/av2_get_crc32c_value sse4_2 neon/;
   add_proto qw/void av2_combine_block_hashes/, "void *crc_calculator, const uint32_t *top, const uint32_t *bottom, uint32_t *dst, int width, int sub_size";
   specialize qw/av2_combine_block_hashes sse4_2 neon/;
   add_proto qw/uint64_t av2_tx_cache_hash/, "const int16_t *residual, int stride, int tx_w, int tx_h, int qindex, int txb_skip_ctx, int dc_sign_ctx";

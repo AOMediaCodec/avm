@@ -322,3 +322,62 @@ void av2_combine_block_hashes_neon(void *crc_calculator, const uint32_t *top,
     dst[x] = ~crc;
   }
 }
+
+#if defined(__ARM_FEATURE_CRC32)
+#define CRC_LOOP(op, crc, type, buf, len) \
+  while ((len) >= sizeof(type)) {         \
+    type v;                               \
+    memcpy(&v, (buf), sizeof(v));         \
+    (crc) = op((crc), v);                 \
+    (len) -= sizeof(type);                \
+    buf += sizeof(type);                  \
+  }
+
+#define CRC_SINGLE(op, crc, type, buf, len) \
+  if ((len) >= sizeof(type)) {              \
+    type v;                                 \
+    memcpy(&v, (buf), sizeof(v));           \
+    (crc) = op((crc), v);                   \
+    (len) -= sizeof(type);                  \
+    buf += sizeof(type);                    \
+  }
+#endif  // __ARM_FEATURE_CRC32
+
+uint32_t av2_get_crc32c_value_neon(void *crc_calculator, uint8_t *p,
+                                   size_t len) {
+#if defined(__ARM_FEATURE_CRC32)
+  (void)crc_calculator;
+  const uint8_t *buf = p;
+  uint32_t crc = 0xFFFFFFFF;
+
+#if !AVM_ARCH_AARCH64
+  // Align input to 8-byte boundary (only necessary for 32-bit builds.)
+  while (len && ((uintptr_t)buf & 7)) {
+    crc = __crc32cb(crc, *buf++);
+    len--;
+  }
+#endif
+
+  while (len >= 32) {
+    uint64_t v0, v1, v2, v3;
+    memcpy(&v0, buf, sizeof(v0));
+    memcpy(&v1, buf + 8, sizeof(v1));
+    memcpy(&v2, buf + 16, sizeof(v2));
+    memcpy(&v3, buf + 24, sizeof(v3));
+    crc = __crc32cd(crc, v0);
+    crc = __crc32cd(crc, v1);
+    crc = __crc32cd(crc, v2);
+    crc = __crc32cd(crc, v3);
+    buf += 32;
+    len -= 32;
+  }
+  CRC_LOOP(__crc32cd, crc, uint64_t, buf, len)
+  CRC_SINGLE(__crc32cw, crc, uint32_t, buf, len)
+  CRC_SINGLE(__crc32ch, crc, uint16_t, buf, len)
+  CRC_SINGLE(__crc32cb, crc, uint8_t, buf, len)
+
+  return ~crc;
+#else
+  return av2_get_crc32c_value_c(crc_calculator, p, len);
+#endif
+}
