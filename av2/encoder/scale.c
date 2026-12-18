@@ -56,21 +56,16 @@
 #define RESIZE_DYNAMIC_MAX_PEL_RATIO 4.0
 #define RESIZE_DYNAMIC_HIGHRES_PEL_RATIO 2.0
 #define RESIZE_DYNAMIC_HIGHRES_PAN_P50_MIN 7.0
-#define RESIZE_DYNAMIC_HIGHRES_PAN_P50_STRONG 10.0
 #define RESIZE_DYNAMIC_HIGHRES_PAN_MOTION_MIN 0.45
 #define RESIZE_DYNAMIC_SUBGOP_HYST_STEP 0.78
 #define RESIZE_DYNAMIC_SUBGOP_HYST_KEEP 1.12
-#define RESIZE_DYNAMIC_SUBGOP_HYST_KEEP_COARSE_ADD 0.14
 #define RESIZE_DYNAMIC_SUBGOP_LOW_ACR_MAX 0.088
-#define RESIZE_DYNAMIC_SUBGOP_LOW_ACR_MIN_UNI 0.021
 #define RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_MIN 0.40
 #define RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_HYST_STEP 0.62
 #define RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_HYST_KEEP 1.43
 #define RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_Q_SLOPE 0.045
-#define RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_Q_MAX_MOD 1.24
 #define RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_Q_MAX_HIGH 1.46
 #define RESIZE_DYNAMIC_SUBGOP_D9_MAX_CONTENT_RATIO 0.080
-#define RESIZE_DYNAMIC_SUBGOP_D9_MAX_Q_RATIO 0.028
 #define RESIZE_DYNAMIC_KF_COSCALE_MIN_DENOM (SCALE_NUMERATOR + 2)
 #define RESIZE_DYNAMIC_KF_COSCALE_MAX_Q_NORM 0.56
 #define RESIZE_DYNAMIC_SUBGOP_GOP_LOCK_MAX_RATIO 2.0
@@ -94,13 +89,11 @@
 #define RESIZE_DYNAMIC_CUT_NZ_RATIO 6.0
 #define RESIZE_DYNAMIC_CUT_NZ_MIN 150.0
 #define RESIZE_DYNAMIC_CUT_ACR_MIN 0.90
-#define RESIZE_DYN_UNIFORM_NOISE_MIN_QRAT_SQ 1.0
 #define RESIZE_DYN_UNIFORM_NOISE_GRAIN_WEIGHT 22.0
 #define RESIZE_DYN_UNIFORM_NOISE_THRESH_BOOST 6.60
 #define RESIZE_DYN_UNIFORM_NOISE_MC_BOOST 3.20
 #define RESIZE_DYN_SYNERGY_MIN_QRAT_SQ 1.0
 #define RESIZE_DYN_SYNERGY_HOLD_MIN_DENOM (SCALE_NUMERATOR + 2)
-#define RESIZE_DYN_SYNERGY_HOLD_LOW_ACR 0.072
 #define RESIZE_DYN_SYNERGY_HOLD_MID_ACR 0.125
 #define RESIZE_DYN_SYNERGY_HOLD_HYST_KEEP 1.45
 #define RESIZE_DYN_SYNERGY_HOLD_ACR_MIN 0.25
@@ -134,11 +127,9 @@
 #define RESIZE_DYN_COARSE_HIGH_ACT_CONTENT_MULT 1.65
 #define RESIZE_DYN_HIGHRES_HIGH_ACR_Q_BOOST 1.90
 #define RESIZE_DYN_SMOOTH_ROLLOFF_MAX 2.42
-#define RESIZE_DYN_VERY_SMOOTH_ROLLOFF_MAX 2.20
 #define RESIZE_DYN_HIGH_ACR_SMOOTH_P50_MIN 20.0
 #define RESIZE_DYN_HIGH_ACR_SMOOTH_MC_BOOST 2.50
 #define RESIZE_DYN_HIGH_ACR_SMOOTH_Q_BOOST_MID 3.25
-#define RESIZE_DYN_HIGH_ACR_SMOOTH_Q_BOOST_COARSE 2.65
 #define RESIZE_DYN_SMOOTH_SYN_MAX_DENOM_MID (SCALE_NUMERATOR + 6)
 #define RESIZE_DYN_SMOOTH_SYN_MAX_DENOM_COARSE (SCALE_NUMERATOR + 7)
 #define RESIZE_DYN_SMOOTH_SYN_Q_BOOST_MID 1.50
@@ -177,7 +168,6 @@
 #define RESIZE_DYN_LOW_ACR_SOFT_NZ_MIN 30.0
 #define RESIZE_DYN_LOW_ACR_SOFT_HOLD_NZ_MIN 22.0
 #define RESIZE_DYN_LOW_ACR_SOFT_R10_ENTRY2 0.35
-#define RESIZE_DYN_LOW_ACR_SOFT_R10_HOLD2 0.45
 #define RESIZE_DYN_LOW_ACR_SOFT_QCAP 0.92
 #define RESIZE_DYN_ANISO_MIN_RATIO 1.35
 #define RESIZE_DYN_ANISO_TRANS_QP_MIN_RATIO 1.48
@@ -187,41 +177,32 @@
 #define RESIZE_DYN_ANISO_HOLD_RATIO_MULT 0.85
 #define RESIZE_DYN_ANISO_HOLD_GATE_MULT 1.18
 #define RESIZE_DYN_ANISO_MID_GOP_D8_MIN_RATIO 2.60
-#define RESIZE_DYN_ANISO_MID_GOP_ACTIVE_MIN_RATIO 1.85
 #define RESIZE_DYN_ANISO_MID_GOP_EFF_CAP 0.78
 #define RESIZE_DYN_ANISO_MIN_AREA_FRAC 0.88
 #define RESIZE_DYN_ANISO_BACKOFF_EFF_CAP 0.65
 #define RESIZE_DYN_ANISO_MAX_DIST_MULT 0.98
 #define RESIZE_DYN_ANISO_EFF_CAP_MILD 0.945
-#define RESIZE_DYN_ANISO_EFF_CAP_MOD 0.915
 #define RESIZE_DYN_ANISO_EFF_CAP_HIGH 0.74
 #define RESIZE_DYN_ANISO_HIGH_RATIO_EFF_CAP 0.82
-#define RESIZE_DYN_ANISO_DEC_BONUS_WEIGHT 0.35
 #define RESIZE_DYN_ANISO_LOWRES_SYN_QCAP 0.85
 #define RESIZE_DYN_ANISO_LOWRES_SYN_QREF 0.60
 #define RESIZE_DYN_ANISO_LOWRES_SYN_TRANS_QREF 1.60
 #define RESIZE_DYN_ANISO_LOWRES_TRANS_STRONG_ACR_MIN 0.088
-#define RESIZE_DYN_ANISO_LOWRES_TRANS_STRONG_RATIO 3.50
 #define RESIZE_DYN_ANISO_LOWRES_SYN_MAX_MID 12.0
-#define RESIZE_DYN_ANISO_LOWRES_SYN_MAX_COARSE 16.0
 #define RESIZE_DYN_HALF_SPATIAL_MINQP 205
 #define RESIZE_DYN_HALF_SPATIAL_REL_THRESH 0.32
 #define RESIZE_DYN_HALF_SPATIAL_HOLD_MULT 1.35
 #define RESIZE_DYN_HIGHRES_MID_SPATIAL_REL_THRESH 0.14
 #define RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_ENTRY 2.40
-#define RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_HOLD 2.55
 #define RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_MINQP 180
 #define RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ACR_ENTRY 0.075
 #define RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ACR_HOLD 0.045
 #define RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_REL_THRESH 0.145
 #define RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ROLLOFF_ENTRY 2.15
-#define RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ROLLOFF_HOLD 2.30
 #define RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_P50_MIN 5.0
 #define RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_REL_THRESH 0.95
 #define RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_ROLLOFF_ENTRY 1.75
-#define RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_ROLLOFF_HOLD 1.82
 #define RESIZE_DYN_LOWRES_SOFT_MINQP 230
-#define RESIZE_DYN_LOWRES_SOFT_DIST10_MIN 0.5
 #define RESIZE_DYN_LOWRES_SOFT_ROLLOFF_ENTRY 2.35
 #define RESIZE_DYN_LOWRES_SOFT_ROLLOFF_HOLD 2.55
 #define RESIZE_DYN_LOWRES_SOFT_RATIO_ENTRY 0.14
@@ -242,7 +223,6 @@
 #define RESIZE_DYN_LOWQP_ISO_DIST10_MAX 1.0
 #define RESIZE_DYN_LOWQP_ISO_HOLD_DIST10_MAX 1.25
 #define RESIZE_DYN_LOWQP_ISO_Q_MULT 6.0
-#define RESIZE_DYN_LOWQP_ISO_MC_THRESH 0.025
 #define RESIZE_DYN_LOWQP_ISO_MID_MC_THRESH 0.080
 #define RESIZE_DYN_LOWQP_ANISO_ACR_MIN 0.50
 #define RESIZE_DYN_LOWQP_ANISO_P50_MIN 50.0
@@ -253,7 +233,6 @@
 #define RESIZE_DYN_EXTREME_ACR_MID_P50_MIN 20.0
 #define RESIZE_DYN_EXTREME_ACR_MID_ROLLOFF_MAX 2.10
 #define RESIZE_DYN_EXTREME_ACR_MID_Q_MULT 7.5
-#define RESIZE_DYN_EXTREME_ACR_MID_MC_THRESH 0.020
 #define RESIZE_DYN_HIGHRES_SOFT_ROLLOFF_MAX 2.15
 #define RESIZE_DYN_HIGHRES_SOFT_PAN_Q_MULT 2.00
 #define RESIZE_DYN_HIGHRES_SOFT_HIGH_ACR_P50_MIN 5.0
@@ -266,9 +245,7 @@
 #define RESIZE_DYN_DEEP_MIN_PELS_MID (768 * 432)
 #define RESIZE_DYN_DEEP_MIN_PELS_COARSE (640 * 360)
 #define RESIZE_DYN_DEEP_MARGINAL_RD_MAX 0.000060
-#define RESIZE_DYN_DEEP_BASE_CR_MIN 0.25
 #define RESIZE_DYN_DEEP_BASE_CR_MAX 0.85
-#define RESIZE_DYN_DEEP_GRAIN_SHARP_MAX 1.60
 #define RESIZE_DYN_DEEP_GRAIN_LOW_CR_MAX 0.15
 #define RESIZE_DYN_DEEP_GRAIN_RD_MAX_1080 0.000500
 #define RESIZE_DYN_DEEP_GRAIN_SHARP_4K_MAX 1.30
@@ -1484,8 +1461,7 @@ static uint8_t evaluate_calibrated_resize_segment(
   const int is_highres_pan =
       have_mc && pel_ratio > 1.0 &&
       mc_p50 > RESIZE_DYNAMIC_HIGHRES_PAN_P50_MIN * bds2 &&
-      (mc_uni + 2.0 * mc_acr > RESIZE_DYNAMIC_HIGHRES_PAN_MOTION_MIN ||
-       mc_p50 > RESIZE_DYNAMIC_HIGHRES_PAN_P50_STRONG * bds2);
+      mc_uni + 2.0 * mc_acr > RESIZE_DYNAMIC_HIGHRES_PAN_MOTION_MIN;
   const int qref_qp = is_highres_pan
                           ? (RESIZE_DYNAMIC_HIGHRES_PAN_QREF + qp_offset)
                           : base_qref_qp;
@@ -1506,8 +1482,7 @@ static uint8_t evaluate_calibrated_resize_segment(
       have_mc && pel_ratio <= 1.0 &&
       mc_uni > RESIZE_DYNAMIC_MC_UNIFORM_NOISE_UNI_MIN &&
       mc_acr < RESIZE_DYN_UNIFORM_NOISE_ACR_MAX &&
-      mc_p50 > RESIZE_DYNAMIC_MC_UNIFORM_NOISE_P50_MIN * bds2 &&
-      qstep_ratio_sq > RESIZE_DYN_UNIFORM_NOISE_MIN_QRAT_SQ;
+      mc_p50 > RESIZE_DYNAMIC_MC_UNIFORM_NOISE_P50_MIN * bds2;
   const double grain_weight =
       is_highres_pan ? RESIZE_DYNAMIC_MC_PAN_GRAIN_WEIGHT
                      : (is_uniform_noise ? RESIZE_DYN_UNIFORM_NOISE_GRAIN_WEIGHT
@@ -1522,13 +1497,9 @@ static uint8_t evaluate_calibrated_resize_segment(
   double hyst_step = (pel_ratio > 1.0 && !is_highres_pan)
                          ? pow(RESIZE_DYNAMIC_SUBGOP_HYST_STEP, pel_ratio)
                          : RESIZE_DYNAMIC_SUBGOP_HYST_STEP;
-  const double coarse_keep_ramp =
-      AVMMIN(AVMMAX(qstep_ratio_sq - 6.0, 0.0) / 10.0, 1.0);
-  double hyst_keep =
-      (pel_ratio > 1.0)
-          ? pow(RESIZE_DYNAMIC_SUBGOP_HYST_KEEP, pel_ratio)
-          : (RESIZE_DYNAMIC_SUBGOP_HYST_KEEP +
-             RESIZE_DYNAMIC_SUBGOP_HYST_KEEP_COARSE_ADD * coarse_keep_ramp);
+  double hyst_keep = (pel_ratio > 1.0)
+                         ? pow(RESIZE_DYNAMIC_SUBGOP_HYST_KEEP, pel_ratio)
+                         : RESIZE_DYNAMIC_SUBGOP_HYST_KEEP;
 
   // Detect Full-HD scenes dominated by flat regions (collapsing all-block
   // mc_p50 / mc_uni) whose non-flat textured blocks nevertheless exhibit strong
@@ -1552,9 +1523,6 @@ static uint8_t evaluate_calibrated_resize_segment(
   const double la_r10_lim1 =
       select_hold(hold_d10, RESIZE_DYN_LOW_ACR_SOFT_R10_HOLD1,
                   RESIZE_DYN_LOW_ACR_SOFT_R10_ENTRY1);
-  const double la_r10_lim2 =
-      select_hold(hold_d10, RESIZE_DYN_LOW_ACR_SOFT_R10_HOLD2,
-                  RESIZE_DYN_LOW_ACR_SOFT_R10_ENTRY2);
   const double la_nz_min =
       select_hold(hold_d10, RESIZE_DYN_LOW_ACR_SOFT_HOLD_NZ_MIN,
                   RESIZE_DYN_LOW_ACR_SOFT_NZ_MIN);
@@ -1570,7 +1538,8 @@ static uint8_t evaluate_calibrated_resize_segment(
           avg_ratio_arr[SCALE_NUMERATOR + 2] < la_r10_lim1 * base_thresh)) ||
         (mc_acr > RESIZE_DYN_LOW_ACR_SOFT_ACR_MIN2 &&
          mc_nz > la_nz_min * bds2 &&
-         avg_ratio_arr[SCALE_NUMERATOR + 2] < la_r10_lim2 * base_thresh)));
+         avg_ratio_arr[SCALE_NUMERATOR + 2] <
+             RESIZE_DYN_LOW_ACR_SOFT_R10_ENTRY2 * base_thresh)));
 
   // Regime 3: Moderate-scale (d <= 10) allowance under spatially uniform
   // extreme temporal unpredictability (e.g. dense water ripples / foliage).
@@ -1608,22 +1577,14 @@ static uint8_t evaluate_calibrated_resize_segment(
         seg_mc_thresh =
             AVMMIN(seg_mc_thresh * RESIZE_DYN_HIGH_ACR_SMOOTH_MC_BOOST,
                    RESIZE_DYNAMIC_MC_RATIO_MAX);
-        const double q_boost =
-            (qstep_ratio_sq > RESIZE_DYNAMIC_SUBGOP_SYNERGY_HIGH_QRAT_SQ)
-                ? RESIZE_DYN_HIGH_ACR_SMOOTH_Q_BOOST_COARSE
-                : RESIZE_DYN_HIGH_ACR_SMOOTH_Q_BOOST_MID;
-        seg_thresh *= q_boost;
+        seg_thresh *= RESIZE_DYN_HIGH_ACR_SMOOTH_Q_BOOST_MID;
       } else {
-        const double max_q_boost =
-            (mc_uni > 0.34 && mc_acr > 0.50)
-                ? RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_Q_MAX_HIGH
-                : RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_Q_MAX_MOD;
         const double q_boost =
             (qstep_ratio_sq > 15.0)
-                ? max_q_boost
+                ? RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_Q_MAX_HIGH
                 : AVMMIN(1.0 + RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_Q_SLOPE *
                                    qstep_ratio_sq,
-                         max_q_boost);
+                         RESIZE_DYNAMIC_SUBGOP_HIGH_ACR_Q_MAX_HIGH);
         seg_thresh *= q_boost;
       }
     }
@@ -1637,9 +1598,6 @@ static uint8_t evaluate_calibrated_resize_segment(
 
   // Regime 2: Full-HD spatial-smoothness / MC synergy with Schmitt hysteresis
   // on mc_acr when holding prev_denom >= 10.
-  const double syn_low_acr =
-      select_hold(hold_d10, RESIZE_DYN_SYNERGY_HOLD_LOW_ACR,
-                  RESIZE_DYNAMIC_SUBGOP_LOW_ACR_MAX);
   const double syn_mid_acr =
       select_hold(hold_d10, RESIZE_DYN_SYNERGY_HOLD_MID_ACR,
                   RESIZE_DYNAMIC_SUBGOP_SYNERGY_ACR_MID);
@@ -1647,7 +1605,7 @@ static uint8_t evaluate_calibrated_resize_segment(
       have_mc && is_1080p && !is_uniform_noise &&
       qstep_ratio_sq > RESIZE_DYN_SYNERGY_MIN_QRAT_SQ &&
       (((mc_uni > RESIZE_DYNAMIC_SUBGOP_SYNERGY_UNI_MID &&
-         mc_acr > syn_low_acr &&
+         mc_acr > RESIZE_DYNAMIC_SUBGOP_LOW_ACR_MAX &&
          mc_nz < RESIZE_DYNAMIC_SUBGOP_SYNERGY_LOW_ACR_MAX_NZ * bds2) ||
         (mc_acr > syn_mid_acr &&
          mc_uni > RESIZE_DYNAMIC_SUBGOP_SYNERGY_UNI_MIN)) ||
@@ -1662,8 +1620,7 @@ static uint8_t evaluate_calibrated_resize_segment(
       have_mc ? seg_mc_thresh : ac_thresh_fallback;
   const int is_very_coarse_qp =
       (qstep_ratio_sq > RESIZE_DYNAMIC_SUBGOP_SYNERGY_HIGH_QRAT_SQ);
-  const int has_mid_uni =
-      (mc_uni > RESIZE_DYNAMIC_SUBGOP_SYNERGY_UNI_MID || is_flat_bg_active);
+  const int has_mid_uni = (mc_uni > RESIZE_DYNAMIC_SUBGOP_SYNERGY_UNI_MID);
   double syn_q_cap = is_very_coarse_qp
                          ? (has_mid_uni ? RESIZE_DYN_SYNERGY_QCAP_HIGH_UNI
                                         : RESIZE_DYN_SYNERGY_QCAP_HIGH_LOW_UNI)
@@ -1713,24 +1670,17 @@ static uint8_t evaluate_calibrated_resize_segment(
       RESIZE_DYN_SMOOTH_SYN_QCAP_MID, RESIZE_DYN_SMOOTH_SYN_QREF_MID,
       RESIZE_DYN_SMOOTH_SYN_MAX_MID
     };
-    const ResizeSynParams *sp = NULL;
-    if (is_low_acr_soft_1080) {
-      sp = is_very_coarse_qp ? &kLowAcrCoarse : &kLowAcrMid;
-    } else if (is_very_coarse_qp) {
-      sp = is_flat_bg_active ? &kFlatBgCoarse
-                             : ((rolloff < RESIZE_DYN_VERY_SMOOTH_ROLLOFF_MAX)
-                                    ? &kSmoothCoarse
-                                    : NULL);
-    } else {
-      sp = is_flat_bg_active ? &kFlatBgMid : &kSmoothMid;
-    }
-    if (sp != NULL) {
-      syn_max_denom = sp->max_denom;
-      seg_thresh *= sp->q_boost;
-      syn_q_cap = sp->q_cap;
-      syn_q_ref = sp->q_ref;
-      syn_max = sp->max_syn;
-    }
+    const ResizeSynParams *const sp =
+        is_low_acr_soft_1080
+            ? (is_very_coarse_qp ? &kLowAcrCoarse : &kLowAcrMid)
+            : (is_very_coarse_qp
+                   ? (is_flat_bg_active ? &kFlatBgCoarse : &kSmoothCoarse)
+                   : (is_flat_bg_active ? &kFlatBgMid : &kSmoothMid));
+    syn_max_denom = sp->max_denom;
+    seg_thresh *= sp->q_boost;
+    syn_q_cap = sp->q_cap;
+    syn_q_ref = sp->q_ref;
+    syn_max = sp->max_syn;
   }
 
   double content_ratio_arr[SCALE_NUMERATOR * 2 + 1] = { 0.0 };
@@ -1785,9 +1735,8 @@ static uint8_t evaluate_calibrated_resize_segment(
         d <= (is_low_qp_sub ? (SCALE_NUMERATOR + 2) : (SCALE_NUMERATOR + 4))) {
       q_thresh_d =
           AVMMAX(q_thresh_d, RESIZE_DYN_LOWQP_ISO_Q_MULT * base_thresh);
-      content_thresh_d = AVMMAX(
-          content_thresh_d, is_low_qp_sub ? RESIZE_DYN_LOWQP_ISO_MC_THRESH
-                                          : RESIZE_DYN_LOWQP_ISO_MID_MC_THRESH);
+      content_thresh_d =
+          AVMMAX(content_thresh_d, RESIZE_DYN_LOWQP_ISO_MID_MC_THRESH);
     } else if (is_low_qp_sub) {
       q_thresh_d = 0.0;
       content_thresh_d = 0.0;
@@ -1802,8 +1751,6 @@ static uint8_t evaluate_calibrated_resize_segment(
           rolloff < RESIZE_DYN_EXTREME_ACR_MID_ROLLOFF_MAX) {
         q_thresh_d =
             AVMMAX(q_thresh_d, RESIZE_DYN_EXTREME_ACR_MID_Q_MULT * base_thresh);
-        content_thresh_d =
-            AVMMAX(content_thresh_d, RESIZE_DYN_EXTREME_ACR_MID_MC_THRESH);
       }
       // Moderate-QP (q < QREF) high-res (>1080p) soft-optics active motion
       // (d <= 10), still guarded by background-safe bg_ratio < 1.0.
@@ -1887,24 +1834,16 @@ static uint8_t evaluate_calibrated_resize_segment(
   if (best_denom == SCALE_NUMERATOR + 1 &&
       (pel_ratio >= RESIZE_DYNAMIC_HIGHRES_PEL_RATIO ||
        (prev_denom != SCALE_NUMERATOR + 1 &&
-        mc_uni > RESIZE_DYNAMIC_SUBGOP_LOW_ACR_MIN_UNI &&
         content_ratio_arr[SCALE_NUMERATOR + 1] >=
-            RESIZE_DYNAMIC_SUBGOP_D9_MAX_CONTENT_RATIO &&
-        avg_ratio_arr[SCALE_NUMERATOR + 1] >=
-            RESIZE_DYNAMIC_SUBGOP_D9_MAX_Q_RATIO * base_thresh))) {
+            RESIZE_DYNAMIC_SUBGOP_D9_MAX_CONTENT_RATIO))) {
     best_denom = SCALE_NUMERATOR;
   }
 
   const double syn_kf_qnorm = is_very_coarse_qp
                                   ? RESIZE_DYN_SYNERGY_KF_MAX_Q_NORM_COARSE
                                   : RESIZE_DYN_SYNERGY_KF_MAX_Q_NORM;
-  double kf_q_thresh = ((pel_ratio <= 1.0 && allow_synergy && have_mc &&
-                         mc_acr < RESIZE_DYN_UNIFORM_NOISE_ACR_MAX &&
-                         best_denom <= syn_max_denom)
-                            ? syn_kf_qnorm
-                            : RESIZE_DYNAMIC_KF_COSCALE_MAX_Q_NORM) *
-                       base_thresh;
-  if (is_smooth_1080_syn || is_low_acr_soft_1080 ||
+  double kf_q_thresh = RESIZE_DYNAMIC_KF_COSCALE_MAX_Q_NORM * base_thresh;
+  if (is_smooth_1080_syn ||
       (high_acr_smooth && (is_very_coarse_qp || mc_uni < 0.30))) {
     kf_q_thresh = syn_kf_qnorm * seg_thresh;
   }
@@ -2282,13 +2221,10 @@ static int aniso_pair_passes_gates(int dh, int dv, double dist, double ratio,
          th->mc.acr > RESIZE_DYN_ANISO_LOWRES_TRANS_STRONG_ACR_MIN)
             ? RESIZE_DYN_ANISO_LOWRES_SYN_TRANS_QREF
             : RESIZE_DYN_ANISO_LOWRES_SYN_QREF;
-    const double lr_syn_max =
-        (th->qstep_ratio_sq > RESIZE_DYN_ANISO_COARSE_QRAT_SQ)
-            ? RESIZE_DYN_ANISO_LOWRES_SYN_MAX_COARSE
-            : RESIZE_DYN_ANISO_LOWRES_SYN_MAX_MID;
     eff_ct = compute_subgop_synergy_content_thresh(
         content_thresh_d, ratio, th->base_thresh,
-        RESIZE_DYN_ANISO_LOWRES_SYN_QCAP, lr_qref, lr_syn_max);
+        RESIZE_DYN_ANISO_LOWRES_SYN_QCAP, lr_qref,
+        RESIZE_DYN_ANISO_LOWRES_SYN_MAX_MID);
   }
   eff_ct *= content_thresh_mult;
   const double content_ratio = dist / th->mc_eff;
@@ -2410,30 +2346,24 @@ static void refine_subgop_anisotropic_hv(
   const int allow_syn_1d =
       (d_iso <= SCALE_NUMERATOR && th->qstep_ratio_sq >= 1.2 && is_lowres &&
        th->mc.p50 > 4.0 * th->bds2 && th->mc.nz > 30.0 * th->bds2 &&
-       ((th->mc.acr > 0.10 && aniso_ratio >= 1.80) ||
-        (is_trans &&
-         th->mc.acr > RESIZE_DYN_ANISO_LOWRES_TRANS_STRONG_ACR_MIN &&
-         aniso_ratio >= RESIZE_DYN_ANISO_LOWRES_TRANS_STRONG_RATIO)));
+       th->mc.acr > 0.10 && aniso_ratio >= 1.80);
 
   // Anisotropic temporal hold: keep (prev_ah, prev_av) steady across subgops
   // on the same soft axis within hold tolerance to preserve same-resolution
   // inter prediction.
   if (prev_was_aniso && ((prev_ah > prev_av) == h_is_softer) &&
       aniso_ratio >= RESIZE_DYN_ANISO_HOLD_RATIO_MULT * min_aniso) {
-    const int prev_d_eff = (int)rint(sqrt((double)prev_ah * (double)prev_av));
-    if (abs((int)d_iso - prev_d_eff) <= 2) {
-      double dist_p = 0.0, ratio_p = 0.0;
-      if (eval_subgop_aniso_pair(ctx, prev_ah, prev_av, p_start, p_end,
-                                 /*luma_only=*/0, &dist_p, &ratio_p) &&
-          aniso_pair_passes_gates(prev_ah, prev_av, dist_p, ratio_p, th,
-                                  RESIZE_DYN_ANISO_HOLD_GATE_MULT,
-                                  RESIZE_DYN_ANISO_HOLD_GATE_MULT,
-                                  allow_syn_1d)) {
-        *out_dh = prev_ah;
-        *out_dv = prev_av;
-        if (out_ratio_at_chosen != NULL) *out_ratio_at_chosen = ratio_p;
-        return;
-      }
+    double dist_p = 0.0, ratio_p = 0.0;
+    if (eval_subgop_aniso_pair(ctx, prev_ah, prev_av, p_start, p_end,
+                               /*luma_only=*/0, &dist_p, &ratio_p) &&
+        aniso_pair_passes_gates(prev_ah, prev_av, dist_p, ratio_p, th,
+                                RESIZE_DYN_ANISO_HOLD_GATE_MULT,
+                                RESIZE_DYN_ANISO_HOLD_GATE_MULT,
+                                allow_syn_1d)) {
+      *out_dh = prev_ah;
+      *out_dv = prev_av;
+      if (out_ratio_at_chosen != NULL) *out_ratio_at_chosen = ratio_p;
+      return;
     }
   }
 
@@ -2459,13 +2389,10 @@ static void refine_subgop_anisotropic_hv(
     }
     // Single-axis activation along softer axis: cap ds <= 14 (1.75x aspect),
     // and skip tiny 9x8 (11% pel reduction).
-    int max_d_soft = (is_coarse && aniso_ratio >= 2.8)
-                         ? (SCALE_NUMERATOR + 6)
-                         : ((aniso_ratio >= 2.2) ? (SCALE_NUMERATOR + 4)
-                                                 : (SCALE_NUMERATOR + 3));
-    if (is_lowres && is_trans) {
-      max_d_soft = AVMMIN(max_d_soft, SCALE_NUMERATOR + 2);
-    }
+    const int max_d_soft = (is_coarse && aniso_ratio >= 2.8)
+                               ? (SCALE_NUMERATOR + 6)
+                               : ((aniso_ratio >= 2.2) ? (SCALE_NUMERATOR + 4)
+                                                       : (SCALE_NUMERATOR + 3));
     search_single_axis_aniso(ctx, p_start, p_end, h_is_softer, max_d_soft, th,
                              /*is_lowqp=*/0, mid_gop_from_iso ? 0.88 : 1.0,
                              allow_syn_1d, out_dh, out_dv, out_ratio_at_chosen);
@@ -2474,11 +2401,6 @@ static void refine_subgop_anisotropic_hv(
 
   // Active isotropic refinement (d_iso in [9..15]).
   if (d_iso >= SCALE_NUMERATOR * 2 || iso_dist <= 1e-6) return;
-  if (th->qstep_ratio_sq < 1.0 && aniso_ratio < 4.0) return;
-  if (mid_gop_from_iso &&
-      aniso_ratio < RESIZE_DYN_ANISO_MID_GOP_ACTIVE_MIN_RATIO) {
-    return;
-  }
 
   // Populate 1D Luma distortion curves D_H[d] and D_V[d] for separable
   // water-filling candidate selection across 5 area bands.
@@ -2505,11 +2427,7 @@ static void refine_subgop_anisotropic_hv(
   if (iso_dec <= 1e-6) return;
   const double iso_eff = iso_dist / iso_dec;
   const int iso_area = (int)d_iso * (int)d_iso;
-  double max_ar_cap = is_trans ? ((aniso_ratio >= 5.0) ? 1.65 : 1.52)
-                               : ((aniso_ratio >= 3.0) ? 1.75 : 1.52);
-  if (th->is_extreme_mc) {
-    max_ar_cap = AVMMIN(max_ar_cap, 1.52);
-  }
+  const double max_ar_cap = 1.75;
 
   // Pick the best (lowest separable efficiency) candidate in 5 area bands.
   int b_dh[5] = { 0 }, b_dv[5] = { 0 };
@@ -2526,7 +2444,6 @@ static void refine_subgop_anisotropic_hv(
       if ((double)area <
           RESIZE_DYN_ANISO_MIN_AREA_FRAC * (double)iso_area - 1e-6)
         continue;
-      if (area < iso_area && d_iso >= SCALE_NUMERATOR + 6) continue;
       const double d_est = soft_1d[ds] + sharp_1d[dp];
       if (d_est >= 1e17) continue;
       const double dec = resize_dec_frac((double)area);
@@ -2583,24 +2500,12 @@ static void refine_subgop_anisotropic_hv(
       const double dec_hv = resize_dec_frac((double)area);
       const double eff_hv = dist_hv / dec_hv;
 
-      // Require distortion reduction whenever backing off the sharp axis
-      // (dp < d_iso); allow mild distortion rise only on pure soft-axis
-      // deepening (dp == d_iso, ds <= d_iso + 2, ar <= 1.35).
-      const int is_pure_deepen =
-          (dp == (int)d_iso && ds <= (int)d_iso + 2 && ar <= 1.35);
-      if (!is_pure_deepen &&
-          dist_hv > RESIZE_DYN_ANISO_MAX_DIST_MULT * iso_dist) {
-        continue;
-      }
+      // Require distortion reduction over isotropic before switching to an
+      // anisotropic pair, plus aspect-ratio-scaled efficiency margins.
+      if (dist_hv > RESIZE_DYN_ANISO_MAX_DIST_MULT * iso_dist) continue;
 
-      // Aspect-ratio-scaled efficiency margin (accounts for non-square 2D
-      // transform/intra/MV overhead, area backoff, and mid-GOP entry).
-      double eff_cap = RESIZE_DYN_ANISO_EFF_CAP_MILD;
-      if (ar > 1.55) {
-        eff_cap = RESIZE_DYN_ANISO_EFF_CAP_HIGH;
-      } else if (ar > 1.35) {
-        eff_cap = RESIZE_DYN_ANISO_EFF_CAP_MOD;
-      }
+      double eff_cap = (ar > 1.55) ? RESIZE_DYN_ANISO_EFF_CAP_HIGH
+                                   : RESIZE_DYN_ANISO_EFF_CAP_MILD;
       if (area < iso_area) {
         eff_cap = AVMMIN(eff_cap, RESIZE_DYN_ANISO_BACKOFF_EFF_CAP);
       }
@@ -2613,11 +2518,8 @@ static void refine_subgop_anisotropic_hv(
       }
       if (eff_hv > eff_cap * iso_eff) continue;
 
-      const double dec_bonus = AVMMAX(dec_hv - iso_dec, -0.15);
-      const double score =
-          eff_hv / (1.0 + RESIZE_DYN_ANISO_DEC_BONUS_WEIGHT * dec_bonus);
-      if (score < best_score) {
-        best_score = score;
+      if (eff_hv < best_score) {
+        best_score = eff_hv;
         best_h = dh;
         best_v = dv;
         best_ratio = ratio_hv;
@@ -2776,14 +2678,13 @@ static int try_subgop_half_split(const AV2_COMP *cpi,
 
 static int try_apply_d10_rolloff_floor(const ResizeSubgopEvalCtx *ctx,
                                        int max_eval_d, const uint8_t *d_eval,
-                                       const uint8_t *d_pruned,
-                                       double min_dist10, double eff_thr,
+                                       const uint8_t *d_pruned, double eff_thr,
                                        double roll_lim, ResizeSubgopScale *sc) {
   const uint8_t d_mid = (uint8_t)(SCALE_NUMERATOR + 2);
   double dist10 = 0.0, ratio10 = 0.0;
   if (!get_or_eval_subgop_iso_denom(ctx, d_mid, max_eval_d, d_eval, d_pruned,
                                     &dist10, &ratio10) ||
-      dist10 <= min_dist10 || ratio10 >= eff_thr) {
+      dist10 <= 1e-6 || ratio10 >= eff_thr) {
     return 0;
   }
   double dist12 = 0.0;
@@ -2861,13 +2762,8 @@ static void try_subgop_spatial_floor_fallbacks(
           hr_soft ? RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_ROLLOFF_ENTRY
                   : (hr_ext ? RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ROLLOFF_ENTRY
                             : RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_ENTRY);
-      const double roll_hold =
-          hr_soft ? RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_ROLLOFF_HOLD
-                  : (hr_ext ? RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ROLLOFF_HOLD
-                            : RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_HOLD);
-      if (try_apply_d10_rolloff_floor(
-              ctx, max_eval_d, d_eval, d_pruned, 1e-6, eff_thr,
-              select_hold(!is_hr_entry, roll_hold, roll_entry), sc)) {
+      if (try_apply_d10_rolloff_floor(ctx, max_eval_d, d_eval, d_pruned,
+                                      eff_thr, roll_entry, sc)) {
         return;
       }
     }
@@ -2900,9 +2796,8 @@ static void try_subgop_spatial_floor_fallbacks(
              : select_hold(!from_keyframe, RESIZE_DYN_LOWRES_SOFT_RATIO_HOLD,
                            RESIZE_DYN_LOWRES_SOFT_RATIO_ENTRY)) *
         ctx->base_thresh_pre;
-    try_apply_d10_rolloff_floor(ctx, max_eval_d, d_eval, d_pruned,
-                                RESIZE_DYN_LOWRES_SOFT_DIST10_MIN * bds2,
-                                thr_720, roll_lim, sc);
+    try_apply_d10_rolloff_floor(ctx, max_eval_d, d_eval, d_pruned, thr_720,
+                                roll_lim, sc);
   }
 }
 
@@ -2943,12 +2838,6 @@ static int try_subgop_deep_scale(
                                 ? RESIZE_DYN_DEEP_MIN_PELS_COARSE
                                 : RESIZE_DYN_DEEP_MIN_PELS_MID;
   const int grain_only_entry = (sc->d_l < SCALE_NUMERATOR * 2);
-  const double c_thr_deep = (full_thresh->base_content_thresh > 0.0
-                                 ? full_thresh->base_content_thresh
-                                 : RESIZE_DYNAMIC_SUBGOP_MC_THRESH);
-  const double base_cr_cap =
-      AVMMIN(AVMMAX(c_thr_deep, RESIZE_DYN_DEEP_BASE_CR_MIN),
-             RESIZE_DYN_DEEP_BASE_CR_MAX);
   const double inv_q2_0 =
       compute_mean_inv_q2(ctx->grp_qindex, ctx->ord, ctx->total_valid_frames,
                           /*qp_off=*/0, ctx->max_qp, ctx->bit_depth, ctx->bds);
@@ -3000,10 +2889,9 @@ static int try_subgop_deep_scale(
 
     const int base_pass = !grain_only_entry &&
                           m_step < RESIZE_DYN_DEEP_MARGINAL_RD_MAX &&
-                          cr_d < base_cr_cap && bg_d < 1.0;
+                          cr_d < RESIZE_DYN_DEEP_BASE_CR_MAX && bg_d < 1.0;
     const int grain_1080_pass = !grain_only_entry && ctx->have_mc &&
                                 ctx->pel_ratio <= 1.0 &&
-                                sharp_ratio < RESIZE_DYN_DEEP_GRAIN_SHARP_MAX &&
                                 cr_d < RESIZE_DYN_DEEP_GRAIN_LOW_CR_MAX &&
                                 m_step < RESIZE_DYN_DEEP_GRAIN_RD_MAX_1080;
     const int grain_4k_pass =
