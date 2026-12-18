@@ -1576,6 +1576,21 @@ struct CommonModeInfoParams {
    */
   MB_MODE_INFO *mi_alloc;
   /*!
+   * Per-element generation stamps for lazy zero-initialization of 'mi_alloc'
+   * in the encoder (NULL in the decoder). When 'mi_alloc_gen_id != 0', an
+   * entry at 'mi_alloc[idx]' is zeroed on first access in the current frame
+   * if 'mi_alloc_gen[idx] != mi_alloc_gen_id'.
+   */
+  uint16_t *mi_alloc_gen;
+  /*!
+   * Current frame generation id for 'mi_alloc_gen' (0 disables lazy zeroing).
+   */
+  uint16_t mi_alloc_gen_id;
+  /*!
+   * Whether 'mi_alloc_gen' should be allocated for lazy 'mi_alloc' reset.
+   */
+  bool use_lazy_mi_alloc;
+  /*!
    * An array of SUBMB_INFO structs for every 'mi_alloc_bsize' sized block
    * in the frame.
    */
@@ -1603,10 +1618,6 @@ struct CommonModeInfoParams {
    * - Some pointers can be NULL (for example, for blocks outside visible area).
    */
   MB_MODE_INFO **mi_grid_base;
-  /*!
-   * Grid of pointers to 4x4 SUBMB_INFO structs allocated in 'mi_alloc_sub'.
-   */
-  SUBMB_INFO **submi_grid_base;
   /*!
    * Number of allocated elements in 'mi_grid_base' (and 'tx_type_map' also).
    */
@@ -4227,33 +4238,28 @@ static INLINE int get_alloc_mi_idx(const CommonModeInfoParams *const mi_params,
   return mi_alloc_row * mi_params->mi_alloc_stride + mi_alloc_col;
 }
 
+static INLINE MB_MODE_INFO *get_mi_alloc_entry(
+    const CommonModeInfoParams *const mi_params, int mi_alloc_idx) {
+  MB_MODE_INFO *const mi = &mi_params->mi_alloc[mi_alloc_idx];
+  if (mi_params->mi_alloc_gen_id != 0 &&
+      mi_params->mi_alloc_gen[mi_alloc_idx] != mi_params->mi_alloc_gen_id) {
+    memset(mi, 0, sizeof(*mi));
+    mi_params->mi_alloc_gen[mi_alloc_idx] = mi_params->mi_alloc_gen_id;
+  }
+  return mi;
+}
+
 // For this partition block, set pointers in mi_params->mi_grid_base and xd->mi.
 static INLINE void set_mi_offsets(const CommonModeInfoParams *const mi_params,
-                                  MACROBLOCKD *const xd, int mi_row, int mi_col,
-                                  int x_inside_boundary,
-                                  int y_inside_boundary) {
+                                  MACROBLOCKD *const xd, int mi_row,
+                                  int mi_col) {
   // 'mi_grid_base' should point to appropriate memory in 'mi'.
   const int mi_grid_idx = get_mi_grid_idx(mi_params, mi_row, mi_col);
   const int mi_alloc_idx = get_alloc_mi_idx(mi_params, mi_row, mi_col);
-  mi_params->mi_grid_base[mi_grid_idx] = &mi_params->mi_alloc[mi_alloc_idx];
+  mi_params->mi_grid_base[mi_grid_idx] =
+      get_mi_alloc_entry(mi_params, mi_alloc_idx);
   // 'xd->mi' should point to an offset in 'mi_grid_base';
   xd->mi = mi_params->mi_grid_base + mi_grid_idx;
-  mi_params->submi_grid_base[mi_grid_idx] =
-      &mi_params->mi_alloc_sub[mi_alloc_idx];
-  xd->submi = mi_params->submi_grid_base + mi_grid_idx;
-  // Point the other units of the block to their entries, as
-  // get_alloc_mi_idx() locates them. The first unit is set above.
-  const int mi_alloc_size_1dl = mi_size_wide_log2[mi_params->mi_alloc_bsize];
-  for (int y = 0; y < y_inside_boundary; y++) {
-    SUBMB_INFO *const alloc_row =
-        mi_params->mi_alloc_sub +
-        ((mi_row + y) >> mi_alloc_size_1dl) * mi_params->mi_alloc_stride;
-    for (int x = 0; x < x_inside_boundary; x++) {
-      if (x == 0 && y == 0) continue;
-      xd->submi[y * mi_params->mi_stride + x] =
-          alloc_row + ((mi_col + x) >> mi_alloc_size_1dl);
-    }
-  }
   // 'xd->tx_type_map' should point to an offset in 'mi_params->tx_type_map'.
   if (xd->tree_type != CHROMA_PART) {
     xd->tx_type_map = mi_params->tx_type_map + mi_grid_idx;
@@ -4274,7 +4280,8 @@ static INLINE void set_blk_offsets(const CommonModeInfoParams *const mi_params,
       get_mi_grid_idx(mi_params, mi_row + blk_row, mi_col + blk_col);
   const int mi_alloc_idx =
       get_alloc_mi_idx(mi_params, mi_row + blk_row, mi_col + blk_col);
-  mi_params->mi_grid_base[mi_grid_idx] = &mi_params->mi_alloc[mi_alloc_idx];
+  mi_params->mi_grid_base[mi_grid_idx] =
+      get_mi_alloc_entry(mi_params, mi_alloc_idx);
   // 'xd->mi' should point to an offset in 'mi_grid_base';
   xd->mi[mi_params->mi_stride * blk_row + blk_col] =
       mi_params->mi_grid_base[mi_grid_idx];
@@ -4325,7 +4332,7 @@ static INLINE void av2_reset_refmv_bank(const AV2_COMMON *const cm,
       if (cm->bridge_frame_info.is_bridge_frame) {
         const int mi_alloc_idx = get_alloc_mi_idx(
             mi_params, sb_mi_row - 1, sb_mi_col + col_aligned_to_8x8);
-        candidate = &mi_params->mi_alloc[mi_alloc_idx];
+        candidate = get_mi_alloc_entry(mi_params, mi_alloc_idx);
       } else {
         candidate = mi_params->mi_grid_base[mi_grid_idx];
       }

@@ -1368,7 +1368,7 @@ static AVM_INLINE void bridge_frame_decode_partition(
     const int mi_grid_idx = get_mi_grid_idx(&cm->mi_params, mi_row, mi_col);
     const int mi_alloc_idx = get_alloc_mi_idx(&cm->mi_params, mi_row, mi_col);
     cm->mi_params.mi_grid_base[mi_grid_idx] =
-        &cm->mi_params.mi_alloc[mi_alloc_idx];
+        get_mi_alloc_entry(&cm->mi_params, mi_alloc_idx);
     // 'xd->mi' should point to an offset in 'mi_grid_base';
     xd->mi = cm->mi_params.mi_grid_base + mi_grid_idx;
     xd->mi[0]->sb_type[xd->tree_type == CHROMA_PART] = bsize;
@@ -1537,6 +1537,39 @@ static AVM_INLINE void bridge_frame_decode_partition_sb(
       (is_intra_sdp_enabled ? xd->sbi->ptree_root[1] : NULL));
 }
 
+static AVM_INLINE void reset_sb_mi_grid(
+    const CommonModeInfoParams *const mi_params, BLOCK_SIZE sb_size, int mi_row,
+    int mi_col) {
+  const int sb_size_mi = mi_size_wide[sb_size];
+  const int mi_stride = mi_params->mi_stride;
+  MB_MODE_INFO **row_ptr =
+      mi_params->mi_grid_base + get_mi_grid_idx(mi_params, mi_row, mi_col);
+  for (int r = 0; r < sb_size_mi; ++r, row_ptr += mi_stride) {
+    memset(row_ptr, 0, sb_size_mi * sizeof(*row_ptr));
+  }
+}
+
+static AVM_INLINE void reset_sb_mi_grid_border(
+    const CommonModeInfoParams *const mi_params, BLOCK_SIZE sb_size, int mi_row,
+    int mi_col) {
+  const int sb_size_mi = mi_size_wide[sb_size];
+  const int x_inside = AVMMIN(sb_size_mi, mi_params->mi_cols - mi_col);
+  const int y_inside = AVMMIN(sb_size_mi, mi_params->mi_rows - mi_row);
+  if (x_inside == sb_size_mi && y_inside == sb_size_mi) return;
+  const int mi_stride = mi_params->mi_stride;
+  MB_MODE_INFO **row_ptr =
+      mi_params->mi_grid_base + get_mi_grid_idx(mi_params, mi_row, mi_col);
+  if (x_inside < sb_size_mi) {
+    const int x_rem = sb_size_mi - x_inside;
+    for (int r = 0; r < y_inside; ++r) {
+      memset(row_ptr + r * mi_stride + x_inside, 0, x_rem * sizeof(*row_ptr));
+    }
+  }
+  for (int r = y_inside; r < sb_size_mi; ++r) {
+    memset(row_ptr + r * mi_stride, 0, sb_size_mi * sizeof(*row_ptr));
+  }
+}
+
 /*!\brief Encode a superblock row by breaking it into superblocks
  *
  * \ingroup partition_search
@@ -1647,6 +1680,7 @@ static AVM_INLINE void encode_sb_row(AV2_COMP *cpi, ThreadData *td,
     // support SB let it go to RD but restrict
     assert(xd->sbi->sb_active_mode == cur_sb_active_mode);
     if (cm->bridge_frame_info.is_bridge_frame) {
+      reset_sb_mi_grid(&cm->mi_params, sb_size, mi_row, mi_col);
       CHROMA_REF_INFO chroma_ref_info;
       av2_reset_ptree_in_sbi(xd->sbi, xd->tree_type);
       xd->sbi->ptree_root[av2_get_sdp_idx(xd->tree_type)]->partition =
@@ -1678,6 +1712,7 @@ static AVM_INLINE void encode_sb_row(AV2_COMP *cpi, ThreadData *td,
     } else
       // use for lpf only, use causal restriction only
       if (cm->bru.enabled && (cur_sb_active_mode != BRU_ACTIVE_SB)) {
+        reset_sb_mi_grid_border(&cm->mi_params, sb_size, mi_row, mi_col);
         CHROMA_REF_INFO chroma_ref_info;
         // xd->sbi->ptree_root[av2_get_sdp_idx(xd->tree_type)]
         av2_reset_ptree_in_sbi(xd->sbi, xd->tree_type);
@@ -1714,6 +1749,7 @@ static AVM_INLINE void encode_sb_row(AV2_COMP *cpi, ThreadData *td,
         av2_reset_entropy_context(xd, cm->seq_params.sb_size,
                                   av2_num_planes(cm));
       } else {
+        reset_sb_mi_grid(&cm->mi_params, sb_size, mi_row, mi_col);
         // Encode the superblock. The TIP unit memo lives for this superblock
         // only; bridge frames and inactive BRU superblocks build no TIP units.
         x->tip_unit_hooks =
@@ -2525,14 +2561,9 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
   const DELTAQ_MODE deltaq_mode = oxcf->q_cfg.deltaq_mode;
   int i;
 
-  // Whole-frame BRU skip frames emit no tile payload and run no in-loop
-  // filters; skip the full-frame mode-info and tx_skip memset in non-RD mode.
-  if (!(cpi->sf.rt_sf.use_nonrd_pickmode && cm->bru.enabled &&
-        cm->bru.frame_inactive_flag)) {
-    mi_params->setup_mi(mi_params);
-  }
+  mi_params->setup_mi(mi_params);
 
-  set_mi_offsets(mi_params, xd, 0, 0, 0, 0);
+  set_mi_offsets(mi_params, xd, 0, 0);
 
   av2_zero(*td->counts);
   av2_zero(rdc->comp_pred_diff);
@@ -2644,10 +2675,6 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
   av2_frame_init_quantizer(cpi);
   av2_initialize_rd_consts(cpi);
   av2_set_sad_per_bit(cpi, &x->mv_costs, quant_params->base_qindex);
-
-  if (!cpi->sf.rt_sf.use_nonrd_pickmode) {
-    av2_reset_txk_skip_array(cm);
-  }
 
   init_encode_frame_mb_context(cpi);
   set_default_interp_skip_flags(cm, &cpi->interp_search_flags);

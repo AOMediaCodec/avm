@@ -1672,6 +1672,7 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
   CommonModeInfoParams *const mi_params = &cm->mi_params;
   mi_params->free_mi = enc_free_mi;
   mi_params->setup_mi = enc_setup_mi;
+  mi_params->use_lazy_mi_alloc = true;
   mi_params->set_mb_mi =
       is_stat_generation_stage(cpi)
           ? stat_stage_set_mb_mi
