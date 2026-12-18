@@ -346,6 +346,17 @@ if(BUILD_SHARED_LIBS)
   target_sources(avm_static PRIVATE $<TARGET_OBJECTS:lanczos_resample>)
 endif()
 
+if(HAVE_SSE2)
+  set(AVM_IMAGE_INTRIN_SSE2 "${AVM_ROOT}/avm/src/x86/avm_image_sse2.c")
+  add_intrinsics_object_library("-msse2" "sse2" "avm_image"
+                                "AVM_IMAGE_INTRIN_SSE2")
+endif()
+if(HAVE_AVX2)
+  set(AVM_IMAGE_INTRIN_AVX2 "${AVM_ROOT}/avm/src/x86/avm_image_avx2.c")
+  add_intrinsics_object_library("-mavx2" "avx2" "avm_image"
+                                "AVM_IMAGE_INTRIN_AVX2")
+endif()
+
 # Setup dependencies.
 setup_avm_dsp_targets()
 setup_avm_mem_targets()

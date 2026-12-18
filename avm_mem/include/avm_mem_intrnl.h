@@ -13,7 +13,14 @@
 #ifndef AVM_AVM_MEM_INCLUDE_AVM_MEM_INTRNL_H_
 #define AVM_AVM_MEM_INCLUDE_AVM_MEM_INTRNL_H_
 
+#include <string.h>
+
+#include "avm/avm_integer.h"
 #include "config/avm_config.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #define ADDRESS_STORAGE_SIZE sizeof(size_t)
 
@@ -25,6 +32,42 @@
 #else
 #define DEFAULT_ALIGNMENT (2 * sizeof(void *)) /* NOLINT */
 #endif
+#endif
+
+static AVM_INLINE void avm_memset16_small(uint8_t *dst, uint16_t v,
+                                          size_t length) {
+  if (length >= 4) {
+    const uint32_t v32 = (uint32_t)v | ((uint32_t)v << 16);
+    const uint64_t v64 = (uint64_t)v32 | ((uint64_t)v32 << 32);
+    memcpy(dst, &v64, sizeof(v64));
+    if (length > 4) {
+      memcpy(dst + (length - 4) * sizeof(uint16_t), &v64, sizeof(v64));
+    }
+    return;
+  }
+  if (length >= 2) {
+    const uint32_t v32 = (uint32_t)v | ((uint32_t)v << 16);
+    memcpy(dst, &v32, sizeof(v32));
+    if (length == 3) {
+      memcpy(dst + 2 * sizeof(uint16_t), &v, sizeof(v));
+    }
+    return;
+  }
+  if (length == 1) {
+    memcpy(dst, &v, sizeof(v));
+  }
+}
+
+void *avm_memset16_c(void *dest, int val, size_t length);
+#if HAVE_SSE2
+void *avm_memset16_sse2(void *dest, int val, size_t length);
+#endif
+#if HAVE_AVX2
+void *avm_memset16_avx2(void *dest, int val, size_t length);
+#endif
+
+#ifdef __cplusplus
+}  // extern "C"
 #endif
 
 #endif  // AVM_AVM_MEM_INCLUDE_AVM_MEM_INTRNL_H_
