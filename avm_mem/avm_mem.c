@@ -17,6 +17,11 @@
 #include "include/avm_mem_intrnl.h"
 #include "avm/avm_integer.h"
 
+#if CONFIG_RUNTIME_CPU_DETECT && (HAVE_SSE2 || HAVE_AVX2)
+#include "avm_ports/avm_once.h"
+#include "avm_ports/x86.h"
+#endif
+
 #if defined(AVM_MAX_ALLOCABLE_MEMORY)
 // Returns 0 in case of overflow of nmemb * size.
 static int check_size_argument_overflow(uint64_t nmemb, uint64_t size) {
@@ -77,16 +82,63 @@ void avm_free(void *memblk) {
   }
 }
 
-void *avm_memset16(void *dest, int val, size_t length) {
-  size_t i;
-  uint16_t *dest16 = (uint16_t *)dest;
-  for (i = 0; i < length; i++) *dest16++ = val;
+void *avm_memset16_c(void *dest, int val, size_t length) {
+  uint8_t *dst = (uint8_t *)dest;
+  const uint16_t v = (uint16_t)val;
+  for (size_t i = 0; i < length; i++) {
+    memcpy(dst + i * sizeof(v), &v, sizeof(v));
+  }
   return dest;
 }
 
+#if CONFIG_RUNTIME_CPU_DETECT && (HAVE_SSE2 || HAVE_AVX2)
+typedef void *(*avm_memset16_fn_t)(void *dest, int val, size_t length);
+
+static avm_memset16_fn_t g_memset16_fn = NULL;
+
+static void init_memset16_fn(void) {
+  const int caps = x86_simd_caps();
+  avm_memset16_fn_t fn = avm_memset16_c;
+#if HAVE_SSE2
+  if (caps & HAS_SSE2) fn = avm_memset16_sse2;
+#endif
+#if HAVE_AVX2
+  if (caps & HAS_AVX2) fn = avm_memset16_avx2;
+#endif
+#if defined(__GNUC__) || defined(__clang__)
+  __atomic_store_n(&g_memset16_fn, fn, __ATOMIC_RELEASE);
+#else
+  g_memset16_fn = fn;
+#endif
+}
+
+static AVM_INLINE avm_memset16_fn_t get_memset16_fn(void) {
+#if defined(__GNUC__) || defined(__clang__)
+  avm_memset16_fn_t fn = __atomic_load_n(&g_memset16_fn, __ATOMIC_ACQUIRE);
+  if (!fn) {
+    avm_once(init_memset16_fn);
+    fn = __atomic_load_n(&g_memset16_fn, __ATOMIC_ACQUIRE);
+  }
+  return fn;
+#else
+  avm_once(init_memset16_fn);
+  return g_memset16_fn;
+#endif
+}
+#endif  // CONFIG_RUNTIME_CPU_DETECT && (HAVE_SSE2 || HAVE_AVX2)
+
+void *avm_memset16(void *dest, int val, size_t length) {
+#if CONFIG_RUNTIME_CPU_DETECT && (HAVE_SSE2 || HAVE_AVX2)
+  return get_memset16_fn()(dest, val, length);
+#elif HAVE_AVX2
+  return avm_memset16_avx2(dest, val, length);
+#elif HAVE_SSE2
+  return avm_memset16_sse2(dest, val, length);
+#else
+  return avm_memset16_c(dest, val, length);
+#endif
+}
+
 void *avm_memset_int16(void *dest, int16_t val, size_t length) {
-  size_t i;
-  int16_t *dest16 = (int16_t *)dest;
-  for (i = 0; i < length; i++) *dest16++ = val;
-  return dest;
+  return avm_memset16(dest, (uint16_t)val, length);
 }
