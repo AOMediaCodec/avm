@@ -411,6 +411,13 @@ void av2_block_yrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
   const bool use_fused_8bit_hadamard =
       (use_fused && primary_tx_type == DCT_DCT && xd->bd == 8);
   const bool use_known_sse_skip = (single_tu && xd->bd == 8 && known_sse >= 0);
+  // Camera content with DCT + trellis coding has lower bits-per-SATD than the
+  // Hadamard 4x estimate; keep 4x for screen content.
+  const int64_t satd_rate_mult =
+      (cpi->oxcf.tune_cfg.content != AVM_CONTENT_SCREEN &&
+       !cpi->common.features.allow_screen_content_tools)
+          ? 3
+          : 4;
 
   DECLARE_ALIGNED(32, tran_low_t, coeff_buf[32 * 32]);
 
@@ -518,7 +525,7 @@ void av2_block_yrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
             return;
           }
           const int64_t partial_rate64 =
-              ((int64_t)total_satd << (2 + AV2_PROB_COST_SHIFT)) +
+              (((int64_t)total_satd * satd_rate_mult) << AV2_PROB_COST_SHIFT) +
               ((int64_t)eob_cost << AV2_PROB_COST_SHIFT);
           const int partial_rate =
               (int)AVMMIN(partial_rate64, (int64_t)INT_MAX >> 2);
@@ -544,10 +551,20 @@ void av2_block_yrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
     *skippable = 1;
   } else {
     const int64_t block_rate =
-        ((int64_t)total_satd << (2 + AV2_PROB_COST_SHIFT)) +
+        (((int64_t)total_satd * satd_rate_mult) << AV2_PROB_COST_SHIFT) +
         ((int64_t)eob_cost << AV2_PROB_COST_SHIFT);
     const int coeff_rate = (int)AVMMIN(block_rate, (int64_t)INT_MAX >> 2);
-    if (RDCOST(x->rdmult, coeff_rate, total_dist) >=
+    // On camera frames, keep 3x SATD for ranking coded candidates, but use a
+    // stricter 3.5x skip check so marginal blocks stay skipped instead of
+    // activating trellis and CDEF across large regions.
+    int skip_rate = coeff_rate;
+    if (satd_rate_mult < 4) {
+      const int64_t skip_satd = ((int64_t)total_satd * 7) >> 1;
+      const int64_t skip_block_rate = (skip_satd + eob_cost)
+                                      << AV2_PROB_COST_SHIFT;
+      skip_rate = (int)AVMMIN(skip_block_rate, (int64_t)INT_MAX >> 2);
+    }
+    if (RDCOST(x->rdmult, skip_rate, total_dist) >=
         RDCOST(x->rdmult, 0, total_sse)) {
       rd_stats->dist = total_sse;
       rd_stats->rate = 0;
