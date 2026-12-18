@@ -1686,6 +1686,10 @@ typedef struct macroblock {
   //! non-RD pickmode (0: off, 1: static low-SAD candidate, 2: exact zero-SAD
   //! YUV match).
   int force_zeromv_skip_for_sb_nonrd;
+  //! True when non-RD inter pickmode already placed the winning luma
+  //! prediction in xd->plane[AVM_PLANE_Y].dst so encode_superblock() can skip
+  //! rebuilding plane 0.
+  uint8_t reuse_inter_pred_y;
   //! SSE of the current predictor.
   unsigned int pred_sse[SINGLE_REF_FRAMES];
   //! Luma SSE (8-bit 1x scale) of the inter mode picked by non-RD mode search.

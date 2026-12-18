@@ -296,7 +296,8 @@ static void block_yrd_tu_unfused(const struct macroblock_plane *p,
 void av2_block_yrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
                          int *skippable, BLOCK_SIZE bsize, TX_SIZE tx_size,
                          PRIMARY_TX_TYPE primary_tx_type, int base_rate,
-                         int64_t rd_thresh, int64_t known_sse) {
+                         int64_t rd_thresh, int64_t known_sse,
+                         bool reuse_src_diff) {
   MACROBLOCKD *const xd = &x->e_mbd;
   const MB_MODE_INFO *const mbmi = xd->mi[0];
   struct macroblock_plane *const p = &x->plane[AVM_PLANE_Y];
@@ -382,8 +383,10 @@ void av2_block_yrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
   }
 
   int16_t *const src_diff = p->src_diff;
-  avm_highbd_subtract_block(bh, bw, src_diff, bw, p->src.buf, p->src.stride,
-                            pd->dst.buf, pd->dst.stride, xd->bd);
+  if (!reuse_src_diff) {
+    avm_highbd_subtract_block(bh, bw, src_diff, bw, p->src.buf, p->src.stride,
+                              pd->dst.buf, pd->dst.stride, xd->bd);
+  }
 
   const int step_w = max_tx_w;
   const int step_h = max_tx_h;
@@ -569,5 +572,5 @@ void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
                    PRIMARY_TX_TYPE primary_tx_type) {
   av2_block_yrd_nonrd(cpi, x, rd_stats, skippable, bsize, tx_size,
                       primary_tx_type, /*base_rate=*/0, /*rd_thresh=*/INT64_MAX,
-                      /*known_sse=*/-1);
+                      /*known_sse=*/-1, /*reuse_src_diff=*/false);
 }
