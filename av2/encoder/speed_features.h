@@ -1158,6 +1158,11 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // 1: on
   int disable_bawp;
 
+  // Disable frame-level BAWP on non-boosted frames.
+  // 0: off
+  // 1: on
+  int disable_bawp_non_boosted;
+
   // Limit the maximum number of reference MVs searched based on block area for
   // larger blocks (32x64 / 64x32 / 64x64 and above). Not applied on boosted
   // frames (key/golden/arf).
@@ -1512,6 +1517,11 @@ typedef struct LOOP_FILTER_SPEED_FEATURES {
 
   // Disable loop restoration filter
   int disable_lr_filter;
+
+  // Disable loop-filter sub-PU at frame level.
+  // 0: off
+  // 1: on
+  int disable_lf_sub_pu;
 
   // Number of refinement steps for WIENER_NONSEP tool
   int wienerns_refine_iters;

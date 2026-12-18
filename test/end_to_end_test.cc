@@ -30,7 +30,7 @@ const unsigned int kFramerate = 50;
 const unsigned int kFrames = 10;
 const int kBitrate = 500;
 const int kQp = 130;
-// List of psnr thresholds for speed settings 0-7 and 5 encoding modes
+// List of psnr thresholds for speed settings 0-8 and 5 encoding modes
 const double kPsnrThreshold[][5] = {
 // Note:
 // AV2 HBD average PSNR is slightly lower than AV2.
@@ -43,11 +43,13 @@ const double kPsnrThreshold[][5] = {
   { 31.0, 36.0, 36.0, 36.0, 36.0 }, { 31.0, 35.0, 35.0, 35.0, 35.0 },
   { 31.0, 34.0, 34.0, 34.0, 34.0 }, { 31.0, 33.0, 33.0, 33.0, 33.0 },
   { 31.0, 32.0, 32.0, 32.0, 32.0 }, { 30.0, 31.0, 31.0, 31.0, 31.0 },
+  { 29.0, 30.0, 30.0, 30.0, 30.0 },
 #else
   { 36.0, 37.0, 37.0, 37.0, 37.0 }, { 35.0, 36.0, 36.0, 36.0, 36.0 },
   { 35.0, 36.0, 36.0, 36.0, 36.0 }, { 34.0, 35.0, 35.0, 35.0, 35.0 },
   { 33.0, 34.0, 34.0, 34.0, 34.0 }, { 32.0, 33.0, 33.0, 33.0, 33.0 },
   { 31.0, 32.0, 32.0, 32.0, 32.0 }, { 30.0, 31.0, 31.0, 31.0, 31.0 },
+  { 29.0, 30.0, 30.0, 30.0, 30.0 },
 #endif  // CONFIG_AV2_ENCODER
 };
 
@@ -96,8 +98,8 @@ const libavm_test::TestMode kEncodingModeVectors[] = {
 };
 
 // Speed settings tested. 2, 4 and 6 are the presets that used to be 1, 3 and
-// 5; 1 is the new tuned speed 1 and 7 is the new top speed.
-const int kCpuUsedVectors[] = { 1, 2, 4, 6, 7 };
+// 5; 1 is the new tuned speed 1 and 8 is the new top GOOD speed.
+const int kCpuUsedVectors[] = { 1, 2, 4, 6, 7, 8 };
 
 int is_extension_y4m(const char *filename) {
   const char *dot = strrchr(filename, '.');
@@ -235,4 +237,17 @@ AV2_INSTANTIATE_TEST_SUITE(EndToEndSpeed1Test,
                            ::testing::Values(kEncodingModeVectors[1]),
                            ::testing::Values(kTestVectors[0]),  // 420 8-bit
                            ::testing::Values(1), ::testing::Values(AVM_VBR));
+
+// Exercise GOOD-mode speed 8 end-to-end encode/decode in the small tests.
+class EndToEndSpeed8Test : public EndToEndTest {};
+
+TEST_P(EndToEndSpeed8Test, EndtoEndPSNRTest) { DoTest(); }
+
+AV2_INSTANTIATE_TEST_SUITE(EndToEndSpeed8Test,
+                           ::testing::ValuesIn(kEncodingModeVectors),
+                           ::testing::Values(kTestVectors[0],  // 8-bit 4:2:0
+                                             kTestVectors[3]   // 10-bit 4:2:0
+                                             ),
+                           ::testing::Values(8),
+                           ::testing::Values(AVM_Q, AVM_VBR));
 }  // namespace
