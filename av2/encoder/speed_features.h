@@ -1480,6 +1480,8 @@ typedef struct WINNER_MODE_SPEED_FEATURES {
   //    tx partitions in winner mode
   // 3: same as 2, but intra blocks evaluate only TX_PARTITION_NONE in rough
   //    mode
+  // 4: same as 3, and inter blocks also evaluate only TX_PARTITION_NONE in
+  //    rough mode, deferring allowed tx splits to winner mode
   int disable_multiway_tx_part_in_rough_mode;
 
   // Flag used to control the winner mode processing for use transform
