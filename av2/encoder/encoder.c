@@ -1654,7 +1654,8 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
   av2_zero(*cpi);
   // Unknown until the first level-1 or level-2 frame is coded
   // (sf->inter_sf.prune_bawp_by_gop_usage).
-  cpi->bawp_gop_usage[0] = cpi->bawp_gop_usage[1] = -1.0;
+  cpi->bawp_gop_usage[0] = -1.0;
+  cpi->bawp_gop_usage[1] = -1.0;
 
   // The jmp_buf is valid only for the duration of the function that calls
   // setjmp(). Therefore, this function must reset the 'setjmp' field to 0
@@ -1765,10 +1766,9 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
   }
 
   if (cpi->b_calculate_consistency) {
-    CHECK_MEM_ERROR(
-        cm, cpi->ssim_vars,
-        avm_malloc(sizeof(*cpi->ssim_vars) * 4 * cpi->common.mi_params.mi_rows *
-                   cpi->common.mi_params.mi_cols));
+    CHECK_MEM_ERROR(cm, cpi->ssim_vars,
+                    avm_malloc(sizeof(*cpi->ssim_vars) * 4 *
+                               mi_params->mi_rows * mi_params->mi_cols));
     cpi->worst_consistency = 100.0;
   }
 #endif
@@ -1797,10 +1797,10 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
       const size_t packet_sz = sizeof(FIRSTPASS_STATS);
       const int packets = (int)(oxcf->twopass_stats_in.sz / packet_sz);
 
-      cpi->twopass.stats_buf_ctx->stats_in_start = oxcf->twopass_stats_in.buf;
-      cpi->twopass.stats_in = cpi->twopass.stats_buf_ctx->stats_in_start;
-      cpi->twopass.stats_buf_ctx->stats_in_end =
-          &cpi->twopass.stats_buf_ctx->stats_in_start[packets - 1];
+      twopass->stats_buf_ctx->stats_in_start = oxcf->twopass_stats_in.buf;
+      twopass->stats_in = twopass->stats_buf_ctx->stats_in_start;
+      twopass->stats_buf_ctx->stats_in_end =
+          &twopass->stats_buf_ctx->stats_in_start[packets - 1];
       av2_init_second_pass(cpi);
     } else {
       av2_init_single_pass_lap(cpi);
