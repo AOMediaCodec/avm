@@ -1090,6 +1090,7 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   //    from the current frame as the other.
   // 2: level 1, and also skip NEAR_NEWMV_OPTFLOW, NEW_NEARMV_OPTFLOW and
   //    JOINT_NEWMV_OPTFLOW (rarely chosen at high speeds).
+  // 3: skip all OPFL modes.
   int prune_opfl;
   // Enable warp inter intra in winner mode.
   int enable_warp_inter_intra_in_winner;
@@ -1200,7 +1201,7 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // the block has a valid mode.
   // 0: off.
   // 1: never skips single-reference NEWMV.
-  // 2, 3: thresholds from low to high (more candidates skipped).
+  // 2-5: thresholds from low to high (more candidates skipped).
   int inter_cand_gate_level;
 } INTER_MODE_SPEED_FEATURES;
 
@@ -1517,6 +1518,17 @@ typedef struct LOOP_FILTER_SPEED_FEATURES {
 
   // Disable loop restoration filter
   int disable_lr_filter;
+
+  // Disable loop restoration filter at frame level without changing
+  // sequence-level enable_restoration.
+  // 0: off
+  // 1: on
+  int disable_lr_frame;
+
+  // Disable CCSO search and filtering at frame level.
+  // 0: off
+  // 1: on
+  int disable_ccso_frame;
 
   // Disable loop-filter sub-PU at frame level.
   // 0: off
