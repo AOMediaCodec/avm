@@ -1,3 +1,5 @@
+text avm_alpha_information_parse
+text avm_alpha_information_write
 text avm_codec_build_config
 text avm_codec_control
 text avm_codec_destroy
