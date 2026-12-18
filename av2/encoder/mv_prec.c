@@ -244,12 +244,6 @@ static AVM_INLINE void keep_vq_one_mv_stat(
   const AV2_COMMON *cm = &cpi->common;
   const int use_hp = pb_mv_precision > MV_PRECISION_QTR_PEL;
   const int is_adaptive_mvd = enable_adaptive_mvd_resolution(cm, mbmi);
-  const int pb_mv_precision_ctx =
-      av2_get_pb_mv_precision_down_context(&cpi->common, xd);
-  avm_cdf_prob *pb_mv_precision_cdf =
-      xd->tile_ctx
-          ->pb_mv_precision_cdf[pb_mv_precision_ctx]
-                               [max_mv_precision - MV_PRECISION_HALF_PEL];
 
   MV low_prec_ref_mv = *ref_mv;
   if (!is_adaptive_mvd && pb_mv_precision < MV_PRECISION_HALF_PEL)
@@ -277,6 +271,12 @@ static AVM_INLINE void keep_vq_one_mv_stat(
           &av2_mv_precision_sets[mbmi->mb_precision_set];
       int down = av2_get_pb_mv_precision_index(mbmi);
       int nsymbs = precision_def->num_precisions - 1;
+      const int pb_mv_precision_ctx =
+          av2_get_pb_mv_precision_down_context(&cpi->common, xd);
+      avm_cdf_prob *pb_mv_precision_cdf =
+          xd->tile_ctx
+              ->pb_mv_precision_cdf[pb_mv_precision_ctx]
+                                   [max_mv_precision - MV_PRECISION_HALF_PEL];
       flex_mv_rate += get_symbol_cost(pb_mv_precision_cdf, down);
       update_cdf(pb_mv_precision_cdf, down, nsymbs);
     }
@@ -301,8 +301,32 @@ static AVM_INLINE void keep_vq_one_mv_stat(
   }
 }
 
-static AVM_INLINE void collect_mv_stats_b(MV_STATS *mv_stats,
-                                          const AV2_COMP *cpi, int mi_row,
+static AVM_INLINE void set_mv_stats_spatial_neighbors(const AV2_COMMON *cm,
+                                                      MACROBLOCKD *xd,
+                                                      const TileInfo *tile_info,
+                                                      int mi_row, int mi_col,
+                                                      BLOCK_SIZE bsize) {
+  const CommonModeInfoParams *const mi_params = &cm->mi_params;
+  const int bw = mi_size_wide[bsize];
+  const int bh = mi_size_high[bsize];
+
+  xd->mi = mi_params->mi_grid_base + mi_row * mi_params->mi_stride + mi_col;
+  xd->mi_stride = mi_params->mi_stride;
+  xd->mi_row = mi_row;
+  xd->mi_col = mi_col;
+  xd->up_available = (mi_row > tile_info->mi_row_start);
+  xd->left_available = (mi_col > tile_info->mi_col_start);
+  xd->above_mbmi = xd->up_available ? xd->mi[-xd->mi_stride] : NULL;
+  xd->left_mbmi = xd->left_available ? xd->mi[-1] : NULL;
+  xd->above_right_mbmi =
+      xd->up_available ? xd->mi[-xd->mi_stride + bw - 1] : NULL;
+  xd->bottom_left_mbmi =
+      xd->left_available ? xd->mi[-1 + xd->mi_stride * (bh - 1)] : NULL;
+  fetch_spatial_neighbors(xd, cm->mib_size);
+}
+
+static AVM_INLINE void collect_mv_stats_b(MV_STATS *mv_stats, AV2_COMP *cpi,
+                                          const TileInfo *tile_info, int mi_row,
                                           int mi_col) {
   const AV2_COMMON *cm = &cpi->common;
   const CommonModeInfoParams *const mi_params = &cm->mi_params;
@@ -333,6 +357,11 @@ static AVM_INLINE void collect_mv_stats_b(MV_STATS *mv_stats,
       is_pb_mv_precision_active(cm, mbmi, mbmi->sb_type[PLANE_TYPE_Y]);
   MvSubpelPrecision pb_mv_precision = mbmi->pb_mv_precision;
   const int most_probable_pb_mv_precision = mbmi->most_probable_pb_mv_precision;
+
+  if (allow_pb_mv_precision) {
+    set_mv_stats_spatial_neighbors(cm, &cpi->td.mb.e_mbd, tile_info, mi_row,
+                                   mi_col, mbmi->sb_type[PLANE_TYPE_Y]);
+  }
 
   if (mode == NEWMV || mode == WARP_NEWMV || mode == NEW_NEWMV_OPTFLOW ||
       mode == NEW_NEWMV) {
@@ -386,9 +415,10 @@ static AVM_INLINE void collect_mv_stats_b(MV_STATS *mv_stats,
 }
 
 // Split block
-static AVM_INLINE void collect_mv_stats_sb(MV_STATS *mv_stats,
-                                           const AV2_COMP *cpi, int mi_row,
-                                           int mi_col, BLOCK_SIZE bsize,
+static AVM_INLINE void collect_mv_stats_sb(MV_STATS *mv_stats, AV2_COMP *cpi,
+                                           const TileInfo *tile_info,
+                                           int mi_row, int mi_col,
+                                           BLOCK_SIZE bsize,
                                            PARTITION_TREE *ptree) {
   assert(bsize < BLOCK_SIZES_ALL);
   const AV2_COMMON *cm = &cpi->common;
@@ -398,7 +428,7 @@ static AVM_INLINE void collect_mv_stats_sb(MV_STATS *mv_stats,
   const PARTITION_TYPE partition = ptree->partition;
 
   if (partition == PARTITION_NONE) {
-    collect_mv_stats_b(mv_stats, cpi, mi_row, mi_col);
+    collect_mv_stats_b(mv_stats, cpi, tile_info, mi_row, mi_col);
   } else {
     BLOCK_SIZE sub_sizes[4];
     int mi_rows[4], mi_cols[4];
@@ -406,14 +436,14 @@ static AVM_INLINE void collect_mv_stats_sb(MV_STATS *mv_stats,
                                   mi_rows, mi_cols);
     const int num_subblocks = get_subblock_count(partition);
     for (int sub_idx = 0; sub_idx < num_subblocks; ++sub_idx) {
-      collect_mv_stats_sb(mv_stats, cpi, mi_rows[sub_idx], mi_cols[sub_idx],
-                          sub_sizes[sub_idx], ptree->sub_tree[sub_idx]);
+      collect_mv_stats_sb(mv_stats, cpi, tile_info, mi_rows[sub_idx],
+                          mi_cols[sub_idx], sub_sizes[sub_idx],
+                          ptree->sub_tree[sub_idx]);
     }
   }
 }
 
-static AVM_INLINE void collect_mv_stats_tile(MV_STATS *mv_stats,
-                                             const AV2_COMP *cpi,
+static AVM_INLINE void collect_mv_stats_tile(MV_STATS *mv_stats, AV2_COMP *cpi,
                                              const TileInfo *tile_info) {
   const AV2_COMMON *cm = &cpi->common;
   const int mi_row_start = tile_info->mi_row_start;
@@ -425,7 +455,7 @@ static AVM_INLINE void collect_mv_stats_tile(MV_STATS *mv_stats,
   for (int mi_row = mi_row_start; mi_row < mi_row_end; mi_row += sb_size_mi) {
     for (int mi_col = mi_col_start; mi_col < mi_col_end; mi_col += sb_size_mi) {
       const SB_INFO *sb_info = av2_get_sb_info(cm, mi_row, mi_col);
-      collect_mv_stats_sb(mv_stats, cpi, mi_row, mi_col, sb_size,
+      collect_mv_stats_sb(mv_stats, cpi, tile_info, mi_row, mi_col, sb_size,
                           sb_info->ptree_root[0]);
     }
   }
