@@ -366,7 +366,7 @@ static int get_twopass_worst_quality(AV2_COMP *cpi, const double av_frame_err,
   }
 }
 
-#define SR_DIFF_PART 0.0015
+#define SR_DIFF_PART 0.0038
 #define MOTION_AMP_PART 0.003
 #define INTRA_PART 0.005
 #define DEFAULT_DECAY_LIMIT 0.75
@@ -393,8 +393,9 @@ static double get_sr_decay_rate(const FRAME_INFO *frame_info,
 
   if ((sr_diff > LOW_SR_DIFF_TRHESH)) {
     sr_diff = AVMMIN(sr_diff, SR_DIFF_MAX);
-    sr_decay = 1.0 - (SR_DIFF_PART * sr_diff) -
-               (MOTION_AMP_PART * motion_amplitude_factor) -
+    // First-pass mvr_abs/mvc_abs are stored in Q3 (1/8-pel) units.
+    const double mv_amp = motion_amplitude_factor / 8.0;
+    sr_decay = 1.0 - (SR_DIFF_PART * sr_diff) - (MOTION_AMP_PART * mv_amp) -
                (INTRA_PART * modified_pcnt_intra);
   }
   return AVMMAX(sr_decay, AVMMIN(DEFAULT_DECAY_LIMIT, modified_pct_inter));
@@ -640,7 +641,8 @@ static double calc_frame_boost(const RATE_CONTROL *rc,
 static double calc_kf_frame_boost(const RATE_CONTROL *rc,
                                   const FRAME_INFO *frame_info,
                                   const FIRSTPASS_STATS *this_frame,
-                                  double *sr_accumulator, double max_boost) {
+                                  double *sr_accumulator, double max_boost,
+                                  int weight_sr_by_motion) {
   double frame_boost;
   const double lq = av2_convert_qindex_to_q(rc->avg_frame_qindex[INTER_FRAME],
                                             frame_info->bit_depth);
@@ -660,7 +662,14 @@ static double calc_kf_frame_boost(const RATE_CONTROL *rc,
   // Update the accumulator for second ref error difference.
   // This is intended to give an indication of how much the coded error is
   // increasing over time.
-  *sr_accumulator += (this_frame->sr_coded_error - this_frame->coded_error);
+  const double sr_delta = this_frame->sr_coded_error - this_frame->coded_error;
+  if (weight_sr_by_motion && sr_delta > 0.0) {
+    const double non_static_frac = fclamp(
+        1.0 - (this_frame->pcnt_inter - this_frame->pcnt_motion), 0.0, 1.0);
+    *sr_accumulator += sr_delta * non_static_frac;
+  } else {
+    *sr_accumulator += sr_delta;
+  }
   *sr_accumulator = AVMMAX(0.0, *sr_accumulator);
 
   // Q correction and scaling
@@ -1014,6 +1023,23 @@ static void allocate_gf_group_bits(GF_GROUP *gf_group, int64_t gf_group_bits,
   gf_group->bit_allocation[gf_group_size] = 0;
 }
 
+// Returns the median of the first n (at most 256) values in vals.
+static double median_of(const double *vals, int n) {
+  if (n <= 0) return 0.0;
+  double sorted[256];
+  const int m = AVMMIN(n, 256);
+  for (int k = 0; k < m; ++k) {
+    const double v = vals[k];
+    int j = k;
+    while (j > 0 && sorted[j - 1] > v) {
+      sorted[j] = sorted[j - 1];
+      --j;
+    }
+    sorted[j] = v;
+  }
+  return (m & 1) ? sorted[m / 2] : 0.5 * (sorted[m / 2 - 1] + sorted[m / 2]);
+}
+
 // Returns true if KF group and GF group both are almost completely static.
 static INLINE int is_almost_static(double gf_zero_motion, int kf_zero_motion,
                                    int is_lap_enabled) {
@@ -1029,10 +1055,151 @@ static INLINE int is_almost_static(double gf_zero_motion, int kf_zero_motion,
   }
 }
 
+// Returns 1 when a >=360p 2-pass VBR sub-GOP starts a continuous
+// static-background section with active small-area foreground motion (e.g.
+// cursor/presenter/tabletop hands) and low second-ref drift across both the
+// 32-frame window and full remaining keyframe section, so sub-GOPs can extend
+// to 32 frames without hurting slide transitions or sudden action/lyric cuts.
+static INLINE int is_cont_static_bg_subgop(const AV2_COMP *cpi,
+                                           const FIRSTPASS_STATS *start_pos,
+                                           int cur_start) {
+  const RATE_CONTROL *const rc = &cpi->rc;
+  const TWO_PASS *const twopass = &cpi->twopass;
+  if (cpi->oxcf.rc_cfg.mode != AVM_VBR || cpi->lap_enabled ||
+      cpi->oxcf.gf_cfg.lag_in_frames < MAX_GF_INTERVAL ||
+      AVMMIN(cpi->common.width, cpi->common.height) < 360 ||
+      cpi->oxcf.input_cfg.init_framerate < 20.0 || start_pos == NULL ||
+      twopass->stats_buf_ctx == NULL ||
+      twopass->stats_buf_ctx->stats_in_end == NULL) {
+    return 0;
+  }
+  const FIRSTPASS_STATS *const win_start = start_pos + cur_start;
+  if (win_start < twopass->stats_buf_ctx->stats_in_start ||
+      win_start >= twopass->stats_buf_ctx->stats_in_end) {
+    return 0;
+  }
+  const int rem_kf = rc->frames_to_key - 1 - cur_start;
+  const int avail = (int)(twopass->stats_buf_ctx->stats_in_end - win_start);
+  const int max_n = AVMMIN(rem_kf, avail);
+  const int win_n = AVMMIN(MAX_GF_INTERVAL, max_n);
+  if (win_n < 16) return 0;
+  double min_pi = 1.0, min_zm = 1.0, sum_zm = 0.0;
+  double sum_sr_ratio = 0.0, sum_tr_ratio = 0.0, max_sr_ie = 0.0, sum_cie = 0.0;
+  int active_pm = 0;
+  for (int k = 0; k < win_n; ++k) {
+    const FIRSTPASS_STATS *const s = &win_start[k];
+    const double rzm = s->pcnt_inter - s->pcnt_motion;
+    const double ce = AVMMAX(1.0, s->coded_error);
+    if (s->pcnt_inter < min_pi) min_pi = s->pcnt_inter;
+    if (rzm < min_zm) min_zm = rzm;
+    sum_zm += rzm;
+    sum_sr_ratio += s->sr_coded_error / ce;
+    sum_tr_ratio += s->tr_coded_error / ce;
+    const double inv_ie = 1.0 / AVMMAX(1.0, s->intra_error);
+    const double sr_ie = s->sr_coded_error * inv_ie;
+    if (sr_ie > max_sr_ie) max_sr_ie = sr_ie;
+    sum_cie += s->coded_error * inv_ie;
+    if (s->pcnt_motion > 0.001) ++active_pm;
+  }
+  if (min_pi < 0.85 || min_zm < 0.80 || sum_zm < (double)win_n * 0.945 ||
+      active_pm < 4 || max_sr_ie >= 0.65 ||
+      sum_tr_ratio >= (double)win_n * 1.65) {
+    return 0;
+  }
+  const int kf_n = AVMMIN(max_n, 250);
+  double kf_min_pi = min_pi, kf_min_zm = min_zm, kf_sum_zm = sum_zm;
+  double kf_sum_sr_ratio = sum_sr_ratio, kf_max_sr_ie = max_sr_ie;
+  double kf_sum_cie = sum_cie;
+  for (int k = win_n; k < kf_n; ++k) {
+    const FIRSTPASS_STATS *const s = &win_start[k];
+    const double rzm = s->pcnt_inter - s->pcnt_motion;
+    if (s->pcnt_inter < kf_min_pi) kf_min_pi = s->pcnt_inter;
+    if (rzm < kf_min_zm) kf_min_zm = rzm;
+    kf_sum_zm += rzm;
+    kf_sum_sr_ratio += s->sr_coded_error / AVMMAX(1.0, s->coded_error);
+    const double inv_ie = 1.0 / AVMMAX(1.0, s->intra_error);
+    const double sr_ie = s->sr_coded_error * inv_ie;
+    if (sr_ie > kf_max_sr_ie) kf_max_sr_ie = sr_ie;
+    kf_sum_cie += s->coded_error * inv_ie;
+  }
+  return (kf_min_pi >= 0.70 && kf_min_zm >= 0.65 &&
+          kf_sum_zm >= (double)kf_n * 0.955 &&
+          kf_sum_sr_ratio < (double)kf_n * 2.0 && kf_max_sr_ie < 0.65 &&
+          kf_sum_cie < (double)kf_n * 0.048);
+}
+
+// Returns 1 when a 360p-720p 2-pass sub-GOP window of up to 32 frames has
+// steady non-trivial localized foreground motion (active-area pcnt_motion in
+// [0.0015, 0.085], high MV variance separating talking-head/demo motion from
+// uniform camera pan, low third-reference drift and coding error, and no
+// abrupt slide-flip error spikes), so one 32-frame ARF pyramid can replace two
+// 16-frame pyramids without hurting 1080p, lyric cards, camera pans, or slide
+// transitions.
+static INLINE int is_low_motion_subgop(const AV2_COMP *cpi,
+                                       const FIRSTPASS_STATS *start_pos,
+                                       int cur_start) {
+  const RATE_CONTROL *const rc = &cpi->rc;
+  const TWO_PASS *const twopass = &cpi->twopass;
+  const int min_dim = AVMMIN(cpi->common.width, cpi->common.height);
+  if (cpi->lap_enabled || cpi->oxcf.gf_cfg.lag_in_frames < MAX_GF_INTERVAL ||
+      min_dim < 360 || min_dim > 720 ||
+      cpi->oxcf.input_cfg.init_framerate < 20.0 || start_pos == NULL ||
+      twopass->stats_buf_ctx == NULL ||
+      twopass->stats_buf_ctx->stats_in_end == NULL) {
+    return 0;
+  }
+  const FIRSTPASS_STATS *const win_start = start_pos + cur_start;
+  if (win_start < twopass->stats_buf_ctx->stats_in_start ||
+      win_start >= twopass->stats_buf_ctx->stats_in_end) {
+    return 0;
+  }
+  const int rem_kf = rc->frames_to_key - 1 - cur_start;
+  const int avail = (int)(twopass->stats_buf_ctx->stats_in_end - win_start);
+  const int win_n = AVMMIN(MAX_GF_INTERVAL, AVMMIN(rem_kf, avail));
+  if (win_n < 24) return 0;
+  double sum_pm = 0.0, max_pm = 0.0, sum_sr_ratio = 0.0, sum_tr_ratio = 0.0;
+  double sum_cie = 0.0, sum_mvrv = 0.0, sum_mvcv = 0.0;
+  double sum_skip = 0.0, sum_izr = 0.0, max_err = 0.0;
+  double errs[MAX_GF_INTERVAL];
+  int low_pi = 0;
+  for (int k = 0; k < win_n; ++k) {
+    const FIRSTPASS_STATS *const s = &win_start[k];
+    const double ce = AVMMAX(1.0, s->coded_error);
+    sum_pm += s->pcnt_motion;
+    max_pm = AVMMAX(max_pm, s->pcnt_motion);
+    sum_sr_ratio += s->sr_coded_error / ce;
+    sum_tr_ratio += s->tr_coded_error / ce;
+    sum_cie += s->coded_error / AVMMAX(1.0, s->intra_error);
+    sum_mvrv += s->MVrv;
+    sum_mvcv += s->MVcv;
+    sum_skip += s->intra_skip_pct;
+    sum_izr += s->inactive_zone_rows;
+    if (s->pcnt_inter < 0.85) ++low_pi;
+    errs[k] = s->coded_error;
+    if (s->coded_error > max_err) max_err = s->coded_error;
+  }
+  const double mb_rows = (double)AVMMAX(1, cpi->common.mi_params.mb_rows);
+  const double inact =
+      fclamp(sum_skip / win_n + (sum_izr * 2.0) / (win_n * mb_rows), 0.0, 0.85);
+  const double act_pm = (sum_pm / win_n) / (1.0 - inact);
+  if (sum_pm > 0.065 * win_n || act_pm < 0.0015 || act_pm > 0.085 ||
+      max_pm > 0.25 || low_pi > 1 || sum_sr_ratio > 1.6 * win_n ||
+      sum_tr_ratio > 1.50 * win_n || sum_cie > 0.065 * win_n ||
+      sum_mvcv < 500.0 * win_n || (sum_mvrv + sum_mvcv) < 1500.0 * win_n) {
+    return 0;
+  }
+  const double med = median_of(errs, win_n);
+  if (med > 0.0 && max_err > 20.0 * med) return 0;
+  int spikes = 0;
+  for (int k = 0; k < win_n; ++k) spikes += (errs[k] > 3.0 * med);
+  return spikes <= 2;
+}
+
 #define ARF_ABS_ZOOM_THRESH 4.4
 static INLINE int detect_gf_cut(AV2_COMP *cpi, int frame_index, int cur_start,
                                 int flash_detected, int active_max_gf_interval,
                                 int active_min_gf_interval,
+                                const FIRSTPASS_STATS *start_pos,
                                 GF_GROUP_STATS *gf_stats) {
   RATE_CONTROL *const rc = &cpi->rc;
   TWO_PASS *const twopass = &cpi->twopass;
@@ -1061,9 +1228,15 @@ static INLINE int detect_gf_cut(AV2_COMP *cpi, int frame_index, int cur_start,
     return 1;
   }
 
-  // If almost totally static, we will not use the the max GF length later,
-  // so we can continue for more frames.
+  const int static_subgop_extend =
+      (!cpi->lap_enabled && cpi->oxcf.input_cfg.init_framerate >= 20.0 &&
+       (frame_index - cur_start) <= MAX_GF_INTERVAL &&
+       (gf_stats->zero_motion_accumulator >= 0.985 ||
+        (gf_stats->zero_motion_accumulator >= 0.75 &&
+         is_cont_static_bg_subgop(cpi, start_pos, cur_start)) ||
+        is_low_motion_subgop(cpi, start_pos, cur_start)));
   if (((frame_index - cur_start) >= active_max_gf_interval + 1) &&
+      !static_subgop_extend &&
       !is_almost_static(gf_stats->zero_motion_accumulator,
                         twopass->kf_zeromotion_pct, cpi->lap_enabled)) {
     return 1;
@@ -1387,12 +1560,21 @@ static void calculate_gf_length(AV2_COMP *cpi, int max_gop_length,
       // curr_frame_type == KEY_FRAME, which is the only frame in subgop,
       // then gf-interval will account for KEY_FRAME.
       if (is_keyframe_subgop) cut_pos[count_cuts] = cut_pos[count_cuts] - 1;
-      cut_pos[count_cuts] = AVMMIN(cut_pos[count_cuts], active_max_gf_interval);
+      const int max_tail_len =
+          (!cpi->lap_enabled && cpi->oxcf.input_cfg.init_framerate >= 20.0 &&
+           (gf_stats.zero_motion_accumulator >= 0.985 ||
+            (gf_stats.zero_motion_accumulator >= 0.75 &&
+             is_cont_static_bg_subgop(cpi, start_pos, cur_start)) ||
+            is_low_motion_subgop(cpi, start_pos, cur_start)))
+              ? AVMMIN(MAX_GF_INTERVAL, rc->static_scene_max_gf_interval)
+              : active_max_gf_interval;
+      cut_pos[count_cuts] =
+          AVMMIN(cut_pos[count_cuts], cur_start + max_tail_len);
       count_cuts++;
       break;
     }
 
-    if (i == (cpi->oxcf.gf_cfg.lag_in_frames - 1) &&
+    if ((i - cur_start) == (cpi->oxcf.gf_cfg.lag_in_frames - 1) &&
         (cpi->oxcf.gf_cfg.lag_in_frames >= MIN_GF_INTERVAL)) {
       // Enforce lag in frames
       cut_here = 1;
@@ -1417,7 +1599,26 @@ static void calculate_gf_length(AV2_COMP *cpi, int max_gop_length,
 
       cut_here = detect_gf_cut(cpi, i, cur_start, flash_detected,
                                active_max_gf_interval, active_min_gf_interval,
-                               &gf_stats);
+                               start_pos, &gf_stats);
+      if (!cut_here && !cpi->lap_enabled && !flash_detected &&
+          (i - cur_start) >= active_min_gf_interval &&
+          (rc->frames_to_key - i) >= active_min_gf_interval &&
+          (twopass->stats_in - 2) >= twopass->stats_buf_ctx->stats_in_start &&
+          twopass->stats_in < twopass->stats_buf_ctx->stats_in_end) {
+        const FIRSTPASS_STATS *prev_s = twopass->stats_in - 2;
+        const FIRSTPASS_STATS *after_s = twopass->stats_in;
+        if (next_frame.pcnt_inter < 0.70 &&
+            next_frame.coded_error > prev_s->coded_error * 4.0 &&
+            next_frame.coded_error > next_frame.intra_error * 0.45 &&
+            next_frame.coded_error > after_s->coded_error * 3.0 &&
+            after_s->sr_coded_error > after_s->coded_error * 2.0 &&
+            after_s->pcnt_inter >= 0.90 &&
+            after_s->coded_error < after_s->intra_error * 0.15 &&
+            after_s->intra_error >= next_frame.intra_error * 0.5 &&
+            after_s->intra_error <= next_frame.intra_error * 2.0) {
+          cut_here = 2;
+        }
+      }
     }
     if (cut_here) {
       cur_last = i - 1;  // the current last frame in the gf group
@@ -1434,7 +1635,7 @@ static void calculate_gf_length(AV2_COMP *cpi, int max_gop_length,
         }
       }
       // only try shrinking if interval smaller than active_max_gf_interval
-      if (cur_last - cur_start <= active_max_gf_interval) {
+      if (cut_here != 2 && cur_last - cur_start <= active_max_gf_interval) {
         // determine in the current decided gop the higher and lower errs
         int n;
         double ratio;
@@ -1448,7 +1649,7 @@ static void calculate_gf_length(AV2_COMP *cpi, int max_gop_length,
         int after_pad =
             AVMMIN(MAX_PAD_GF_CHECK, rc->frames_to_key - cur_last - 1);
         for (n = cur_start - before_pad; n <= cur_last + after_pad; n++) {
-          if (start_pos + n - 1 > twopass->stats_buf_ctx->stats_in_end) {
+          if (start_pos + n - 1 >= twopass->stats_buf_ctx->stats_in_end) {
             after_pad = n - cur_last - 1;
             assert(after_pad >= 0);
             break;
@@ -2191,11 +2392,29 @@ static int test_candidate_kf(TWO_PASS *twopass,
     }
   }
 
+  // Reject 1-frame flash/strobe returns where the preceding bright frame
+  // already predicted cleanly from GOLDEN_FRAME before returning to dark scene.
+  if (last_frame->pcnt_second_ref >= 0.45 &&
+      last_frame->sr_coded_error < last_frame->coded_error * 0.25 &&
+      last_frame->intra_error > this_frame->intra_error * 2.5 &&
+      (twopass->stats_in - 3) >= twopass->stats_buf_ctx->stats_in_start &&
+      last_frame->intra_error > (twopass->stats_in - 3)->intra_error * 2.0) {
+    return 0;
+  }
+
   // Does the frame satisfy the primary criteria of a key frame?
   // See above for an explanation of the test criteria.
   // If so, then examine how well it predicts subsequent frames.
+  const int this_second_ref_ok =
+      (this_frame->pcnt_second_ref < second_ref_usage_thresh) ||
+      (this_frame->pcnt_inter < 0.50 &&
+       this_frame->coded_error > this_frame->intra_error * 0.80 &&
+       this_frame->sr_coded_error >= this_frame->coded_error * 0.95 &&
+       next_frame->pcnt_second_ref < 0.02 &&
+       next_frame->intra_error > next_frame->coded_error * 5.0 &&
+       this_frame->coded_error > next_frame->coded_error * 4.0);
   if (IMPLIES(rc_mode == AVM_Q, frame_count_so_far >= 3) &&
-      (this_frame->pcnt_second_ref < second_ref_usage_thresh) &&
+      this_second_ref_ok &&
       (next_frame->pcnt_second_ref < second_ref_usage_thresh) &&
       ((this_frame->pcnt_inter < VERY_LOW_INTER_THRESH) ||
        ((pcnt_intra > MIN_INTRA_LEVEL) &&
@@ -2525,7 +2744,8 @@ static int calc_avg_stats(AV2_COMP *cpi, FIRSTPASS_STATS *avg_frame_stat) {
 
 static double get_kf_boost_score(AV2_COMP *cpi, double kf_raw_err,
                                  double *zero_motion_accumulator,
-                                 double *sr_accumulator, int use_avg_stat) {
+                                 double *sr_accumulator,
+                                 int *leading_static_frames, int use_avg_stat) {
   RATE_CONTROL *const rc = &cpi->rc;
   TWO_PASS *const twopass = &cpi->twopass;
   FRAME_INFO *const frame_info = &cpi->frame_info;
@@ -2539,6 +2759,100 @@ static double get_kf_boost_score(AV2_COMP *cpi, double kf_raw_err,
                    KF_MAX_FRAME_BOOST)
           : KF_MAX_FRAME_BOOST;
 
+  int static_run_active = (leading_static_frames != NULL && !use_avg_stat);
+  if (leading_static_frames != NULL) *leading_static_frames = 0;
+
+  double extra_static_boost = 0.0;
+  int is_cont_static_bg_kf = 0;
+  int allow_cont_static_extra_kf = 0;
+  if (cpi->oxcf.rc_cfg.mode == AVM_VBR && !use_avg_stat &&
+      AVMMIN(cpi->common.width, cpi->common.height) >= 360 &&
+      twopass->stats_in < twopass->stats_buf_ctx->stats_in_end) {
+    const int max_scan = AVMMAX(rc->max_gf_interval, MAX_GF_INTERVAL) * 2 + 1;
+    const int req_scan = AVMMIN(rc->frames_to_key - 1, max_scan);
+    const int avail =
+        (int)(twopass->stats_buf_ctx->stats_in_end - twopass->stats_in);
+    const int scan_n = AVMMIN(req_scan, avail);
+    if (scan_n >= 16) {
+      double min_pi = 1.0, min_zm = 1.0, sum_zm = 0.0, sum_pm = 0.0;
+      double sum_sr_ratio = 0.0, sum_tr_ratio = 0.0, max_sr_ie = 0.0,
+             sum_cie = 0.0;
+      double sum_izr = 0.0, sum_mvcv = 0.0, sum_mvrv = 0.0;
+      double sum_mvr = 0.0, sum_mvc = 0.0, sum_av_mvr = 0.0, sum_av_mvc = 0.0;
+      double sum_mvr_16 = 0.0;
+      for (int k = 0; k < scan_n; ++k) {
+        const FIRSTPASS_STATS *const s = &twopass->stats_in[k];
+        const double rzm = s->pcnt_inter - s->pcnt_motion;
+        const double ce = AVMMAX(1.0, s->coded_error);
+        if (s->pcnt_inter < min_pi) min_pi = s->pcnt_inter;
+        if (rzm < min_zm) min_zm = rzm;
+        sum_zm += rzm;
+        sum_pm += s->pcnt_motion;
+        sum_sr_ratio += s->sr_coded_error / ce;
+        sum_tr_ratio += s->tr_coded_error / ce;
+        const double inv_ie = 1.0 / AVMMAX(1.0, s->intra_error);
+        const double sr_ie = s->sr_coded_error * inv_ie;
+        if (sr_ie > max_sr_ie) max_sr_ie = sr_ie;
+        sum_cie += s->coded_error * inv_ie;
+        sum_izr += s->inactive_zone_rows;
+        sum_mvcv += s->MVcv;
+        sum_mvrv += s->MVrv;
+        sum_mvr += s->MVr;
+        sum_mvc += s->MVc;
+        sum_av_mvr += s->mvr_abs;
+        sum_av_mvc += s->mvc_abs;
+        if (k < 16) sum_mvr_16 += s->MVr;
+      }
+      // Require low third-reference error growth (or <20fps / non-panning
+      // high-variance or low-MV scenes) so panning/zooming backgrounds stay
+      // 16f.
+      const int high_var_nonpan = (sum_mvcv >= (double)scan_n * 5000.0 &&
+                                   fabs(sum_mvr) < 0.35 * sum_av_mvr &&
+                                   fabs(sum_mvc) < 0.35 * sum_av_mvc);
+      const int low_mv_nonpan =
+          (sum_mvrv < (double)scan_n * 200.0 &&
+           sum_mvcv < (double)scan_n * 300.0 &&
+           fabs(sum_mvr) <= (double)scan_n * 3.5 &&
+           fabs(sum_mvc) <= (double)scan_n * 3.5 &&
+           sum_av_mvr <= (double)scan_n * 10.0 &&
+           sum_av_mvc <= (double)scan_n * 10.0 && fabs(sum_mvr_16) <= 64.0);
+      const int kf_tr_ok =
+          (cpi->oxcf.input_cfg.init_framerate < 20.0) ||
+          (sum_tr_ratio < (double)scan_n * 1.65) ||
+          (sum_izr > 0.0 && sum_mvcv >= (double)scan_n * 1500.0) ||
+          high_var_nonpan || low_mv_nonpan;
+      if (kf_tr_ok && min_pi >= 0.85 && min_zm >= 0.70 &&
+          sum_zm >= (double)scan_n * 0.945 &&
+          sum_pm >= (double)scan_n * 0.002) {
+        is_cont_static_bg_kf = 1;
+        if (cpi->oxcf.gf_cfg.lag_in_frames >= MAX_GF_INTERVAL &&
+            sum_sr_ratio < (double)scan_n * 2.5 && max_sr_ie < 0.70) {
+          const int full_n = AVMMIN(AVMMIN(rc->frames_to_key - 1, avail), 250);
+          double f_min_pi = min_pi, f_min_zm = min_zm, f_sum_zm = sum_zm;
+          double f_sum_sr = sum_sr_ratio, f_max_srie = max_sr_ie;
+          double f_sum_cie = sum_cie;
+          for (int k = scan_n; k < full_n; ++k) {
+            const FIRSTPASS_STATS *const s = &twopass->stats_in[k];
+            const double rzm = s->pcnt_inter - s->pcnt_motion;
+            if (s->pcnt_inter < f_min_pi) f_min_pi = s->pcnt_inter;
+            if (rzm < f_min_zm) f_min_zm = rzm;
+            f_sum_zm += rzm;
+            f_sum_sr += s->sr_coded_error / AVMMAX(1.0, s->coded_error);
+            const double inv_ie = 1.0 / AVMMAX(1.0, s->intra_error);
+            const double sr_ie = s->sr_coded_error * inv_ie;
+            if (sr_ie > f_max_srie) f_max_srie = sr_ie;
+            f_sum_cie += s->coded_error * inv_ie;
+          }
+          if (f_min_pi >= 0.70 && f_min_zm >= 0.65 &&
+              f_sum_zm >= (double)full_n * 0.955 &&
+              f_sum_sr < (double)full_n * 2.5 && f_max_srie < 0.70 &&
+              f_sum_cie < (double)full_n * 0.048) {
+            allow_cont_static_extra_kf = 1;
+          }
+        }
+      }
+    }
+  }
   // Calculate the average using available number of stats.
   if (use_avg_stat) num_stat_used = calc_avg_stats(cpi, &frame_stat);
 
@@ -2547,28 +2861,68 @@ static double get_kf_boost_score(AV2_COMP *cpi, double kf_raw_err,
 
     // Monitor for static sections.
     // For the first frame in kf group, the second ref indicator is invalid.
+    const double raw_zm = frame_stat.pcnt_inter - frame_stat.pcnt_motion;
+    if (static_run_active) {
+      if (raw_zm >= 0.98) {
+        (*leading_static_frames)++;
+      } else {
+        static_run_active = 0;
+      }
+    }
     if (i > 0) {
-      *zero_motion_accumulator =
-          AVMMIN(*zero_motion_accumulator,
-                 get_zero_motion_factor(frame_info, &frame_stat));
+      double zm_step;
+      if (is_cont_static_bg_kf) {
+        double mod_inter = frame_stat.pcnt_inter;
+        if ((frame_stat.intra_error /
+             DOUBLE_DIVIDE_CHECK(frame_stat.coded_error)) <
+            (double)NCOUNT_FRAME_II_THRESH) {
+          mod_inter -= frame_stat.pcnt_neutral;
+        }
+        const double mod_intra = 100.0 * (1.0 - mod_inter);
+        const double raw_sr_diff =
+            frame_stat.sr_coded_error - frame_stat.coded_error;
+        double srd = 1.0;
+        if (raw_sr_diff > LOW_SR_DIFF_TRHESH) {
+          const double srd_part = (raw_sr_diff * 0.25) /
+                                  DOUBLE_DIVIDE_CHECK(frame_stat.intra_error);
+          srd = 1.0 - srd_part - (INTRA_PART * mod_intra);
+        }
+        srd = AVMMAX(srd, DEFAULT_DECAY_LIMIT);
+        zm_step = AVMMIN(srd, raw_zm);
+      } else {
+        zm_step = get_zero_motion_factor(frame_info, &frame_stat);
+      }
+      *zero_motion_accumulator = AVMMIN(*zero_motion_accumulator, zm_step);
     } else {
-      *zero_motion_accumulator = frame_stat.pcnt_inter - frame_stat.pcnt_motion;
+      *zero_motion_accumulator = raw_zm;
     }
 
     // Not all frames in the group are necessarily used in calculating boost.
-    if ((*sr_accumulator < (kf_raw_err * 1.50)) &&
-        (i <= rc->max_gf_interval * 2)) {
-      double frame_boost;
-      double zm_factor;
+    const int base_horizon = rc->max_gf_interval * 2;
+    const int static_horizon = AVMMAX(rc->max_gf_interval, MAX_GF_INTERVAL) * 2;
+    if ((*sr_accumulator < (kf_raw_err * 1.50)) && (i <= static_horizon)) {
+      if (i <= base_horizon || *zero_motion_accumulator >= 0.95 ||
+          allow_cont_static_extra_kf) {
+        double frame_boost;
+        double zm_factor;
 
-      // Factor 0.75-1.25 based on how much of frame is static.
-      zm_factor = (0.75 + (*zero_motion_accumulator / 2.0));
+        // Factor 0.75-1.25 based on how much of frame is static.
+        zm_factor = (0.75 + (*zero_motion_accumulator / 2.0));
 
-      if (i < 2) *sr_accumulator = 0.0;
-      frame_boost = calc_kf_frame_boost(rc, frame_info, &frame_stat,
-                                        sr_accumulator, kf_max_boost);
-      boost_score += frame_boost * zm_factor;
+        if (i < 2) *sr_accumulator = 0.0;
+        frame_boost =
+            calc_kf_frame_boost(rc, frame_info, &frame_stat, sr_accumulator,
+                                kf_max_boost, is_cont_static_bg_kf);
+        if (i <= base_horizon) {
+          boost_score += frame_boost * zm_factor;
+        } else {
+          extra_static_boost += frame_boost * zm_factor;
+        }
+      }
     }
+  }
+  if (*zero_motion_accumulator >= 0.95 || allow_cont_static_extra_kf) {
+    boost_score += extra_static_boost;
   }
   return boost_score;
 }
@@ -2744,11 +3098,19 @@ static void find_next_key_frame(AV2_COMP *cpi, FIRSTPASS_STATS *this_frame) {
 
   // Scan through the kf group collating various stats used to determine
   // how many bits to spend on it.
+  int leading_static_frames = 0;
   boost_score = get_kf_boost_score(cpi, kf_raw_err, &zero_motion_accumulator,
-                                   &sr_accumulator, 0);
+                                   &sr_accumulator, &leading_static_frames, 0);
   reset_fpf_position(twopass, start_position);
-  // Store the zero motion percentage
+  // When frames_to_key <= 1 (consecutive flash/scene-cut keyframes), the loop
+  // runs 0 iterations leaving zero_motion_accumulator initialized to 1.0.
+  if (rc->frames_to_key <= 1) {
+    zero_motion_accumulator = 0.0;
+    leading_static_frames = 0;
+  }
+  // Store the zero motion percentage and contiguous leading still-frame count.
   twopass->kf_zeromotion_pct = (int)(zero_motion_accumulator * 100.0);
+  twopass->kf_leading_static_frames = leading_static_frames;
 
   // Calculate a section intra ratio used in setting max loop filter.
   twopass->section_intra_rating = calculate_section_intra_ratio(
@@ -2762,7 +3124,7 @@ static void find_next_key_frame(AV2_COMP *cpi, FIRSTPASS_STATS *this_frame) {
     } else {
       // TODO(any): Explore using average frame stats for AVM_Q as well.
       boost_score = get_kf_boost_score(
-          cpi, kf_raw_err, &zero_motion_accumulator, &sr_accumulator, 1);
+          cpi, kf_raw_err, &zero_motion_accumulator, &sr_accumulator, NULL, 1);
       reset_fpf_position(twopass, start_position);
       rc->kf_boost += (int)boost_score;
     }
@@ -2779,6 +3141,17 @@ static void find_next_key_frame(AV2_COMP *cpi, FIRSTPASS_STATS *this_frame) {
     rc->kf_boost = AVMMAX(rc->kf_boost, MIN_KF_BOOST);
 #ifdef STRICT_RC
     rc->kf_boost = AVMMIN(rc->kf_boost, MAX_KF_BOOST);
+#else
+    // Prevent extreme non-static KF boosts on short moving scene-cut KF groups
+    // (e.g. kf_boost=9472 consuming >60% of a 53-frame animated scene) while
+    // lifting the cap for sustained static slide intros (>=8 consecutive
+    // leading zero-motion frames) whose later transition lowers
+    // zero_motion_accumulator below STATIC_KF_GROUP_FLOAT_THRESH.
+    if (twopass->kf_leading_static_frames < 8) {
+      const int non_static_kf_boost_cap =
+          AVMMAX(4000, AVMMAX(1, rc->frames_to_key - 1) * 60);
+      rc->kf_boost = AVMMIN(rc->kf_boost, non_static_kf_boost_cap);
+    }
 #endif
   }
 
@@ -2807,7 +3180,7 @@ static void find_next_key_frame(AV2_COMP *cpi, FIRSTPASS_STATS *this_frame) {
     // error as the number of frames in the group(minus the keyframe).
     twopass->kf_group_error_left = (int)(rc->frames_to_key - 1);
   else
-    twopass->kf_group_error_left = (int)(kf_group_err - kf_mod_err);
+    twopass->kf_group_error_left = (int64_t)(kf_group_err - kf_mod_err);
 
   // Adjust the count of total modified error left.
   // The count of bits left is adjusted elsewhere based on real coded frame
@@ -2951,6 +3324,7 @@ void av2_get_second_pass_params(AV2_COMP *cpi,
 
   if (is_stat_consumption_stage(cpi) && !twopass->stats_in) return;
   cpi->is_ras_frame = 0;
+  cpi->partition_search_skippable_frame = 0;
   if (gf_group->index < gf_group->size) {
     assert(gf_group->index < gf_group->size);
     const int update_type = gf_group->update_type[gf_group->index];
