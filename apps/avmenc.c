@@ -247,6 +247,23 @@ const arg_def_t *av2_ctrl_args[] = {
 
 const arg_def_t *av2_key_val_args[] = {
   &g_av2_codec_arg_defs.add_sef_for_hidden_frames,
+  &g_av2_codec_arg_defs.alpha_clip_idc,
+  &g_av2_codec_arg_defs.alpha_color_primaries,
+  &g_av2_codec_arg_defs.alpha_color_range,
+  &g_av2_codec_arg_defs.alpha_incr_flag,
+  &g_av2_codec_arg_defs.alpha_info_interval,
+  &g_av2_codec_arg_defs.alpha_info_persistence,
+  &g_av2_codec_arg_defs.alpha_info_present_flag,
+  &g_av2_codec_arg_defs.alpha_info_suffix,
+  &g_av2_codec_arg_defs.alpha_matrix_coefficients,
+  &g_av2_codec_arg_defs.alpha_msb_align_flag,
+  &g_av2_codec_arg_defs.alpha_native_color_domain_flag,
+  &g_av2_codec_arg_defs.alpha_opaque_value,
+  &g_av2_codec_arg_defs.alpha_simple_flag,
+  &g_av2_codec_arg_defs.alpha_transfer_characteristics,
+  &g_av2_codec_arg_defs.alpha_transparent_value,
+  &g_av2_codec_arg_defs.alpha_use_idc,
+  &g_av2_codec_arg_defs.alpha_value_length,
   &g_av2_codec_arg_defs.aq_mode,
   &g_av2_codec_arg_defs.arnr_maxframes,
   &g_av2_codec_arg_defs.arnr_strength,
@@ -640,6 +657,12 @@ static void init_config(cfg_options_t *config) {
   config->enable_mfh_obu_signaling = 0;
   config->operating_points_count = 1;
   config->enable_low_complexity_decode = 0;
+  config->alpha_info_present_flag = 0;
+  memset(&config->alpha_info, 0, sizeof(config->alpha_info));
+  config->alpha_info.alpha_simple_flag = 1;
+  config->alpha_info_suffix = 0;
+  config->alpha_info_persistence = AVM_GLOBAL_PERSISTENCE;
+  config->alpha_info_every_frame = 0;
 }
 
 int read_icc_profile(struct AvxEncoderConfig *global, const char *file) {

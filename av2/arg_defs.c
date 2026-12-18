@@ -902,6 +902,52 @@ const av2_codec_arg_definitions_t g_av2_codec_arg_defs = {
   .enable_mfh_obu_signaling =
       ARG_DEF(NULL, "enable-mfh-obu-signaling", 1,
               "Enable MFH OBU signaling (0: false (default), 1: true)"),
+  .alpha_info_present_flag = ARG_DEF(
+      NULL, "alpha-info", 1,
+      "Alpha information metadata present flag (0: off (default), 1: on)"),
+  .alpha_use_idc = ARG_DEF(NULL, "alpha-use-idc", 1,
+                           "Alpha information: ai_alpha_use_idc (0: straight, "
+                           "1: premultiplied, 2: unspecified)"),
+  .alpha_simple_flag = ARG_DEF(NULL, "alpha-simple", 1,
+                               "Alpha information: ai_alpha_simple_flag (1: "
+                               "simple (default), 0: explicit values)"),
+  .alpha_value_length = ARG_DEF(NULL, "alpha-value-length", 1,
+                                "Alpha information: alpha value length in bits "
+                                "(1-32), used when alpha-simple is 0"),
+  .alpha_msb_align_flag =
+      ARG_DEF(NULL, "alpha-msb-align", 1,
+              "Alpha information: ai_alpha_bitdepth_msb_align_flag"),
+  .alpha_clip_idc = ARG_DEF(NULL, "alpha-clip-idc", 1,
+                            "Alpha information: ai_alpha_clip_idc"),
+  .alpha_incr_flag =
+      ARG_DEF(NULL, "alpha-incr", 1, "Alpha information: ai_alpha_incr_flag"),
+  .alpha_transparent_value =
+      ARG_DEF(NULL, "alpha-transparent", 1,
+              "Alpha information: ai_alpha_transparent_value"),
+  .alpha_opaque_value = ARG_DEF(NULL, "alpha-opaque", 1,
+                                "Alpha information: ai_alpha_opaque_value"),
+  .alpha_native_color_domain_flag =
+      ARG_DEF(NULL, "alpha-native-color", 1,
+              "Alpha information: ai_native_color_domain_flag"),
+  .alpha_color_range = ARG_DEF(NULL, "alpha-color-range", 1,
+                               "Alpha information: ai_color_range"),
+  .alpha_color_primaries = ARG_DEF(NULL, "alpha-color-primaries", 1,
+                                   "Alpha information: ai_color_primaries"),
+  .alpha_transfer_characteristics =
+      ARG_DEF(NULL, "alpha-transfer", 1,
+              "Alpha information: ai_transfer_characteristics"),
+  .alpha_matrix_coefficients = ARG_DEF(
+      NULL, "alpha-matrix", 1, "Alpha information: ai_matrix_coefficients"),
+  .alpha_info_suffix = ARG_DEF(
+      NULL, "alpha-info-suffix", 1,
+      "Alpha information metadata position (0: prefix (default), 1: suffix)"),
+  .alpha_info_persistence =
+      ARG_DEF(NULL, "alpha-info-persistence", 1,
+              "Alpha information metadata persistence_idc (0: global "
+              "(default), 1: basic, 2: none, 3: enhanced)"),
+  .alpha_info_interval = ARG_DEF(NULL, "alpha-info-interval", 1,
+                                 "Alpha information metadata frames (0: key "
+                                 "frames (default), 1: every frame)"),
   .operating_points_count = ARG_DEF(NULL, "operating-points-count", 1,
                                     "Number of operating points (1-7)."),
   .cross_frame_cdf_init_mode =

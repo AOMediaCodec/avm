@@ -1243,6 +1243,17 @@ enum avme_enc_control_id {
    * int *parameter.
    */
   AV2E_GET_CPUUSED = 188,
+
+  /*!\brief Codec control function to set the alpha information metadata
+   * written by the encoder, avm_metadata_alpha_information_t* parameter.
+   *
+   * Sets the values of the metadata payload and enables the alpha information
+   * metadata unit. Returns AVM_CODEC_INVALID_PARAM if the values cannot be
+   * coded (see avm_alpha_information_write()). A NULL parameter disables the
+   * unit. The position, persistence and frame interval are set with the
+   * alpha-info-suffix, alpha-info-persistence and alpha-info-interval options.
+   */
+  AV2E_SET_ALPHA_INFORMATION = 189,
 };
 
 /*!\brief avm 1-D scaling mode
@@ -1768,6 +1779,10 @@ AVM_CTRL_USE_TYPE(AV2E_SET_ENABLE_LOW_COMPLEXITY_DECODE, unsigned int)
 
 AVM_CTRL_USE_TYPE(AV2E_GET_CPUUSED, int *)
 #define AVME_CTRL_AV2E_GET_CPUUSED
+
+AVM_CTRL_USE_TYPE(AV2E_SET_ALPHA_INFORMATION,
+                  avm_metadata_alpha_information_t *)
+#define AVME_CTRL_AV2E_SET_ALPHA_INFORMATION
 /*!\endcond */
 /*! @} - end defgroup avm_encoder */
 #ifdef __cplusplus

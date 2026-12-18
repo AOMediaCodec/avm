@@ -2942,6 +2942,13 @@ typedef struct AV2Common {
   avm_metadata_pic_struct_t pic_struct_metadata_params;
 
   /*!
+   * Values of the last alpha information metadata unit that was parsed. The
+   * values that apply to a layer, with the persistence rules, are in
+   * AV2Decoder::alpha_info.
+   */
+  avm_metadata_alpha_information_t alpha_information_params;
+
+  /*!
    * Temporal point info
    */
   avm_metadata_temporal_point_info_t temporal_point_info_metadata;

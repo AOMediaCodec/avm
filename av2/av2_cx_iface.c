@@ -244,6 +244,11 @@ struct av2_extracfg {
   int multi_layers_lag_test;
   int force_deferred_frames_for_ras_test;
   unsigned int enable_low_complexity_decode;
+  unsigned int alpha_info_present_flag;
+  avm_metadata_alpha_information_t alpha_info;
+  unsigned int alpha_info_suffix;
+  unsigned int alpha_info_persistence;
+  unsigned int alpha_info_every_frame;
 };
 
 // Example subgop configs. Currently not used by default.
@@ -574,6 +579,11 @@ static struct av2_extracfg default_extra_cfg = {
   0,      // multi_layers_test for nozero lag
   0,      // force_deferred_frames_for_ras_test
   0,      // enable_low_complexity_decode
+  0,      // alpha_info_present_flag
+  { AVM_ALPHA_STRAIGHT, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },  // alpha_info
+  0,      // alpha_info_suffix
+  AVM_GLOBAL_PERSISTENCE,  // alpha_info_persistence
+  0,      // alpha_info_every_frame
 };
 
 static struct av2_extracfg default_extra_cfg_rt = {
@@ -773,6 +783,11 @@ static struct av2_extracfg default_extra_cfg_rt = {
   .multi_layers_lag_test = 0,
   .force_deferred_frames_for_ras_test = 0,
   .enable_low_complexity_decode = 0,
+  .alpha_info_present_flag = 0,
+  .alpha_info = { .alpha_use_idc = AVM_ALPHA_STRAIGHT, .alpha_simple_flag = 1 },
+  .alpha_info_suffix = 0,
+  .alpha_info_persistence = AVM_GLOBAL_PERSISTENCE,
+  .alpha_info_every_frame = 0,
 };
 // clang-format on
 
@@ -1205,11 +1220,38 @@ static avm_codec_err_t validate_config(avm_codec_alg_priv_t *ctx,
 
   RANGE_CHECK_HI(extra_cfg, enable_low_complexity_decode, 2);
 
+  RANGE_CHECK_HI(extra_cfg, alpha_info_present_flag, 1);
+  RANGE_CHECK_HI(extra_cfg, alpha_info_suffix, 1);
+  RANGE_CHECK_HI(extra_cfg, alpha_info_every_frame, 1);
+  if (extra_cfg->alpha_info_present_flag) {
+    // The fields are checked one by one, as the options are set one by one.
+    // That the values can be coded together is checked in validate_img().
+    if (extra_cfg->alpha_info.alpha_use_idc > AVM_ALPHA_UNSPECIFIED)
+      ERROR("alpha_use_idc is reserved");
+    if (extra_cfg->alpha_info.alpha_clip_idc > 2)
+      ERROR("alpha_clip_idc is reserved");
+    if (extra_cfg->alpha_info.alpha_value_length > 32)
+      ERROR("alpha_value_length out of range [0..32]");
+    if (extra_cfg->alpha_info_persistence != AVM_GLOBAL_PERSISTENCE &&
+        extra_cfg->alpha_info_persistence != AVM_BASIC_PERSISTENCE &&
+        extra_cfg->alpha_info_persistence != AVM_NO_PERSISTENCE &&
+        extra_cfg->alpha_info_persistence != AVM_ENHANCED_PERSISTENCE)
+      ERROR("alpha_info_persistence is reserved");
+  }
+
   return AVM_CODEC_OK;
 }
 
 static avm_codec_err_t validate_img(avm_codec_alg_priv_t *ctx,
                                     const avm_image_t *img) {
+  if (ctx->extra_cfg.alpha_info_present_flag) {
+    // The values must be codable in the alpha information payload.
+    uint8_t payload[16];
+    size_t payload_size;
+    if (avm_alpha_information_write(&ctx->extra_cfg.alpha_info, payload,
+                                    &payload_size) != 0)
+      ERROR("alpha information values cannot be coded");
+  }
   switch (img->fmt) {
     case AVM_IMG_FMT_YV12:
     case AVM_IMG_FMT_I420:
@@ -1380,6 +1422,11 @@ static void update_encoder_config(cfg_options_t *cfg,
   cfg->dpb_size = extra_cfg->dpb_size;
   cfg->operating_points_count = extra_cfg->operating_points_count;
   cfg->enable_low_complexity_decode = extra_cfg->enable_low_complexity_decode;
+  cfg->alpha_info_present_flag = extra_cfg->alpha_info_present_flag;
+  cfg->alpha_info = extra_cfg->alpha_info;
+  cfg->alpha_info_suffix = extra_cfg->alpha_info_suffix;
+  cfg->alpha_info_persistence = extra_cfg->alpha_info_persistence;
+  cfg->alpha_info_every_frame = extra_cfg->alpha_info_every_frame;
 }
 
 static void update_default_encoder_config(const cfg_options_t *cfg,
@@ -1499,6 +1546,11 @@ static void update_default_encoder_config(const cfg_options_t *cfg,
   extra_cfg->enable_mfh_obu_signaling = cfg->enable_mfh_obu_signaling;
   extra_cfg->operating_points_count = cfg->operating_points_count;
   extra_cfg->enable_low_complexity_decode = cfg->enable_low_complexity_decode;
+  extra_cfg->alpha_info_present_flag = cfg->alpha_info_present_flag;
+  extra_cfg->alpha_info = cfg->alpha_info;
+  extra_cfg->alpha_info_suffix = cfg->alpha_info_suffix;
+  extra_cfg->alpha_info_persistence = cfg->alpha_info_persistence;
+  extra_cfg->alpha_info_every_frame = cfg->alpha_info_every_frame;
 }
 
 static double convert_qp_offset(int qp, int qp_offset, int bit_depth) {
@@ -1729,6 +1781,11 @@ static avm_codec_err_t set_encoder_config(AV2EncoderConfig *oxcf,
       extra_cfg->disable_loopfilters_across_tiles;
   tool_cfg->scan_type_info_present_flag =
       extra_cfg->scan_type_info_present_flag;
+  tool_cfg->alpha_info_present_flag = extra_cfg->alpha_info_present_flag;
+  tool_cfg->alpha_info = extra_cfg->alpha_info;
+  tool_cfg->alpha_info_suffix = extra_cfg->alpha_info_suffix;
+  tool_cfg->alpha_info_persistence = extra_cfg->alpha_info_persistence;
+  tool_cfg->alpha_info_every_frame = extra_cfg->alpha_info_every_frame;
   tool_cfg->enable_mfh_obu_signaling = extra_cfg->enable_mfh_obu_signaling;
   tool_cfg->enable_bawp = extra_cfg->enable_bawp;
   tool_cfg->enable_cwp = extra_cfg->enable_cwp;
@@ -3220,6 +3277,24 @@ static avm_codec_err_t ctrl_set_enable_low_complexity_decode(
   struct av2_extracfg extra_cfg = ctx->extra_cfg;
   extra_cfg.enable_low_complexity_decode =
       CAST(AV2E_SET_ENABLE_LOW_COMPLEXITY_DECODE, args);
+  return update_extra_cfg(ctx, &extra_cfg);
+}
+
+static avm_codec_err_t ctrl_set_alpha_information(avm_codec_alg_priv_t *ctx,
+                                                  va_list args) {
+  const avm_metadata_alpha_information_t *const info =
+      va_arg(args, avm_metadata_alpha_information_t *);
+  struct av2_extracfg extra_cfg = ctx->extra_cfg;
+  if (!info) {
+    extra_cfg.alpha_info_present_flag = 0;
+  } else {
+    uint8_t payload[16];
+    size_t payload_size;
+    if (avm_alpha_information_write(info, payload, &payload_size) != 0)
+      return AVM_CODEC_INVALID_PARAM;
+    extra_cfg.alpha_info_present_flag = 1;
+    extra_cfg.alpha_info = *info;
+  }
   return update_extra_cfg(ctx, &extra_cfg);
 }
 
@@ -5032,6 +5107,84 @@ static avm_codec_err_t encoder_set_option(avm_codec_alg_priv_t *ctx,
     extra_cfg.scan_type_info_present_flag =
         avm_arg_parse_int_helper(&arg, err_string);
   } else if (avm_arg_match_helper(&arg,
+                                  &g_av2_codec_arg_defs.alpha_info_present_flag,
+                                  argv, err_string)) {
+    extra_cfg.alpha_info_present_flag =
+        avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(&arg, &g_av2_codec_arg_defs.alpha_info_suffix,
+                                  argv, err_string)) {
+    extra_cfg.alpha_info_suffix = avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(&arg,
+                                  &g_av2_codec_arg_defs.alpha_info_persistence,
+                                  argv, err_string)) {
+    extra_cfg.alpha_info_persistence =
+        avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(&arg,
+                                  &g_av2_codec_arg_defs.alpha_info_interval,
+                                  argv, err_string)) {
+    extra_cfg.alpha_info_every_frame =
+        avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(&arg, &g_av2_codec_arg_defs.alpha_use_idc,
+                                  argv, err_string)) {
+    extra_cfg.alpha_info.alpha_use_idc =
+        (uint8_t)avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(&arg, &g_av2_codec_arg_defs.alpha_simple_flag,
+                                  argv, err_string)) {
+    extra_cfg.alpha_info.alpha_simple_flag =
+        (uint8_t)avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(&arg,
+                                  &g_av2_codec_arg_defs.alpha_value_length,
+                                  argv, err_string)) {
+    extra_cfg.alpha_info.alpha_value_length =
+        (uint8_t)avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(&arg,
+                                  &g_av2_codec_arg_defs.alpha_msb_align_flag,
+                                  argv, err_string)) {
+    extra_cfg.alpha_info.alpha_bitdepth_msb_align_flag =
+        (uint8_t)avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(&arg, &g_av2_codec_arg_defs.alpha_clip_idc,
+                                  argv, err_string)) {
+    extra_cfg.alpha_info.alpha_clip_idc =
+        (uint8_t)avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(&arg, &g_av2_codec_arg_defs.alpha_incr_flag,
+                                  argv, err_string)) {
+    extra_cfg.alpha_info.alpha_incr_flag =
+        (uint8_t)avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(&arg,
+                                  &g_av2_codec_arg_defs.alpha_transparent_value,
+                                  argv, err_string)) {
+    extra_cfg.alpha_info.alpha_transparent_value =
+        (uint32_t)avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(&arg,
+                                  &g_av2_codec_arg_defs.alpha_opaque_value,
+                                  argv, err_string)) {
+    extra_cfg.alpha_info.alpha_opaque_value =
+        (uint32_t)avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(
+                 &arg, &g_av2_codec_arg_defs.alpha_native_color_domain_flag,
+                 argv, err_string)) {
+    extra_cfg.alpha_info.native_color_domain_flag =
+        (uint8_t)avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(&arg, &g_av2_codec_arg_defs.alpha_color_range,
+                                  argv, err_string)) {
+    extra_cfg.alpha_info.color_range =
+        (uint8_t)avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(&arg,
+                                  &g_av2_codec_arg_defs.alpha_color_primaries,
+                                  argv, err_string)) {
+    extra_cfg.alpha_info.color_primaries =
+        (uint8_t)avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(
+                 &arg, &g_av2_codec_arg_defs.alpha_transfer_characteristics,
+                 argv, err_string)) {
+    extra_cfg.alpha_info.transfer_characteristics =
+        (uint8_t)avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(
+                 &arg, &g_av2_codec_arg_defs.alpha_matrix_coefficients, argv,
+                 err_string)) {
+    extra_cfg.alpha_info.matrix_coefficients =
+        (uint8_t)avm_arg_parse_int_helper(&arg, err_string);
+  } else if (avm_arg_match_helper(&arg,
                                   &g_av2_codec_arg_defs.use_short_metadata,
                                   argv, err_string)) {
     ctx->cfg.use_short_metadata = avm_arg_parse_int_helper(&arg, err_string);
@@ -5221,6 +5374,7 @@ static avm_codec_ctrl_fn_map_t encoder_ctrl_maps[] = {
     ctrl_set_force_deferred_frames_for_ras_test },
   { AV2E_SET_ENABLE_LOW_COMPLEXITY_DECODE,
     ctrl_set_enable_low_complexity_decode },
+  { AV2E_SET_ALPHA_INFORMATION, ctrl_set_alpha_information },
 
   // Getters
   { AVME_GET_LAST_QUANTIZER, ctrl_get_quantizer },
@@ -5322,13 +5476,19 @@ static const avm_codec_enc_cfg_t encoder_usage_cfg[] = {
           1,    // enable_ext_partitions
           1,    // enable_tx_partition
           8,    // max_partition_aspect_ratio
-          0,    1, 1, /*extended sdp*/ 1,
+          0,
+          1,
+          1,
+          /*extended sdp*/ 1,
           1,
           1,  // enable RefineMv and OPFL for TIP
           1,  // MV traj
           0,  // enable_high_motion
           2,  // enable_opfl_mv_search (screen content only [default])
-          1,    1, 1, 1,
+          1,
+          1,
+          1,
+          1,
           1,  // enable idtx intra for fsc is disabled case
           1,
           1,  // IST
@@ -5336,20 +5496,52 @@ static const avm_codec_enc_cfg_t encoder_usage_cfg[] = {
           0,  // chroma DCT only
           1,  // inter DDT
           1,  // enable_cctx
-          1,    1, 1,
+          1,
+          1,
+          1,
           3,  // select_cfl_ds
-          1,    1, 1, 1,
-          1,    1, 1, 0,
-          1,    1, 1, 1,
-          0,    1, 1, 1,
-          1,    1, 1, 1,
-          1,    1, 1, 1,
-          0,    0, 1, 1,
-          1,    1, 1, 1,
-          1,    1, 1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
           0,  // reduced_tx_part_set
-          1,    1, 1, 1,
-          3,    1,
+          1,
+          1,
+          1,
+          1,
+          3,
+          1,
           0,  // reduced_ref_frame_mvs_mode
           1,  // enable_reduced_reference_set
           0,  // explicit_ref_frame_map
@@ -5359,7 +5551,9 @@ static const avm_codec_enc_cfg_t encoder_usage_cfg[] = {
           0,  // max_drl_refmvs
 
           0,  // max_drl_refbvs
-          1,    1, 1,
+          1,
+          1,
+          1,
           1,  // enable_avg_cdf
           1,  // avg_cdf_type
           1,
@@ -5373,11 +5567,18 @@ static const avm_codec_enc_cfg_t encoder_usage_cfg[] = {
           0,  // crop_win_right_offset
           0,  // crop_win_top_offset
           0,  // crop_win_bottom_offset
-          NULL, 0, 0,
+          NULL,
+          0,
+          0,
           0,  // enable_mfh_obu_signaling
           1,
           0,  // enable_low_complexity_decode
-      },      // cfg
+          0,  // alpha_info_present_flag
+          { AVM_ALPHA_STRAIGHT, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+          0,                       // alpha_info_suffix
+          AVM_GLOBAL_PERSISTENCE,  // alpha_info_persistence
+          0,                       // alpha_info_every_frame
+      },                           // cfg
   },
   {
       // NOLINT
@@ -5557,6 +5758,12 @@ static const avm_codec_enc_cfg_t encoder_usage_cfg[] = {
           .enable_mfh_obu_signaling = 0,
           .operating_points_count = 1,
           .enable_low_complexity_decode = 0,
+          .alpha_info_present_flag = 0,
+          .alpha_info = { .alpha_use_idc = AVM_ALPHA_STRAIGHT,
+                          .alpha_simple_flag = 1 },
+          .alpha_info_suffix = 0,
+          .alpha_info_persistence = AVM_GLOBAL_PERSISTENCE,
+          .alpha_info_every_frame = 0,
       },  // cfg
   },
 };

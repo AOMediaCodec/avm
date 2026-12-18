@@ -6262,6 +6262,16 @@ static size_t av2_write_metadata_obu(const avm_metadata_t *metadata,
                     (!metadata->cancel_flag) * metadata->sz + 1);
 }
 
+// The encoder writes the alpha information metadata itself when
+// alpha_info_present_flag is set (write_alpha_information_metadata()). A unit
+// of this type attached to the source image is then ignored, so that it is not
+// written twice.
+static bool is_encoder_alpha_information(const AV2_COMP *const cpi,
+                                         const avm_metadata_t *metadata) {
+  return cpi->oxcf.tool_cfg.alpha_info_present_flag &&
+         metadata->type == OBU_METADATA_TYPE_ALPHA_INFORMATION;
+}
+
 static size_t av2_write_metadata_array(AV2_COMP *const cpi, uint8_t *dst,
                                        const bool is_suffix,
                                        bool is_short_metadata) {
@@ -6284,7 +6294,8 @@ static size_t av2_write_metadata_array(AV2_COMP *const cpi, uint8_t *dst,
       avm_metadata_t *current_metadata = arr->metadata_array[i];
       int category = -1;
       if (current_metadata && current_metadata->payload &&
-          current_metadata->is_suffix == is_suffix) {
+          current_metadata->is_suffix == is_suffix &&
+          !is_encoder_alpha_information(cpi, current_metadata)) {
         if ((cm->current_frame.frame_type == KEY_FRAME &&
              current_metadata->insert_flag == AVM_MIF_KEY_FRAME) ||
             (cm->current_frame.frame_type != KEY_FRAME &&
@@ -6369,7 +6380,9 @@ static size_t av2_write_metadata_array(AV2_COMP *const cpi, uint8_t *dst,
   } else {
     for (size_t i = 0; i < arr->sz; i++) {
       avm_metadata_t *current_metadata = arr->metadata_array[i];
-      if (current_metadata && current_metadata->payload) {
+      if (current_metadata && current_metadata->payload &&
+          current_metadata->is_suffix == is_suffix &&
+          !is_encoder_alpha_information(cpi, current_metadata)) {
         if ((cm->current_frame.frame_type == KEY_FRAME &&
              current_metadata->insert_flag == AVM_MIF_KEY_FRAME) ||
             (cm->current_frame.frame_type != KEY_FRAME &&
@@ -6418,6 +6431,90 @@ static void write_frame_hash(AV2_COMP *const cpi,
     for (size_t i = 0; i < sizeof(md5_digest); i++)
       avm_wb_write_literal(wb, md5_digest[i], 8);
   }
+}
+
+// Writes one metadata unit as an OBU_METADATA_SHORT, or as an
+// OBU_METADATA_GROUP that holds this unit only. Returns the number of bytes
+// written.
+static size_t write_single_metadata_obu(AV2_COMP *const cpi, uint8_t *dst,
+                                        const avm_metadata_t *metadata,
+                                        int use_short_metadata) {
+  AV2_COMMON *const cm = &cpi->common;
+  ObuHeader obu_header;
+  memset(&obu_header, 0, sizeof(obu_header));
+  obu_header.type =
+      use_short_metadata ? OBU_METADATA_SHORT : OBU_METADATA_GROUP;
+  obu_header.obu_tlayer_id = cm->tlayer_id;
+  obu_header.obu_mlayer_id = cm->mlayer_id;
+  obu_header.obu_xlayer_id = 0;
+
+  const size_t obu_header_size =
+      av2_write_obu_header(obu_header.type, 0, 0, dst);
+  size_t obu_payload_size = 0;
+  if (use_short_metadata) {
+    obu_payload_size = av2_write_metadata_obu(metadata, dst + obu_header_size);
+  } else {
+    obu_payload_size += av2_write_metadata_group_header(
+        dst + obu_header_size, 1, (avm_metadata_t *)metadata);
+    obu_payload_size += av2_write_metadata_unit_header(
+        metadata, dst + obu_header_size + obu_payload_size, &obu_header);
+    obu_payload_size += av2_write_metadata_unit(
+        metadata, dst + obu_header_size + obu_payload_size);
+    // trailing bits
+    dst[obu_header_size + obu_payload_size] = 0x80;
+    obu_payload_size++;
+  }
+  const size_t length_field_size =
+      obu_memmove(obu_header_size, obu_payload_size, dst);
+  if (av2_write_uleb_obu_size(obu_header_size, obu_payload_size, dst) !=
+      AVM_CODEC_OK) {
+    avm_internal_error(&cpi->common.error, AVM_CODEC_ERROR,
+                       "Error writing metadata OBU size");
+  }
+  return obu_header_size + length_field_size + obu_payload_size;
+}
+
+// Writes the alpha information metadata unit (METADATA_TYPE_ALPHA_INFORMATION)
+// of the encoder configuration, in the position (prefix or suffix) and for the
+// frames that the configuration selects. Returns the number of bytes written.
+static size_t write_alpha_information_metadata(AV2_COMP *const cpi,
+                                               uint8_t *dst, int is_suffix) {
+  const ToolCfg *const tool_cfg = &cpi->oxcf.tool_cfg;
+  AV2_COMMON *const cm = &cpi->common;
+  if (!tool_cfg->alpha_info_present_flag || !cm->immediate_output_picture ||
+      (int)tool_cfg->alpha_info_suffix != is_suffix) {
+    return 0;
+  }
+  if (!tool_cfg->alpha_info_every_frame &&
+      cm->current_frame.frame_type != KEY_FRAME) {
+    return 0;
+  }
+  uint8_t payload[16];
+  size_t payload_size = 0;
+  if (avm_alpha_information_write(&tool_cfg->alpha_info, payload,
+                                  &payload_size) != 0) {
+    avm_internal_error(&cpi->common.error, AVM_CODEC_INVALID_PARAM,
+                       "Alpha information values cannot be coded");
+  }
+  avm_metadata_t *metadata =
+      avm_img_metadata_alloc(OBU_METADATA_TYPE_ALPHA_INFORMATION, payload,
+                             payload_size, AVM_MIF_ANY_FRAME);
+  if (!metadata) {
+    avm_internal_error(&cpi->common.error, AVM_CODEC_MEM_ERROR,
+                       "Error allocating metadata");
+  }
+  metadata->is_suffix = is_suffix;
+  metadata->necessity_idc = AVM_NECESSITY_NECESSARY;
+  metadata->application_id = AVM_APPID_UNDEFINED;
+  metadata->cancel_flag = 0;
+  metadata->priority = 0;
+  metadata->persistence_idc =
+      (avm_metadata_persistence_t)tool_cfg->alpha_info_persistence;
+  metadata->layer_idc = AVM_LAYER_CURRENT;
+  const size_t total_bytes_written = write_single_metadata_obu(
+      cpi, dst, metadata, tool_cfg->use_short_metadata);
+  avm_img_metadata_free(metadata);
+  return total_bytes_written;
 }
 
 static size_t write_scan_type_metadata(AV2_COMP *const cpi, uint8_t *dst,
@@ -6994,6 +7091,8 @@ static int av2_pack_bitstream_internal(AV2_COMP *const cpi, uint8_t *dst,
     data += av2_write_metadata_array(cpi, data, false,
                                      cpi->oxcf.tool_cfg.use_short_metadata);
 
+  data += write_alpha_information_metadata(cpi, data, 0);
+
   // Write banding hints metadata if available
   if (cpi->band_metadata_present && cm->immediate_output_picture) {
     data += av2_write_banding_hints_metadata(cpi, data, &cpi->band_metadata);
@@ -7161,6 +7260,8 @@ static int av2_pack_bitstream_internal(AV2_COMP *const cpi, uint8_t *dst,
   if (cm->immediate_output_picture)
     data += av2_write_metadata_array(cpi, data, true,
                                      cpi->oxcf.tool_cfg.use_short_metadata);
+
+  data += write_alpha_information_metadata(cpi, data, 1);
 
   if (cpi->scan_type_info_present_flag) {
     avm_metadata_array_t arr;
