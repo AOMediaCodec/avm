@@ -2775,7 +2775,11 @@ static void find_next_key_frame(AV2_COMP *cpi, FIRSTPASS_STATS *this_frame) {
     rc->kf_boost = AVMMAX(rc->kf_boost, MIN_STATIC_KF_BOOST);
   } else {
     // Apply various clamps for min and max boost
-    rc->kf_boost = AVMMAX(rc->kf_boost, (rc->frames_to_key * 3));
+    const int kf_boost_frames =
+        (cpi->lap_enabled && oxcf->rc_cfg.mode != AVM_Q)
+            ? AVMMIN(rc->frames_to_key, frames_to_key_clipped)
+            : rc->frames_to_key;
+    rc->kf_boost = AVMMAX(rc->kf_boost, (kf_boost_frames * 3));
     rc->kf_boost = AVMMAX(rc->kf_boost, MIN_KF_BOOST);
 #ifdef STRICT_RC
     rc->kf_boost = AVMMIN(rc->kf_boost, MAX_KF_BOOST);
