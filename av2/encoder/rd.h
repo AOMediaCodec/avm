@@ -89,6 +89,8 @@ typedef struct RD_OPT {
   int RDMULT;
 
   double r0;
+  // gf_group index for which `r0` was freshly computed (-1 if unset/stale).
+  int r0_gf_index;
 } RD_OPT;
 
 static INLINE void av2_init_rd_stats(RD_STATS *rd_stats) {
