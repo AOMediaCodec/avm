@@ -85,7 +85,7 @@ void test_cdef(BLOCK_SIZE bsize, int iterations, CdefFilterBlockFunctions cdef,
   const int block_height =
       ((bsize == BLOCK_8X8) || (bsize == BLOCK_4X8)) ? 8 : 4;
 
-  const unsigned int max_pos = size * size >> static_cast<int>(depth == 8);
+  const unsigned int max_pos = size * size;
   for (pridamping = 3 + depth - 8; pridamping < 7 - 3 * !!boundary + depth - 8;
        pridamping++) {
     for (secdamping = 3 + depth - 8;

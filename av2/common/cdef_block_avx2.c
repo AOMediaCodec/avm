@@ -10,7 +10,10 @@
  * aomedia.org/license/patent-license/.
  */
 
+#include <assert.h>
+
 #include "avm_dsp/avm_simd.h"
+#define CDEF_FILTER_16_SPECIALIZED
 #define SIMD_FUNC(name) name##_avx2
 #include "av2/common/cdef_block_simd.h"
 
@@ -256,4 +259,197 @@ void av2_cdef_find_dir_dual_avx2(const uint16_t *img1, const uint16_t *img2,
   *var_out_2nd >>= 10;
   *out_dir_1st_8x8 = best_dir[0];
   *out_dir_2nd_8x8 = best_dir[1];
+}
+
+// Rows i and i + 1, one per 128-bit lane.
+static AVM_INLINE __m256i load_8x2(const uint16_t *src) {
+  return _mm256_inserti128_si256(
+      _mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)src)),
+      _mm_loadu_si128((const __m128i *)(src + CDEF_BSTRIDE)), 1);
+}
+
+// Rows i .. i + 3, one per 64-bit lane. Reads 8 pixels per row, at most 6 past
+// the block, which stay within the CDEF_HBORDER padding.
+static AVM_INLINE __m256i load_4x4(const uint16_t *src) {
+  const __m256i r02 = _mm256_inserti128_si256(
+      _mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)src)),
+      _mm_loadu_si128((const __m128i *)(src + 2 * CDEF_BSTRIDE)), 1);
+  const __m256i r13 = _mm256_inserti128_si256(
+      _mm256_castsi128_si256(
+          _mm_loadu_si128((const __m128i *)(src + CDEF_BSTRIDE))),
+      _mm_loadu_si128((const __m128i *)(src + 3 * CDEF_BSTRIDE)), 1);
+  return _mm256_unpacklo_epi64(r02, r13);
+}
+
+static AVM_INLINE void store_8x2(uint16_t *dst, int dstride, __m256i v) {
+  _mm_storeu_si128((__m128i *)dst, _mm256_castsi256_si128(v));
+  _mm_storeu_si128((__m128i *)(dst + dstride), _mm256_extracti128_si256(v, 1));
+}
+
+// 64-bit stores, so nothing past column 3 is written.
+static AVM_INLINE void store_4x4(uint16_t *dst, int dstride, __m256i v) {
+  const __m128i lo = _mm256_castsi256_si128(v);
+  const __m128i hi = _mm256_extracti128_si256(v, 1);
+  _mm_storel_epi64((__m128i *)dst, lo);
+  _mm_storeh_pd((double *)(dst + dstride), _mm_castsi128_pd(lo));
+  _mm_storel_epi64((__m128i *)(dst + 2 * dstride), hi);
+  _mm_storeh_pd((double *)(dst + 3 * dstride), _mm_castsi128_pd(hi));
+}
+
+static AVM_FORCE_INLINE __m256i load_rows(const uint16_t *src, int bw) {
+  return bw == 8 ? load_8x2(src) : load_4x4(src);
+}
+
+// sign(d) * min(|d|, max(0, strength - (|d| >> shift))), with d = tap - x.
+static AVM_INLINE __m256i constrain_avx2(__m256i tap, __m256i x,
+                                         __m256i strength, __m128i shift) {
+  const __m256i diff = _mm256_sub_epi16(tap, x);
+  const __m256i adiff = _mm256_abs_epi16(diff);
+  const __m256i s = _mm256_subs_epu16(strength, _mm256_srl_epi16(adiff, shift));
+  return _mm256_sign_epi16(_mm256_min_epi16(adiff, s), diff);
+}
+
+// Constrained taps at +offset and -offset, summed. Also updates the clipping
+// min / max; max skips CDEF_VERY_LARGE.
+static AVM_FORCE_INLINE __m256i tap_pair(const uint16_t *src, int offset,
+                                         int bw, __m256i x, __m256i strength,
+                                         __m128i shift, int clipping_required,
+                                         __m256i large_mask, __m256i *min,
+                                         __m256i *max) {
+  const __m256i a = load_rows(src + offset, bw);
+  const __m256i b = load_rows(src - offset, bw);
+  if (clipping_required) {
+    *min = _mm256_min_epi16(*min, _mm256_min_epi16(a, b));
+    *max = _mm256_max_epi16(*max,
+                            _mm256_max_epi16(_mm256_and_si256(a, large_mask),
+                                             _mm256_and_si256(b, large_mask)));
+  }
+  return _mm256_add_epi16(constrain_avx2(a, x, strength, shift),
+                          constrain_avx2(b, x, strength, shift));
+}
+
+static AVM_FORCE_INLINE void cdef_filter_block_avx2(
+    uint16_t *const dest, int dstride, const uint16_t *in, int pri_strength,
+    int sec_strength, int dir, int pri_damping, int sec_damping,
+    int coeff_shift, int bw, int bh, int enable_primary, int enable_secondary) {
+  const int clipping_required = enable_primary && enable_secondary;
+  const int rows = bw == 8 ? 2 : 4;
+  const int po1 = av2_cdef_directions[dir][0];
+  const int po2 = av2_cdef_directions[dir][1];
+  const int s1o1 = av2_cdef_directions[dir + 2][0];
+  const int s1o2 = av2_cdef_directions[dir + 2][1];
+  const int s2o1 = av2_cdef_directions[dir - 2][0];
+  const int s2o2 = av2_cdef_directions[dir - 2][1];
+  // Primary weights: { 4, 2 } for even strengths, { 3, 3 } for odd.
+  const int pri_odd = (pri_strength >> coeff_shift) & 1;
+  if (enable_primary && pri_strength)
+    pri_damping = AVMMAX(0, pri_damping - get_msb(pri_strength));
+  if (enable_secondary && sec_strength)
+    sec_damping = AVMMAX(0, sec_damping - get_msb(sec_strength));
+  const __m256i pri_str = _mm256_set1_epi16(pri_strength);
+  const __m256i sec_str = _mm256_set1_epi16(sec_strength);
+  const __m128i pri_shift = _mm_cvtsi32_si128(pri_damping);
+  const __m128i sec_shift = _mm_cvtsi32_si128(sec_damping);
+  const __m256i large_mask = _mm256_set1_epi16((int16_t)~CDEF_VERY_LARGE);
+  const __m256i eight = _mm256_set1_epi16(8);
+
+  for (int i = 0; i < bh; i += rows) {
+    const uint16_t *src = in + i * CDEF_BSTRIDE;
+    const __m256i x = load_rows(src, bw);
+    __m256i sum = _mm256_setzero_si256();
+    __m256i min = x;
+    __m256i max = x;
+
+    if (enable_primary) {
+      const __m256i near_sum =
+          tap_pair(src, po1, bw, x, pri_str, pri_shift, clipping_required,
+                   large_mask, &min, &max);
+      const __m256i far_sum =
+          tap_pair(src, po2, bw, x, pri_str, pri_shift, clipping_required,
+                   large_mask, &min, &max);
+      if (pri_odd) {
+        const __m256i t = _mm256_add_epi16(near_sum, far_sum);
+        sum = _mm256_add_epi16(t, _mm256_slli_epi16(t, 1));
+      } else {
+        sum = _mm256_slli_epi16(
+            _mm256_add_epi16(_mm256_slli_epi16(near_sum, 1), far_sum), 1);
+      }
+    }
+
+    if (enable_secondary) {
+      const __m256i near_sum =
+          _mm256_add_epi16(tap_pair(src, s1o1, bw, x, sec_str, sec_shift,
+                                    clipping_required, large_mask, &min, &max),
+                           tap_pair(src, s2o1, bw, x, sec_str, sec_shift,
+                                    clipping_required, large_mask, &min, &max));
+      const __m256i far_sum =
+          _mm256_add_epi16(tap_pair(src, s1o2, bw, x, sec_str, sec_shift,
+                                    clipping_required, large_mask, &min, &max),
+                           tap_pair(src, s2o2, bw, x, sec_str, sec_shift,
+                                    clipping_required, large_mask, &min, &max));
+      // Secondary weights: { 2, 1 }.
+      sum = _mm256_add_epi16(
+          sum, _mm256_add_epi16(_mm256_slli_epi16(near_sum, 1), far_sum));
+    }
+
+    // res = x + ((sum + 8 - (sum < 0)) >> 4)
+    sum = _mm256_add_epi16(sum, _mm256_srai_epi16(sum, 15));
+    __m256i res =
+        _mm256_add_epi16(x, _mm256_srai_epi16(_mm256_add_epi16(sum, eight), 4));
+    if (clipping_required)
+      res = _mm256_min_epi16(_mm256_max_epi16(res, min), max);
+
+    if (bw == 8)
+      store_8x2(dest + i * dstride, dstride, res);
+    else
+      store_4x4(dest + i * dstride, dstride, res);
+  }
+}
+
+static AVM_FORCE_INLINE void cdef_filter_avx2(
+    uint16_t *const dest, int dstride, const uint16_t *in, int pri_strength,
+    int sec_strength, int dir, int pri_damping, int sec_damping,
+    int coeff_shift, int block_width, int block_height, int enable_primary,
+    int enable_secondary) {
+  assert(block_width == 4 || block_width == 8);
+  assert(block_height == 4 || block_height == 8);
+  if (block_width == 8) {
+    cdef_filter_block_avx2(dest, dstride, in, pri_strength, sec_strength, dir,
+                           pri_damping, sec_damping, coeff_shift, 8,
+                           block_height, enable_primary, enable_secondary);
+  } else {
+    cdef_filter_block_avx2(dest, dstride, in, pri_strength, sec_strength, dir,
+                           pri_damping, sec_damping, coeff_shift, 4,
+                           block_height, enable_primary, enable_secondary);
+  }
+}
+
+void av2_cdef_filter_16_0_avx2(uint16_t *const dest, int dstride,
+                               const uint16_t *in, int pri_strength,
+                               int sec_strength, int dir, int pri_damping,
+                               int sec_damping, int coeff_shift,
+                               int block_width, int block_height) {
+  cdef_filter_avx2(dest, dstride, in, pri_strength, sec_strength, dir,
+                   pri_damping, sec_damping, coeff_shift, block_width,
+                   block_height, /*enable_primary=*/1, /*enable_secondary=*/1);
+}
+
+void av2_cdef_filter_16_1_avx2(uint16_t *const dest, int dstride,
+                               const uint16_t *in, int pri_strength,
+                               int sec_strength, int dir, int pri_damping,
+                               int sec_damping, int coeff_shift,
+                               int block_width, int block_height) {
+  cdef_filter_avx2(dest, dstride, in, pri_strength, sec_strength, dir,
+                   pri_damping, sec_damping, coeff_shift, block_width,
+                   block_height, /*enable_primary=*/1, /*enable_secondary=*/0);
+}
+
+void av2_cdef_filter_16_2_avx2(uint16_t *const dest, int dstride,
+                               const uint16_t *in, int pri_strength,
+                               int sec_strength, int dir, int pri_damping,
+                               int sec_damping, int coeff_shift,
+                               int block_width, int block_height) {
+  cdef_filter_avx2(dest, dstride, in, pri_strength, sec_strength, dir,
+                   pri_damping, sec_damping, coeff_shift, block_width,
+                   block_height, /*enable_primary=*/0, /*enable_secondary=*/1);
 }
