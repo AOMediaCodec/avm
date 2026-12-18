@@ -295,6 +295,23 @@ typedef struct av2_codec_arg_definitions {
   arg_def_t scan_type_info_present_flag;
   arg_def_t enable_mfh_obu_signaling;
   arg_def_t operating_points_count;
+  arg_def_t alpha_info_present_flag;
+  arg_def_t alpha_use_idc;
+  arg_def_t alpha_simple_flag;
+  arg_def_t alpha_value_length;
+  arg_def_t alpha_msb_align_flag;
+  arg_def_t alpha_clip_idc;
+  arg_def_t alpha_incr_flag;
+  arg_def_t alpha_transparent_value;
+  arg_def_t alpha_opaque_value;
+  arg_def_t alpha_native_color_domain_flag;
+  arg_def_t alpha_color_range;
+  arg_def_t alpha_color_primaries;
+  arg_def_t alpha_transfer_characteristics;
+  arg_def_t alpha_matrix_coefficients;
+  arg_def_t alpha_info_suffix;
+  arg_def_t alpha_info_persistence;
+  arg_def_t alpha_info_interval;
   arg_def_t cross_frame_cdf_init_mode;
 } av2_codec_arg_definitions_t;
 

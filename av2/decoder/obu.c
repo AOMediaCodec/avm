@@ -1499,6 +1499,100 @@ static size_t read_metadata_unit_header(AV2Decoder *pbi, const uint8_t *data,
   return total_size;
 }
 
+// Alpha information metadata (METADATA_TYPE_ALPHA_INFORMATION): the unit is
+// kept in the image metadata (payload as signalled) and stored per layer that
+// the metadata OBU addresses (layer_idc, xlayer/mlayer maps, persistence), so
+// that it can be queried with AV2D_GET_ALPHA_INFORMATION.
+static void alpha_info_set(AV2Decoder *pbi, int persistence_idc, int xl, int ml,
+                           const avm_metadata_alpha_information_t *info,
+                           int valid) {
+  if (xl < 0 || xl >= GLOBAL_XLAYER_ID || ml < 0 || ml >= MAX_NUM_MLAYERS)
+    return;
+  if (persistence_idc != AVM_NO_PERSISTENCE) {
+    // The cancel flag does not affect information of GLOBAL persistence
+    if (!valid && pbi->alpha_info[xl][ml].valid &&
+        pbi->alpha_info[xl][ml].persistence == AVM_GLOBAL_PERSISTENCE)
+      return;
+    pbi->alpha_info[xl][ml].valid = valid;
+    pbi->alpha_info[xl][ml].persistence = persistence_idc;
+    if (info) pbi->alpha_info[xl][ml].info = *info;
+  } else {
+    pbi->alpha_info_tu[xl][ml].valid = valid;
+    if (info) pbi->alpha_info_tu[xl][ml].info = *info;
+  }
+}
+
+// Calls alpha_info_set() for every layer the metadata is addressed to.
+static void alpha_info_apply(AV2Decoder *pbi, const ObuHeader *obu_header,
+                             const avm_metadata_t *hdr,
+                             const avm_metadata_alpha_information_t *info,
+                             int valid) {
+  const int obu_x = obu_header->obu_xlayer_id;
+  const int global_obu = obu_x == GLOBAL_XLAYER_ID;
+  for (int xl = 0; xl < GLOBAL_XLAYER_ID; xl++) {
+    int mlayer_mask = 0;  // embedded layers of xl that the unit applies to
+    if (hdr->cancel_flag) {
+      // A cancel unit carries no layer information: it applies to the layers of
+      // the extended layer of the OBU, or to all of them in a global OBU.
+      mlayer_mask = (global_obu || xl == obu_x) ? 0xFF : 0;
+    } else if (hdr->layer_idc == AVM_LAYER_GLOBAL) {
+      mlayer_mask = (global_obu || xl == obu_x) ? 0xFF : 0;
+    } else if (hdr->layer_idc == AVM_LAYER_CURRENT) {
+      mlayer_mask =
+          (!global_obu && xl == obu_x) ? (1 << obu_header->obu_mlayer_id) : 0;
+    } else if (hdr->layer_idc == AVM_LAYER_VALUES) {
+      if (global_obu) {
+        mlayer_mask = (hdr->xlayer_map >> xl) & 1 ? hdr->mlayer_map[xl] : 0;
+      } else if (xl == obu_x) {
+        mlayer_mask = hdr->mlayer_map[obu_x];
+      }
+    }
+    for (int ml = 0; ml < MAX_NUM_MLAYERS; ml++) {
+      if ((mlayer_mask >> ml) & 1)
+        alpha_info_set(pbi, hdr->persistence_idc, xl, ml, info, valid);
+    }
+  }
+}
+
+// Handles one alpha information unit. payload is the metadata unit payload
+// (metadata type excluded). hdr holds the unit header fields. Ignored units
+// (reserved ai_alpha_use_idc) are not stored.
+static void read_metadata_alpha_information(AV2Decoder *const pbi,
+                                            const ObuHeader *obu_header,
+                                            const avm_metadata_t *hdr,
+                                            const uint8_t *payload,
+                                            size_t payload_sz) {
+  AV2_COMMON *const cm = &pbi->common;
+  if (hdr->cancel_flag) {
+    // (a cancel unit has no persistence field: treated like BASIC persistence)
+    // Cancels the earlier information; information of GLOBAL persistence is not
+    // affected by the cancel flag (6.16.3), see alpha_info_set().
+    alpha_info_apply(pbi, obu_header, hdr, NULL, 0);
+    return;
+  }
+  avm_metadata_alpha_information_t info;
+  const int res = avm_alpha_information_parse(payload, payload_sz, 0, &info);
+  if (res < 0) {
+    avm_internal_error(&cm->error, AVM_CODEC_CORRUPT_FRAME,
+                       "Incorrect alpha information metadata payload");
+  }
+  if (res > 0) return;  // reserved ai_alpha_use_idc: the unit is ignored
+  cm->alpha_information_params = info;
+  alloc_read_metadata(pbi, OBU_METADATA_TYPE_ALPHA_INFORMATION, payload,
+                      payload_sz, AVM_MIF_ANY_FRAME);
+  avm_metadata_t *last = pbi->metadata->metadata_array[pbi->metadata->sz - 1];
+  last->is_suffix = hdr->is_suffix;
+  last->necessity_idc = hdr->necessity_idc;
+  last->application_id = hdr->application_id;
+  last->cancel_flag = hdr->cancel_flag;
+  last->priority = hdr->priority;
+  last->persistence_idc = hdr->persistence_idc;
+  last->layer_idc = hdr->layer_idc;
+  last->xlayer_map = hdr->xlayer_map;
+  memcpy(last->mlayer_map, hdr->mlayer_map, sizeof(last->mlayer_map));
+  alpha_info_apply(pbi, obu_header, hdr, &info, 1);
+}
+
 static size_t read_metadata_obu(AV2Decoder *pbi, const uint8_t *data, size_t sz,
                                 ObuHeader *obu_header, int expected_suffix) {
   AV2_COMMON *const cm = &pbi->common;
@@ -1521,6 +1615,17 @@ static size_t read_metadata_obu(AV2Decoder *pbi, const uint8_t *data, size_t sz,
       return 0;
     }
     bytes_read += muh_size;
+    if (metadata.type == OBU_METADATA_TYPE_ALPHA_INFORMATION) {
+      if (!metadata.cancel_flag && sz - bytes_read < metadata.sz) {
+        cm->error.error_code = AVM_CODEC_CORRUPT_FRAME;
+        return 0;
+      }
+      read_metadata_alpha_information(pbi, obu_header, &metadata,
+                                      data + bytes_read,
+                                      metadata.cancel_flag ? 0 : metadata.sz);
+      if (!metadata.cancel_flag) bytes_read += metadata.sz;
+      continue;
+    }
     if (!metadata.cancel_flag) {
       if (sz - bytes_read < metadata.sz) {
         cm->error.error_code = AVM_CODEC_CORRUPT_FRAME;
@@ -1546,8 +1651,9 @@ static size_t read_metadata_obu(AV2Decoder *pbi, const uint8_t *data, size_t sz,
 // and does not return.
 // expected_suffix: 0 for prefix metadata, 1 for suffix metadata, -1 for no
 // validation
-static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
-                                  size_t sz, int expected_suffix) {
+static size_t read_metadata_short(AV2Decoder *pbi, const ObuHeader *obu_header,
+                                  const uint8_t *data, size_t sz,
+                                  int expected_suffix) {
   AV2_COMMON *const cm = &pbi->common;
   size_t type_length;
   uint64_t type_value;
@@ -1578,6 +1684,27 @@ static size_t read_metadata_short(AV2Decoder *pbi, const uint8_t *data,
   // Increase the type_length by 1 byte since there is one prefix byte added
   // before the type
   ++type_length;
+  if (metadata_type == OBU_METADATA_TYPE_ALPHA_INFORMATION) {
+    avm_metadata_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.type = metadata_type;
+    hdr.is_suffix = metadata_is_suffix;
+    hdr.cancel_flag = muh_cancel_flag;
+    hdr.layer_idc = (avm_metadata_layer_t)muh_layer_idc;
+    hdr.persistence_idc = (avm_metadata_persistence_t)muh_persistence_idc;
+    if (muh_cancel_flag) {
+      read_metadata_alpha_information(pbi, obu_header, &hdr, NULL, 0);
+      return sz;
+    }
+    // The payload is followed by the trailing bits byte (0x80)
+    if (sz < type_length + 2 || data[sz - 1] != 0x80) {
+      cm->error.error_code = AVM_CODEC_CORRUPT_FRAME;
+      return 0;
+    }
+    read_metadata_alpha_information(pbi, obu_header, &hdr, data + type_length,
+                                    sz - type_length - 1);
+    return sz;
+  }
   if (muh_cancel_flag) return sz;
 
   // Update the metadata with the header fields we read
@@ -2816,6 +2943,9 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
         }
         // Reset per-TU state unconditionally for the current stream.
         decoded_payload_size = read_temporal_delimiter_obu();
+        // Alpha information of NO_PERSISTENCE only applies within a temporal
+        // unit
+        memset(pbi->alpha_info_tu, 0, sizeof(pbi->alpha_info_tu));
         pbi->seen_frame_header = 0;
         pbi->next_start_tile = 0;
         pbi->seen_vcl_obu_in_this_tu = 0;
@@ -3151,7 +3281,8 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
         if (cm->error.error_code != AVM_CODEC_OK) return -1;
         break;
       case OBU_METADATA_SHORT:
-        decoded_payload_size = read_metadata_short(pbi, data, payload_size, 0);
+        decoded_payload_size =
+            read_metadata_short(pbi, &obu_header, data, payload_size, 0);
         if (cm->error.error_code != AVM_CODEC_OK) return -1;
         break;
       case OBU_METADATA_GROUP:
@@ -3267,7 +3398,8 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
         decoded_payload_size =
             read_metadata_obu(pbi, data, payload_size, &obu_header, 1);
       } else {
-        decoded_payload_size = read_metadata_short(pbi, data, payload_size, 1);
+        decoded_payload_size =
+            read_metadata_short(pbi, &obu_header, data, payload_size, 1);
       }
       obu_info *const curr_obu_info = &obu_list[count_obus_with_frame_unit];
       curr_obu_info->obu_type = obu_header.type;
