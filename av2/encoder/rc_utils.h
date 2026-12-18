@@ -15,6 +15,7 @@
 
 #include "av2/encoder/encoder.h"
 #include "avm_dsp/psnr.h"
+#include "avm_ports/system_state.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -119,27 +120,32 @@ static AVM_INLINE int recode_loop_test(AV2_COMP *cpi, int high_limit,
   const AV2EncoderConfig *const oxcf = &cpi->oxcf;
   const int frame_is_kfgfarf = frame_is_kf_gf_arf(cpi);
   const int eff_max_bw = av2_cq_effective_max_frame_bandwidth(cpi);
+  const int exceeds_max_bw = (rc->projected_frame_size >= eff_max_bw);
   const int eff_maxq =
-      (oxcf->rc_cfg.mode == AVM_CQ && rc->projected_frame_size >= eff_max_bw &&
-       q < rc->worst_quality)
+      (oxcf->rc_cfg.mode == AVM_CQ && exceeds_max_bw && q < rc->worst_quality)
           ? rc->worst_quality
           : maxq;
   int force_recode = 0;
 
-  if ((rc->projected_frame_size >= eff_max_bw) ||
-      (cpi->sf.hl_sf.recode_loop == ALLOW_RECODE) ||
-      (frame_is_kfgfarf &&
-       (cpi->sf.hl_sf.recode_loop == ALLOW_RECODE_KFARFGF))) {
+  if (exceeds_max_bw) {
+    // At or above the effective bandwidth cap: recode upward while Q headroom
+    // remains, and suppress undershoot branches so we never recode downward.
+    if (q < eff_maxq) {
+      force_recode = 1;
+    }
+  } else if ((cpi->sf.hl_sf.recode_loop == ALLOW_RECODE) ||
+             (frame_is_kfgfarf &&
+              (cpi->sf.hl_sf.recode_loop == ALLOW_RECODE_KFARFGF))) {
     // TODO(agrange) high_limit could be greater than the scale-down threshold.
     if ((rc->projected_frame_size > high_limit && q < eff_maxq) ||
         (rc->projected_frame_size < low_limit && q > minq)) {
       force_recode = 1;
     } else if (cpi->oxcf.rc_cfg.mode == AVM_CQ) {
+      const int eff_target = AVMMIN(rc->this_frame_target, eff_max_bw);
       // Deal with frame undershoot and whether or not we are
       // below the automatically set cq level.
       if (q > oxcf->rc_cfg.qp &&
-          rc->projected_frame_size <
-              (((int64_t)rc->this_frame_target * 7) >> 3)) {
+          rc->projected_frame_size < (((int64_t)eff_target * 7) >> 3)) {
         force_recode = 1;
       }
     }
@@ -176,21 +182,21 @@ static AVM_INLINE double av2_get_kf_boost_projection_factor(int frame_count) {
 
 static AVM_INLINE int get_regulated_q_overshoot(AV2_COMP *const cpi, int q_low,
                                                 int q_high, int top_index,
-                                                int bottom_index) {
+                                                int bottom_index,
+                                                int target_bits) {
   const AV2_COMMON *const cm = &cpi->common;
-  const RATE_CONTROL *const rc = &cpi->rc;
 
   av2_rc_update_rate_correction_factors(cpi, cm->width, cm->height);
 
   int q_regulated =
-      av2_rc_regulate_q(cpi, rc->this_frame_target, bottom_index,
+      av2_rc_regulate_q(cpi, target_bits, bottom_index,
                         AVMMAX(q_high, top_index), cm->width, cm->height);
 
   int retries = 0;
   while (q_regulated < q_low && retries < 10) {
     av2_rc_update_rate_correction_factors(cpi, cm->width, cm->height);
     q_regulated =
-        av2_rc_regulate_q(cpi, rc->this_frame_target, bottom_index,
+        av2_rc_regulate_q(cpi, target_bits, bottom_index,
                           AVMMAX(q_high, top_index), cm->width, cm->height);
     retries++;
   }
@@ -199,19 +205,19 @@ static AVM_INLINE int get_regulated_q_overshoot(AV2_COMP *const cpi, int q_low,
 
 static AVM_INLINE int get_regulated_q_undershoot(AV2_COMP *const cpi,
                                                  int q_high, int top_index,
-                                                 int bottom_index) {
+                                                 int bottom_index,
+                                                 int target_bits) {
   const AV2_COMMON *const cm = &cpi->common;
-  const RATE_CONTROL *const rc = &cpi->rc;
 
   av2_rc_update_rate_correction_factors(cpi, cm->width, cm->height);
-  int q_regulated = av2_rc_regulate_q(cpi, rc->this_frame_target, bottom_index,
-                                      top_index, cm->width, cm->height);
+  int q_regulated = av2_rc_regulate_q(cpi, target_bits, bottom_index, top_index,
+                                      cm->width, cm->height);
 
   int retries = 0;
   while (q_regulated > q_high && retries < 10) {
     av2_rc_update_rate_correction_factors(cpi, cm->width, cm->height);
-    q_regulated = av2_rc_regulate_q(cpi, rc->this_frame_target, bottom_index,
-                                    top_index, cm->width, cm->height);
+    q_regulated = av2_rc_regulate_q(cpi, target_bits, bottom_index, top_index,
+                                    cm->width, cm->height);
     retries++;
   }
   return q_regulated;
@@ -276,9 +282,9 @@ static AVM_INLINE void recode_loop_update_q(
   if (rc_cfg->mode == AVM_Q) return;
 
   const int last_q = *q;
+  const int eff_target = AVMMIN(rc->this_frame_target, eff_max_bw);
   int frame_over_shoot_limit = 0, frame_under_shoot_limit = 0;
-  av2_rc_compute_frame_size_bounds(cpi, rc->this_frame_target,
-                                   &frame_under_shoot_limit,
+  av2_rc_compute_frame_size_bounds(cpi, eff_target, &frame_under_shoot_limit,
                                    &frame_over_shoot_limit);
   if (frame_over_shoot_limit == 0) frame_over_shoot_limit = 1;
 
@@ -333,8 +339,9 @@ static AVM_INLINE void recode_loop_update_q(
     // Frame size out of permitted range:
     // Update correction factor & compute new Q to try...
     // Frame is too large
-    if (rc->projected_frame_size > rc->this_frame_target) {
-      // Special case if the projected size is > the max allowed.
+    if (rc->projected_frame_size > eff_target ||
+        rc->projected_frame_size >= eff_max_bw) {
+      // Special case if the projected size is >= the effective max allowed.
       if (*q == *q_high && rc->projected_frame_size >= eff_max_bw) {
         const double q_val_high_current =
             av2_convert_qindex_to_q(*q_high, cm->seq_params.bit_depth);
@@ -343,6 +350,9 @@ static AVM_INLINE void recode_loop_update_q(
             ((double)rc->projected_frame_size / AVMMAX(1, eff_max_bw));
         *q_high = av2_find_qindex(q_val_high_new, cm->seq_params.bit_depth,
                                   rc->best_quality, rc->worst_quality);
+        if (rc_cfg->mode == AVM_CQ && *q_high <= *q && *q < rc->worst_quality) {
+          *q_high = *q + 1;
+        }
       }
 
       // Raise Qlow as to at least the current value
@@ -356,13 +366,13 @@ static AVM_INLINE void recode_loop_update_q(
       } else if (loop_count == 2 && frame_is_intra_only(cm)) {
         const int q_mid = (*q_high + *q_low + 1) / 2;
         const int q_regulated = get_regulated_q_overshoot(
-            cpi, *q_low, *q_high, top_index, bottom_index);
+            cpi, *q_low, *q_high, top_index, bottom_index, eff_target);
         // Get 'q' in-between 'q_mid' and 'q_regulated' for a smooth
         // transition between loop_count < 2 and loop_count > 2.
         *q = (q_mid + q_regulated + 1) / 2;
       } else {
         *q = get_regulated_q_overshoot(cpi, *q_low, *q_high, top_index,
-                                       bottom_index);
+                                       bottom_index, eff_target);
       }
 
       *overshoot_seen = 1;
@@ -376,8 +386,8 @@ static AVM_INLINE void recode_loop_update_q(
         *q = (*q_high + *q_low) / 2;
       } else if (loop_count == 2 && frame_is_intra_only(cm)) {
         const int q_mid = (*q_high + *q_low) / 2;
-        const int q_regulated =
-            get_regulated_q_undershoot(cpi, *q_high, top_index, bottom_index);
+        const int q_regulated = get_regulated_q_undershoot(
+            cpi, *q_high, top_index, bottom_index, eff_target);
         // Get 'q' in-between 'q_mid' and 'q_regulated' for a smooth
         // transition between loop_count < 2 and loop_count > 2.
         *q = (q_mid + q_regulated) / 2;
@@ -390,7 +400,8 @@ static AVM_INLINE void recode_loop_update_q(
           *q_low = *q;
         }
       } else {
-        *q = get_regulated_q_undershoot(cpi, *q_high, top_index, bottom_index);
+        *q = get_regulated_q_undershoot(cpi, *q_high, top_index, bottom_index,
+                                        eff_target);
 
         // Special case reset for qlow for constrained quality.
         // This should only trigger where there is very substantial

@@ -1626,6 +1626,7 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
   // (sf->inter_sf.prune_bawp_by_gop_usage).
   cpi->bawp_gop_usage[0] = -1.0;
   cpi->bawp_gop_usage[1] = -1.0;
+  cpi->rd.r0_gf_index = -1;
 
   // The jmp_buf is valid only for the duration of the function that calls
   // setjmp(). Therefore, this function must reset the 'setjmp' field to 0
@@ -4547,12 +4548,6 @@ static int encode_with_recode_loop(AV2_COMP *cpi, size_t *size, uint8_t *dest) {
       recode_loop_update_q(cpi, &loop, &q, &q_low, &q_high, top_index,
                            bottom_index, &undershoot_seen, &overshoot_seen,
                            &low_cr_seen, loop_count);
-    }
-
-    // Special case for overlay frame.
-    if (loop && rc->is_src_frame_alt_ref &&
-        rc->projected_frame_size < av2_cq_effective_max_frame_bandwidth(cpi)) {
-      loop = 0;
     }
 
     if (loop) {

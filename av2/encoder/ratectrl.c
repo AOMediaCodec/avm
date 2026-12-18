@@ -1871,9 +1871,19 @@ static void get_intra_q_and_bounds(const AV2_COMP *cpi, int width, int height,
     // Baseline value derived from cpi->active_worst_quality and kf boost.
     active_best_quality =
         get_kf_active_quality(rc, active_worst_quality, bit_depth);
-    // In two-pass mode, apply screen-content and static-KF boost in linear
-    // Q-step space rather than dividing AV2's exponential+offset qindex
-    // directly.
+    // Allow somewhat lower kf minq with small image formats.
+    if ((width * height) <= (352 * 288)) {
+      q_adj_factor -= 0.25;
+    }
+
+    // Make a further adjustment based on the kf zero motion measure.
+    if (is_stat_consumption_stage_twopass(cpi)) {
+      q_adj_factor += 0.05 - (0.001 * (double)cpi->twopass.kf_zeromotion_pct);
+    }
+
+    // In two-pass mode, apply screen-content and static-KF boost
+    // multiplicatively in linear Q-step space (after additive adjustments
+    // above) rather than dividing AV2's exponential+offset qindex directly.
     if (cpi->is_screen_content_type) {
       if (is_stat_consumption_stage_twopass(cpi)) {
         if (rc->frames_to_key >= 16) {
@@ -1897,16 +1907,6 @@ static void get_intra_q_and_bounds(const AV2_COMP *cpi, int width, int height,
       q_adj_factor *= AVMMAX(0.45, boost_scale);
     }
 
-    // Allow somewhat lower kf minq with small image formats.
-    if ((width * height) <= (352 * 288)) {
-      q_adj_factor -= 0.25;
-    }
-
-    // Make a further adjustment based on the kf zero motion measure.
-    if (is_stat_consumption_stage_twopass(cpi)) {
-      q_adj_factor += 0.05 - (0.001 * (double)cpi->twopass.kf_zeromotion_pct);
-    }
-
     // Convert the adjustment factor to a qindex delta
     // on active_best_quality.
     q_val = av2_convert_qindex_to_q(active_best_quality, bit_depth);
@@ -1920,7 +1920,6 @@ static void get_intra_q_and_bounds(const AV2_COMP *cpi, int width, int height,
 static INLINE int cq_leaf_smooth_allowed(const AV2_COMP *cpi) {
   const RATE_CONTROL *const rc = &cpi->rc;
   if (cpi->oxcf.rc_cfg.mode != AVM_CQ || cpi->is_screen_content_type ||
-      av2_is_strong_scc(cpi) ||
       cpi->twopass.kf_zeromotion_pct >= STATIC_KF_GROUP_THRESH) {
     return 0;
   }
@@ -1934,7 +1933,6 @@ static INLINE int cq_leaf_smooth_allowed(const AV2_COMP *cpi) {
 }
 
 static void adjust_active_best_and_worst_quality(const AV2_COMP *cpi,
-                                                 const int is_intrl_arf_boost,
                                                  int gf_index,
                                                  int *active_worst,
                                                  int *active_best) {
@@ -1943,7 +1941,6 @@ static void adjust_active_best_and_worst_quality(const AV2_COMP *cpi,
   const int bit_depth = cpi->common.seq_params.bit_depth;
   int active_best_quality = *active_best;
   int active_worst_quality = *active_worst;
-  (void)is_intrl_arf_boost;
   // Extension to max or min Q if undershoot or overshoot is outside
   // the permitted range (matching libaom damped minQ + full maxQ extension).
   if (cpi->oxcf.rc_cfg.mode != AVM_Q) {
@@ -1972,8 +1969,9 @@ static void adjust_active_best_and_worst_quality(const AV2_COMP *cpi,
           (cpi->oxcf.rc_cfg.mode == AVM_CQ && rc->vbr_bits_off_target >= 0)
               ? AVMMIN(active_worst_quality, rc->active_worst_quality)
               : active_worst_quality;
-      if (parent_q > 0 && active_best_quality < parent_q) {
-        active_best_quality = AVMMIN(parent_q, pq_cap);
+      const int parent_floor = AVMMIN(parent_q, pq_cap);
+      if (parent_q > 0 && active_best_quality < parent_floor) {
+        active_best_quality = parent_floor;
       }
     }
     // Tail deficit cap-defense ramp scoped strictly to constrained-quality
@@ -2180,16 +2178,15 @@ static int get_active_best_quality(const AV2_COMP *const cpi,
   active_best_quality = get_gf_active_quality(
       rc, q, cpi->oxcf.gf_cfg.lag_in_frames == 0, bit_depth);
   // Constrained quality uses slightly lower active best (linear-Q scale)
-  // when unconstrained below the bitrate cap; when cap-constrained on non-SCC
-  // video, skip the extra 0.90x boost and de-overboost low-propagation ARFs.
-  if (rc_mode == AVM_CQ) {
-    const int64_t cap_slack =
-        cpi->is_screen_content_type ? 0 : (int64_t)rc->avg_frame_bandwidth * 8;
+  // when unconstrained below the bitrate cap on non-SCC video; when
+  // cap-constrained on non-SCC video, skip the extra 0.90x boost and
+  // de-overboost low-propagation ARFs.
+  if (rc_mode == AVM_CQ && !cpi->is_screen_content_type) {
+    const int64_t cap_slack = (int64_t)rc->avg_frame_bandwidth * 8;
     const int cq_cap_guard =
-        !av2_is_strong_scc(cpi) &&
         (active_worst_quality > oxcf->rc_cfg.qp ||
          cpi->twopass.extend_maxq > 0 || rc->vbr_bits_off_target < cap_slack);
-    if (!cq_cap_guard && !cpi->is_screen_content_type) {
+    if (!cq_cap_guard) {
       const double gf_q =
           av2_convert_qindex_to_q(active_best_quality, bit_depth);
       active_best_quality =
@@ -2282,7 +2279,6 @@ static int rc_pick_q_and_bounds(const AV2_COMP *cpi, int width, int height,
   int q;
 
   const FRAME_UPDATE_TYPE update_type = gf_group->update_type[gf_index];
-  const int is_intrl_arf_boost = update_type == INTNL_ARF_UPDATE;
 
   if (frame_is_intra_only(cm)) {
     const int is_fwd_kf = cm->current_frame.frame_type == KEY_FRAME &&
@@ -2313,7 +2309,9 @@ static int rc_pick_q_and_bounds(const AV2_COMP *cpi, int width, int height,
       // AVM_VBR/AVM_CQ path using freshly computed cpi->rd.r0, with CQBB
       // cap-overshoot guard.
       if (oxcf->rc_cfg.mode != AVM_Q && oxcf->algo_cfg.enable_tpl_model &&
-          gf_index == gf_group->index && gf_index < MAX_TPL_FRAME_IDX &&
+          oxcf->q_cfg.deltaq_mode == DELTA_Q_OBJECTIVE &&
+          oxcf->q_cfg.aq_mode == NO_AQ && gf_index == gf_group->index &&
+          gf_index == cpi->rd.r0_gf_index && gf_index < MAX_TPL_FRAME_IDX &&
           update_type == INTNL_ARF_UPDATE &&
           cpi->tpl_data.tpl_frame[gf_index].is_valid && cpi->rd.r0 > 1e-6 &&
           cpi->rd.r0 < 1.0 && active_worst_quality > parent_floor) {
@@ -2354,8 +2352,7 @@ static int rc_pick_q_and_bounds(const AV2_COMP *cpi, int width, int height,
     // retain recode headroom without collapsing q_top onto q_bot.
   }
 
-  adjust_active_best_and_worst_quality(cpi, is_intrl_arf_boost, gf_index,
-                                       &active_worst_quality,
+  adjust_active_best_and_worst_quality(cpi, gf_index, &active_worst_quality,
                                        &active_best_quality);
   if (oxcf->rc_cfg.mode == AVM_CQ && !frame_is_intra_only(cm) &&
       gf_group_pyramid_level(gf_group, gf_index) == MAX_ARF_LAYERS &&
