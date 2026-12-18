@@ -92,7 +92,7 @@ BruActiveMode set_sb_mbmi_bru_mode(const AV2_COMMON *cm, MACROBLOCKD *const xd,
     const int mi_grid_idx = get_mi_grid_idx(&cm->mi_params, mi_row, mi_col);
     const int mi_alloc_idx = get_alloc_mi_idx(&cm->mi_params, mi_row, mi_col);
     cm->mi_params.mi_grid_base[mi_grid_idx] =
-        &cm->mi_params.mi_alloc[mi_alloc_idx];
+        get_mi_alloc_entry(&cm->mi_params, mi_alloc_idx);
     xd->mi = cm->mi_params.mi_grid_base + mi_grid_idx;
     xd->mi[0]->sb_active_mode = bru_sb_mode;
     // if not active, propagate to all the mi in bsize

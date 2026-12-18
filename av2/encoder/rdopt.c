@@ -7815,11 +7815,11 @@ static AVM_INLINE MB_MODE_INFO *get_winner_mode_stats(
   MACROBLOCKD *xd = &x->e_mbd;
   if (is_warp_mode(winner_mbmi->motion_mode)) {
     if (!winner_mbmi->wm_params[0].invalid)
-      assign_warpmv(cm, xd->submi, bsize, &winner_mbmi->wm_params[0],
-                    xd->mi_row, xd->mi_col, 0);
+      assign_warpmv(cm, bsize, &winner_mbmi->wm_params[0], xd->mi_row,
+                    xd->mi_col, 0);
     if (!winner_mbmi->wm_params[1].invalid)
-      assign_warpmv(cm, xd->submi, bsize, &winner_mbmi->wm_params[1],
-                    xd->mi_row, xd->mi_col, 1);
+      assign_warpmv(cm, bsize, &winner_mbmi->wm_params[1], xd->mi_row,
+                    xd->mi_col, 1);
   }
   return winner_mbmi;
 }

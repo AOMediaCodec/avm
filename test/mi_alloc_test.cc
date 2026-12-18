@@ -21,6 +21,7 @@
 
 #include "av2/common/alloccommon.h"
 #include "av2/common/av2_common_int.h"
+#include "av2/common/mvref_common.h"
 #include "av2/encoder/encoder.h"
 #include "av2/encoder/encoder_utils.h"
 #include "av2/encoder/lookahead.h"
@@ -47,12 +48,13 @@ void InitCommonForRtEncoder(AV2_COMMON *cm) {
   cm->mi_params.free_mi = enc_free_mi;
   cm->mi_params.setup_mi = enc_setup_mi;
   cm->mi_params.set_mb_mi = enc_set_mb_mi_rt;
+  cm->mi_params.use_lazy_mi_alloc = true;
   cm->mi_params.mi_alloc_bsize = BLOCK_4X4;
 }
 
-void ExpectEncSetupMiOnlyZeroesActiveEntries(CommonModeInfoParams *mi_params,
-                                             int active_entries, int capacity) {
-  ASSERT_GT(active_entries, 0);
+void ExpectEncSetupMiLazyZeroesOnDemand(CommonModeInfoParams *mi_params,
+                                        int active_entries, int capacity) {
+  ASSERT_GT(active_entries, 1);
   ASSERT_LT(active_entries, capacity);
 
   // Stamp both the active region and the unused tail with a non-zero sentinel.
@@ -60,21 +62,37 @@ void ExpectEncSetupMiOnlyZeroesActiveEntries(CommonModeInfoParams *mi_params,
 
   enc_setup_mi(mi_params);
 
-  // Active region must be zeroed.
-  const auto *first_bytes =
-      reinterpret_cast<const uint8_t *>(&mi_params->mi_alloc[0]);
-  const auto *last_active_bytes = reinterpret_cast<const uint8_t *>(
-      &mi_params->mi_alloc[active_entries - 1]);
-  EXPECT_EQ(first_bytes[0], 0u);
-  EXPECT_EQ(last_active_bytes[sizeof(MB_MODE_INFO) - 1], 0u);
+  auto slot_bytes = [&](int idx) {
+    return reinterpret_cast<const uint8_t *>(&mi_params->mi_alloc[idx]);
+  };
+  constexpr size_t kLastByte = sizeof(MB_MODE_INFO) - 1;
 
-  // Unused tail beyond the active frame must not be touched by enc_setup_mi().
-  const auto *first_tail_bytes =
-      reinterpret_cast<const uint8_t *>(&mi_params->mi_alloc[active_entries]);
-  const auto *last_tail_bytes =
-      reinterpret_cast<const uint8_t *>(&mi_params->mi_alloc[capacity - 1]);
-  EXPECT_EQ(first_tail_bytes[0], 0x5Au);
-  EXPECT_EQ(last_tail_bytes[sizeof(MB_MODE_INFO) - 1], 0x5Au);
+  // enc_setup_mi() is O(1) and must not eagerly touch mi_alloc.
+  EXPECT_EQ(slot_bytes(0)[0], 0x5Au);
+  EXPECT_EQ(slot_bytes(active_entries - 1)[kLastByte], 0x5Au);
+  EXPECT_EQ(slot_bytes(active_entries)[0], 0x5Au);
+  EXPECT_EQ(slot_bytes(capacity - 1)[kLastByte], 0x5Au);
+
+  // Accessing slot 0 lazily zeroes only slot 0.
+  MB_MODE_INFO *const mi0 = get_mi_alloc_entry(mi_params, 0);
+  EXPECT_EQ(slot_bytes(0)[0], 0u);
+  EXPECT_EQ(slot_bytes(0)[kLastByte], 0u);
+  EXPECT_EQ(slot_bytes(1)[0], 0x5Au);
+
+  // Subsequent accesses in the same frame preserve written state.
+  mi0->segment_id = 3;
+  EXPECT_EQ(get_mi_alloc_entry(mi_params, 0)->segment_id, 3);
+
+  // Accessing the last active slot zeroes only that slot; tail stays untouched.
+  (void)get_mi_alloc_entry(mi_params, active_entries - 1);
+  EXPECT_EQ(slot_bytes(active_entries - 1)[0], 0u);
+  EXPECT_EQ(slot_bytes(active_entries - 1)[kLastByte], 0u);
+  EXPECT_EQ(slot_bytes(active_entries)[0], 0x5Au);
+  EXPECT_EQ(slot_bytes(capacity - 1)[kLastByte], 0x5Au);
+
+  // Advancing to the next frame invalidates slot 0 so it is re-zeroed on read.
+  enc_setup_mi(mi_params);
+  EXPECT_EQ(get_mi_alloc_entry(mi_params, 0)->segment_id, 0);
 }
 
 AV2EncoderConfig MakeMinimalRtConfig(int width, int height, int speed) {
@@ -328,8 +346,7 @@ TEST(MiAllocTest, EncSetupMiOnlyZeroesActiveEntriesAtRtSpeed8) {
   EXPECT_EQ(cm.mi_params.mi_alloc_size, capacity_4x4);
 
   const int active_8x8 = 256 * 160;
-  ExpectEncSetupMiOnlyZeroesActiveEntries(&cm.mi_params, active_8x8,
-                                          capacity_4x4);
+  ExpectEncSetupMiLazyZeroesOnDemand(&cm.mi_params, active_8x8, capacity_4x4);
 
   av2_free_context_buffers(&cm);
   EXPECT_EQ(cm.mi_params.mi_alloc_size, 0);
@@ -354,12 +371,82 @@ TEST(MiAllocTest, EncSetupMiOnlyZeroesActiveEntriesOnDownscaledFrame) {
   const int alloc_size_1d = mi_size_wide[cm.mi_params.mi_alloc_bsize];
   const int active_entries =
       cm.mi_params.mi_alloc_stride * (aligned_mi_rows / alloc_size_1d);
-  ExpectEncSetupMiOnlyZeroesActiveEntries(&cm.mi_params, active_entries,
-                                          capacity);
+  ExpectEncSetupMiLazyZeroesOnDemand(&cm.mi_params, active_entries, capacity);
 
   av2_free_context_buffers(&cm);
   EXPECT_EQ(cm.mi_params.mi_alloc_size, 0);
   EXPECT_EQ(cm.mi_params.mi_grid_size, 0);
+}
+
+TEST(MiAllocTest, EncSetupMiGenIdWrapAround) {
+  AV2_COMMON cm;
+  InitCommonForRtEncoder(&cm);
+  ASSERT_EQ(av2_alloc_context_buffers(&cm, 320, 240, /*speed=*/8), 0);
+
+  CommonModeInfoParams *const mi_params = &cm.mi_params;
+  mi_params->mi_alloc_gen_id = UINT16_MAX - 1;
+
+  // First call advances to UINT16_MAX.
+  enc_setup_mi(mi_params);
+  EXPECT_EQ(mi_params->mi_alloc_gen_id, UINT16_MAX);
+  MB_MODE_INFO *const mi0 = get_mi_alloc_entry(mi_params, 0);
+  mi0->segment_id = 5;
+  EXPECT_EQ(mi_params->mi_alloc_gen[0], UINT16_MAX);
+
+  // Next call wraps past UINT16_MAX -> clears generation stamps and resets
+  // to 1.
+  enc_setup_mi(mi_params);
+  EXPECT_EQ(mi_params->mi_alloc_gen_id, 1);
+  EXPECT_EQ(mi_params->mi_alloc_gen[0], 0);
+  EXPECT_EQ(get_mi_alloc_entry(mi_params, 0)->segment_id, 0);
+  EXPECT_EQ(mi_params->mi_alloc_gen[0], 1);
+
+  av2_free_context_buffers(&cm);
+}
+
+TEST(MiAllocTest, SubMiDirectIndexingAssignAndReset) {
+  for (int speed : { 0, 8 }) {
+    AV2_COMMON cm;
+    InitCommonForRtEncoder(&cm);
+    // Odd-ish dimensions (136x104 -> 34x26 4x4 MIs) to exercise boundary clamp.
+    ASSERT_EQ(av2_alloc_context_buffers(&cm, 136, 104, speed), 0);
+    const CommonModeInfoParams *const mi_params = &cm.mi_params;
+
+    WarpedMotionParams wm = {};
+    wm.wmtype = TRANSLATION;
+    // Constant translation: col=+16 (2 full-pels -> 16 1/8-pels), row=-24.
+    wm.wmmat[0] = 16 << (WARPEDMODEL_PREC_BITS - 3);
+    wm.wmmat[1] = -(24 << (WARPEDMODEL_PREC_BITS - 3));
+    wm.wmmat[2] = 1 << WARPEDMODEL_PREC_BITS;
+    wm.wmmat[5] = 1 << WARPEDMODEL_PREC_BITS;
+
+    // Assign a 32x32 block overlapping the bottom-right frame boundary.
+    const int mi_row = 24;
+    const int mi_col = 32;
+    auto expect_block_mv = [&](int16_t row, int16_t col) {
+      for (int r = mi_row; r < mi_params->mi_rows; ++r) {
+        for (int c = mi_col; c < mi_params->mi_cols; ++c) {
+          const SUBMB_INFO &sub =
+              mi_params->mi_alloc_sub[get_alloc_mi_idx(mi_params, r, c)];
+          EXPECT_EQ(sub.mv[0].as_mv.row, row);
+          EXPECT_EQ(sub.mv[0].as_mv.col, col);
+          EXPECT_EQ(sub.mv[1].as_int, 0u);
+        }
+      }
+    };
+
+    assign_warpmv(&cm, BLOCK_32X32, &wm, mi_row, mi_col, /*ref=*/0);
+    expect_block_mv(-24, 16);
+
+    // Untouched slot at (0, 0) must remain zero.
+    EXPECT_EQ(mi_params->mi_alloc_sub[0].mv[0].as_int, 0u);
+
+    // reset_submv() must zero all entries inside the block cleanly.
+    reset_submv(&cm, mi_row, mi_col, BLOCK_32X32);
+    expect_block_mv(0, 0);
+
+    av2_free_context_buffers(&cm);
+  }
 }
 
 #if CONFIG_AV2_DECODER

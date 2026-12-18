@@ -534,6 +534,12 @@ static int alloc_mi(CommonModeInfoParams *mi_params, AV2_COMMON *cm,
         avm_calloc(alloc_mi_size, sizeof(*mi_params->mi_alloc));
     if (!mi_params->mi_alloc) return 1;
     mi_params->mi_alloc_size = alloc_mi_size;
+    if (mi_params->use_lazy_mi_alloc) {
+      mi_params->mi_alloc_gen =
+          avm_calloc(alloc_mi_size, sizeof(*mi_params->mi_alloc_gen));
+      if (!mi_params->mi_alloc_gen) return 1;
+      mi_params->mi_alloc_gen_id = 0;
+    }
 
     mi_params->mi_grid_base = (MB_MODE_INFO **)avm_calloc(
         mi_grid_size, sizeof(*mi_params->mi_grid_base));
@@ -544,9 +550,6 @@ static int alloc_mi(CommonModeInfoParams *mi_params, AV2_COMMON *cm,
     mi_params->mi_alloc_sub =
         avm_calloc(alloc_mi_size, sizeof(*mi_params->mi_alloc_sub));
     if (!mi_params->mi_alloc_sub) return 1;
-    mi_params->submi_grid_base = (SUBMB_INFO **)avm_calloc(
-        mi_grid_size, sizeof(*mi_params->submi_grid_base));
-    if (!mi_params->submi_grid_base) return 1;
 
     mi_params->tx_type_map =
         avm_calloc(mi_grid_size, sizeof(*mi_params->tx_type_map));
