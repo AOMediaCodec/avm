@@ -684,6 +684,41 @@ typedef struct cfg_options {
    * low-complexity level).
    */
   unsigned int enable_low_complexity_decode;
+
+  /*!\brief Alpha information metadata present flag
+   *
+   * If 1, the encoder writes an alpha information metadata unit
+   * (METADATA_TYPE_ALPHA_INFORMATION) with the values of alpha_info. Written
+   * as OBU_METADATA_SHORT or OBU_METADATA_GROUP according to
+   * use_short_metadata, for the current layer.
+   */
+  unsigned int alpha_info_present_flag;
+
+  /*!\brief Values of the alpha information metadata payload
+   *
+   * Used when alpha_info_present_flag is 1. The default is straight alpha in
+   * simple mode.
+   */
+  avm_metadata_alpha_information_t alpha_info;
+
+  /*!\brief Position of the alpha information metadata unit
+   *
+   * 0: prefix, written before the frame OBU (default).
+   * 1: suffix, written after the frame OBU.
+   */
+  unsigned int alpha_info_suffix;
+
+  /*!\brief persistence_idc of the alpha information metadata unit
+   *
+   * avm_metadata_persistence_t value. The default is AVM_GLOBAL_PERSISTENCE.
+   */
+  unsigned int alpha_info_persistence;
+
+  /*!\brief Frames that carry the alpha information metadata unit
+   *
+   * 0: key frames only (default). 1: every frame.
+   */
+  unsigned int alpha_info_every_frame;
 } cfg_options_t;
 
 /*!\brief Encoded Frame Flags

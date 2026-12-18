@@ -449,6 +449,16 @@ typedef struct AV2Decoder {
   AV2DecRowMTInfo frame_row_mt_info;
   avm_metadata_array_t *metadata;
 
+  // Alpha information metadata of each layer (xlayer, mlayer): persistent
+  // (GLOBAL / BASIC / ENHANCED persistence) and for the current temporal unit
+  // only (NO_PERSISTENCE, cleared at the temporal delimiter).
+  struct {
+    int valid;
+    int persistence;  // persistence_idc of the unit that set it
+    avm_metadata_alpha_information_t info;
+  } alpha_info[MAX_NUM_XLAYERS][MAX_NUM_MLAYERS],
+      alpha_info_tu[MAX_NUM_XLAYERS][MAX_NUM_MLAYERS];
+
   int context_update_tile_id;
   int skip_loop_filter;
   int skip_film_grain;

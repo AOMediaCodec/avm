@@ -515,3 +515,112 @@ void avm_img_upshift(avm_image_t *dst, const avm_image_t *src,
     lowbd_img_upshift(dst, src, input_shift);
   }
 }
+
+// ---- Alpha information metadata (METADATA_TYPE_ALPHA_INFORMATION) ----
+
+typedef struct {
+  const uint8_t *buf;
+  size_t bits;  // total
+  size_t pos;
+} AlphaBitReader;
+
+static int alpha_read_bits(AlphaBitReader *r, int n, uint32_t *v) {
+  if (r->pos + (size_t)n > r->bits) return -1;
+  uint64_t x = 0;
+  for (int i = 0; i < n; i++, r->pos++)
+    x = (x << 1) | ((r->buf[r->pos >> 3] >> (7 - (r->pos & 7))) & 1);
+  *v = (uint32_t)x;
+  return 0;
+}
+
+int avm_alpha_information_parse(const uint8_t *payload, size_t sz,
+                                unsigned int alpha_bit_depth,
+                                avm_metadata_alpha_information_t *info) {
+  if (!payload || !info || sz == 0) return -1;
+  memset(info, 0, sizeof(*info));
+  AlphaBitReader r = { payload, sz * 8, 0 };
+  uint32_t v;
+  if (alpha_read_bits(&r, 3, &v)) return -1;
+  info->alpha_use_idc = (uint8_t)v;
+  if (info->alpha_use_idc > AVM_ALPHA_UNSPECIFIED) return 1;  // ignored
+  if (alpha_read_bits(&r, 1, &v)) return -1;
+  info->alpha_simple_flag = (uint8_t)v;
+  if (info->alpha_simple_flag) {
+    // inferred values
+    if (alpha_bit_depth > 0 && alpha_bit_depth <= 32) {
+      info->alpha_opaque_value =
+          (uint32_t)((alpha_bit_depth == 32) ? 0xFFFFFFFFu
+                                             : ((1u << alpha_bit_depth) - 1));
+    }
+    return 0;
+  }
+  if (alpha_read_bits(&r, 5, &v)) return -1;
+  info->alpha_value_length = (uint8_t)(v + 1);
+  const int n = info->alpha_value_length;
+  if (alpha_read_bits(&r, 1, &v)) return -1;
+  info->alpha_bitdepth_msb_align_flag = (uint8_t)v;
+  if (alpha_read_bits(&r, 2, &v)) return -1;
+  info->alpha_clip_idc = (uint8_t)v;
+  if (alpha_read_bits(&r, 1, &v)) return -1;
+  info->alpha_incr_flag = (uint8_t)v;
+  if (alpha_read_bits(&r, n, &info->alpha_transparent_value)) return -1;
+  if (alpha_read_bits(&r, n, &info->alpha_opaque_value)) return -1;
+  if (alpha_read_bits(&r, 1, &v)) return -1;
+  info->native_color_domain_flag = (uint8_t)v;
+  if (info->native_color_domain_flag) {
+    if (alpha_read_bits(&r, 1, &v)) return -1;
+    info->color_range = (uint8_t)v;
+    if (alpha_read_bits(&r, 8, &v)) return -1;
+    info->color_primaries = (uint8_t)v;
+    if (alpha_read_bits(&r, 8, &v)) return -1;
+    info->transfer_characteristics = (uint8_t)v;
+    if (alpha_read_bits(&r, 8, &v)) return -1;
+    info->matrix_coefficients = (uint8_t)v;
+  }
+  return 0;
+}
+
+typedef struct {
+  uint8_t *buf;
+  size_t pos;
+} AlphaBitWriter;
+
+static void alpha_write_bits(AlphaBitWriter *w, uint32_t v, int n) {
+  for (int i = n - 1; i >= 0; i--, w->pos++) {
+    const uint8_t bit = (uint8_t)((v >> i) & 1);
+    if (bit) w->buf[w->pos >> 3] |= (uint8_t)(0x80 >> (w->pos & 7));
+  }
+}
+
+int avm_alpha_information_write(const avm_metadata_alpha_information_t *info,
+                                uint8_t *payload, size_t *sz) {
+  if (!info || !payload || !sz) return -1;
+  if (info->alpha_use_idc > AVM_ALPHA_UNSPECIFIED) return -1;
+  memset(payload, 0, 16);
+  AlphaBitWriter w = { payload, 0 };
+  alpha_write_bits(&w, info->alpha_use_idc, 3);
+  alpha_write_bits(&w, info->alpha_simple_flag ? 1 : 0, 1);
+  if (!info->alpha_simple_flag) {
+    const int n = info->alpha_value_length;
+    if (n < 1 || n > 32) return -1;
+    if (info->alpha_clip_idc > 2) return -1;
+    if (n < 32 && ((info->alpha_transparent_value >> n) != 0 ||
+                   (info->alpha_opaque_value >> n) != 0))
+      return -1;
+    alpha_write_bits(&w, (uint32_t)(n - 1), 5);
+    alpha_write_bits(&w, info->alpha_bitdepth_msb_align_flag ? 1 : 0, 1);
+    alpha_write_bits(&w, info->alpha_clip_idc, 2);
+    alpha_write_bits(&w, info->alpha_incr_flag ? 1 : 0, 1);
+    alpha_write_bits(&w, info->alpha_transparent_value, n);
+    alpha_write_bits(&w, info->alpha_opaque_value, n);
+    alpha_write_bits(&w, info->native_color_domain_flag ? 1 : 0, 1);
+    if (info->native_color_domain_flag) {
+      alpha_write_bits(&w, info->color_range ? 1 : 0, 1);
+      alpha_write_bits(&w, info->color_primaries, 8);
+      alpha_write_bits(&w, info->transfer_characteristics, 8);
+      alpha_write_bits(&w, info->matrix_coefficients, 8);
+    }
+  }
+  *sz = (w.pos + 7) / 8;
+  return 0;
+}

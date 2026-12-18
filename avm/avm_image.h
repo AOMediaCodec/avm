@@ -294,6 +294,42 @@ typedef struct avm_metadata_temporal_point_info_t {
                                             ticks*/
 } avm_metadata_temporal_point_info_t;
 
+/*!\brief Alpha information metadata: how an alpha frame is used with its
+ * texture
+ *
+ * Values of ai_alpha_use_idc (metadata_type METADATA_TYPE_ALPHA_INFORMATION).
+ */
+typedef enum avm_alpha_use_idc {
+  AVM_ALPHA_STRAIGHT = 0, /**< texture is multiplied by alpha after output */
+  AVM_ALPHA_PREMULTIPLIED = 1, /**< texture is already multiplied by alpha */
+  AVM_ALPHA_UNSPECIFIED = 2,   /**< usage given by external means */
+  // 3-7 are reserved for AVM use: units with these values are ignored
+} avm_alpha_use_idc_t;
+
+/*!\brief Alpha information metadata payload (metadata_alpha_information()).
+ *
+ * The elements that are not signalled have their inferred values after
+ * avm_alpha_information_parse(): simple_flag 1 means msb_align 0, clip_idc 0,
+ * incr 0, transparent 0, opaque (1 << alpha bit depth) - 1, no native color
+ * domain.
+ */
+typedef struct avm_metadata_alpha_information {
+  uint8_t alpha_use_idc;      /**< ai_alpha_use_idc, avm_alpha_use_idc_t */
+  uint8_t alpha_simple_flag;  /**< ai_alpha_simple_flag */
+  uint8_t alpha_value_length; /**< ai_alpha_value_length_minus_1 + 1 */
+  uint8_t
+      alpha_bitdepth_msb_align_flag; /**< ai_alpha_bitdepth_msb_align_flag */
+  uint8_t alpha_clip_idc;            /**< ai_alpha_clip_idc */
+  uint8_t alpha_incr_flag;           /**< ai_alpha_incr_flag */
+  uint32_t alpha_transparent_value;  /**< ai_alpha_transparent_value */
+  uint32_t alpha_opaque_value;       /**< ai_alpha_opaque_value */
+  uint8_t native_color_domain_flag;  /**< ai_native_color_domain_flag */
+  uint8_t color_range;               /**< ai_color_range */
+  uint8_t color_primaries;           /**< ai_color_primaries */
+  uint8_t transfer_characteristics;  /**< ai_transfer_characteristics */
+  uint8_t matrix_coefficients;       /**< ai_matrix_coefficients */
+} avm_metadata_alpha_information_t;
+
 /*!\brief Metadata persistence behavior
  *
  * Defines how long the metadata should remain valid and applicable
@@ -531,6 +567,37 @@ int avm_img_plane_width(const avm_image_t *img, int plane);
  * \param[in]    plane     Plane index
  */
 int avm_img_plane_height(const avm_image_t *img, int plane);
+
+/*!\brief Parses the payload of an alpha information metadata unit.
+ *
+ * \param[in]  payload         metadata unit payload (without metadata type)
+ * \param[in]  sz              payload size in bytes
+ * \param[in]  alpha_bit_depth bit depth of the alpha layer, used to infer the
+ *                             opaque value in simple mode (0: not known, the
+ *                             opaque value is then 0)
+ * \param[out] info            parsed values (inferred ones included)
+ *
+ * \return 0 on success, 1 if the unit has to be ignored (ai_alpha_use_idc is
+ *         reserved; only alpha_use_idc is set), -1 if the payload is too short
+ *         or the values are invalid.
+ */
+int avm_alpha_information_parse(const uint8_t *payload, size_t sz,
+                                unsigned int alpha_bit_depth,
+                                avm_metadata_alpha_information_t *info);
+
+/*!\brief Writes the payload of an alpha information metadata unit.
+ *
+ * \param[in]  info    values; alpha_value_length is used when simple_flag is 0
+ * \param[out] payload buffer, at least 16 bytes
+ * \param[out] sz      number of bytes written (the unit is byte aligned, the
+ *                     remaining bits are zero)
+ *
+ * \return 0 on success, -1 if the values cannot be coded (reserved
+ *         alpha_use_idc or clip_idc, value length outside 1..32, values that do
+ *         not fit in alpha_value_length bits).
+ */
+int avm_alpha_information_write(const avm_metadata_alpha_information_t *info,
+                                uint8_t *payload, size_t *sz);
 
 /*!\brief Add metadata to image.
  *

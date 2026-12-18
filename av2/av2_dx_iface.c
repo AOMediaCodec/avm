@@ -2154,6 +2154,34 @@ static avm_codec_err_t ctrl_set_row_mt(avm_codec_alg_priv_t *ctx,
   return AVM_CODEC_OK;
 }
 
+static avm_codec_err_t ctrl_get_alpha_information(avm_codec_alg_priv_t *ctx,
+                                                  va_list args) {
+  avm_alpha_information_query_t *const q =
+      va_arg(args, avm_alpha_information_query_t *);
+  if (!q) return AVM_CODEC_INVALID_PARAM;
+  if (q->xlayer_id < 0 || q->xlayer_id >= GLOBAL_XLAYER_ID ||
+      q->mlayer_id < 0 || q->mlayer_id >= MAX_NUM_MLAYERS)
+    return AVM_CODEC_INVALID_PARAM;
+  q->valid = 0;
+  q->persistence = 0;
+  memset(&q->info, 0, sizeof(q->info));
+  if (!ctx->frame_worker) return AVM_CODEC_ERROR;
+  AVxWorker *const worker = ctx->frame_worker;
+  FrameWorkerData *const frame_worker_data = (FrameWorkerData *)worker->data1;
+  const AV2Decoder *const pbi = frame_worker_data->pbi;
+  // information of the current temporal unit only (NO_PERSISTENCE) first
+  if (pbi->alpha_info_tu[q->xlayer_id][q->mlayer_id].valid) {
+    q->valid = 1;
+    q->persistence = AVM_NO_PERSISTENCE;
+    q->info = pbi->alpha_info_tu[q->xlayer_id][q->mlayer_id].info;
+  } else if (pbi->alpha_info[q->xlayer_id][q->mlayer_id].valid) {
+    q->valid = 1;
+    q->persistence = pbi->alpha_info[q->xlayer_id][q->mlayer_id].persistence;
+    q->info = pbi->alpha_info[q->xlayer_id][q->mlayer_id].info;
+  }
+  return AVM_CODEC_OK;
+}
+
 static avm_codec_ctrl_fn_map_t decoder_ctrl_maps[] = {
   { AV2_COPY_REFERENCE, ctrl_copy_reference },
 
@@ -2201,6 +2229,7 @@ static avm_codec_ctrl_fn_map_t decoder_ctrl_maps[] = {
   { AVMD_GET_SHOW_EXISTING_FRAME_FLAG, ctrl_get_show_existing_frame_flag },
   { AVMD_GET_S_FRAME_INFO, ctrl_get_s_frame_info },
   { AVMD_GET_FRAME_INFO, ctrl_get_dec_frame_info },
+  { AV2D_GET_ALPHA_INFORMATION, ctrl_get_alpha_information },
 
   CTRL_MAP_END,
 };
