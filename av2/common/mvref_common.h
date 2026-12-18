@@ -1009,14 +1009,14 @@ static INLINE int is_bv_valid_for_morph(const MV sub_pel_dv,
   return true;
 }
 
-// assign subblock mv from warp into submi
-void assign_warpmv(const AV2_COMMON *cm, SUBMB_INFO **submi, BLOCK_SIZE bsize,
+// assign subblock mv from warp into mi_alloc_sub
+void assign_warpmv(const AV2_COMMON *cm, BLOCK_SIZE bsize,
                    WarpedMotionParams *wm_params, int mi_row, int mi_col,
                    int ref);
 
-// span the first subblock info into all the rest subblocks in the same block
-void span_submv(const AV2_COMMON *cm, SUBMB_INFO **submi, int mi_row,
-                int mi_col, BLOCK_SIZE bsize, int ref);
+// Zero subblock motion info in mi_alloc_sub for the given block
+void reset_submv(const AV2_COMMON *cm, int mi_row, int mi_col,
+                 BLOCK_SIZE bsize);
 
 // Decide what the base warp model should be when using WARP_DELTA.
 // The warp model to use is signalled as a delta from this.

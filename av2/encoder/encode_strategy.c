@@ -1050,7 +1050,7 @@ void setup_mi(AV2_COMP *const cpi, YV12_BUFFER_CONFIG *src) {
   av2_setup_block_planes(xd, cm->seq_params.subsampling_x,
                          cm->seq_params.subsampling_y, num_planes);
 
-  set_mi_offsets(&cm->mi_params, xd, 0, 0, 0, 0);
+  set_mi_offsets(&cm->mi_params, xd, 0, 0);
 }
 
 // Apply temporal filtering to source frames and encode the filtered frame.

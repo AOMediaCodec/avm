@@ -160,7 +160,7 @@ static INLINE void set_offsets_for_motion_search(const AV2_COMP *const cpi,
   const int mi_height = mi_size_high[bsize];
 
   set_mode_info_offsets(&cpi->common.mi_params, &cpi->mbmi_ext_info, x, xd,
-                        mi_row, mi_col, mi_width, mi_height);
+                        mi_row, mi_col);
 
   // Set up destination pointers.
   av2_setup_dst_planes(xd->plane, &cm->cur_frame->buf, mi_row, mi_col, 0,

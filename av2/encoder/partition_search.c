@@ -436,7 +436,7 @@ static void encode_superblock(const AV2_COMP *const cpi, TileDataEnc *tile_data,
           if (y == 0 && x_idx == 0) continue;
           const int mi_idx =
               get_alloc_mi_idx(mi_params, mi_row + y, mi_col + x_idx);
-          xd->mi[x_idx + y * mis] = &mi_params->mi_alloc[mi_idx];
+          xd->mi[x_idx + y * mis] = get_mi_alloc_entry(mi_params, mi_idx);
           xd->mi[x_idx + y * mis]->skip_txfm[PLANE_TYPE_Y] =
               xd->mi[0]->skip_txfm[PLANE_TYPE_Y];
         }
@@ -514,7 +514,7 @@ void av2_set_offsets_without_segment_id(
   const int mi_height = mi_size_high[bsize];
 
   set_mode_info_offsets(&cpi->common.mi_params, &cpi->mbmi_ext_info, x, xd,
-                        mi_row, mi_col, mi_width, mi_height);
+                        mi_row, mi_col);
 
   set_entropy_context(xd, mi_row, mi_col, num_planes, chroma_ref_info);
 
@@ -2252,7 +2252,7 @@ static void build_one_split_tree(AV2_COMMON *const cm, TREE_TYPE tree_type,
   const int mi_grid_idx = get_mi_grid_idx(mi_params, mi_row, mi_col);
   const int mi_alloc_idx = get_alloc_mi_idx(mi_params, mi_row, mi_col);
   MB_MODE_INFO *mi = mi_params->mi_grid_base[mi_grid_idx] =
-      &mi_params->mi_alloc[mi_alloc_idx];
+      get_mi_alloc_entry(mi_params, mi_alloc_idx);
   const int final_bsize = mi->sb_type[PLANE_TYPE_Y];
 
   const int ss_x = cm->seq_params.subsampling_x;
@@ -2741,7 +2741,7 @@ static void set_split_mi_grid(AV2_COMMON *cm, int mi_row, int mi_col,
     const int grid_idx = get_mi_grid_idx(mi_params, row, col);
     const int alloc_idx = get_alloc_mi_idx(mi_params, row, col);
     MB_MODE_INFO *const mi = mi_params->mi_grid_base[grid_idx] =
-        &mi_params->mi_alloc[alloc_idx];
+        get_mi_alloc_entry(mi_params, alloc_idx);
     mi->sb_type[PLANE_TYPE_Y] = subsize;
     mi->sb_type[PLANE_TYPE_UV] = subsize;
   }
