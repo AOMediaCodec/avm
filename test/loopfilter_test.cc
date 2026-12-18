@@ -14,11 +14,13 @@
 #include <stdio.h>
 #include <string.h>
 #include <tuple>
+#include <vector>
 
 #include "config/avm_config.h"
 #include "config/avm_dsp_rtcd.h"
 
 #include "test/acm_random.h"
+#include "test/register_state_check.h"
 #include "test/util.h"
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
 
@@ -38,8 +40,6 @@ typedef tuple<LoopFilterFunc, LoopFilterFunc, int, int, int> Params;
 const int kNumCoeffs = 1024;
 
 const int number_of_iterations = 10000;
-
-const int kSpeedIterations = 50000000;
 
 class LoopFilterTest : public ::testing::TestWithParam<Params> {
  public:
@@ -119,6 +119,7 @@ class LoopFilterTest : public ::testing::TestWithParam<Params> {
 
  protected:
   void CheckResult();
+  void CheckExtremeValues();
   void RunSpeedTest();
 
  private:
@@ -148,8 +149,9 @@ void LoopFilterTest::CheckResult() {
 
     func_ref_(ref_s + 8 + pitch_ * 8, pitch_, filt_width_neg_, filt_width_pos_,
               &q_thr, &side_thr, bit_depth_, 0, 0);
-    func_test_(s + 8 + pitch_ * 8, pitch_, filt_width_neg_, filt_width_pos_,
-               &q_thr, &side_thr, bit_depth_, 0, 0);
+    ASM_REGISTER_STATE_CHECK(func_test_(s + 8 + pitch_ * 8, pitch_,
+                                        filt_width_neg_, filt_width_pos_,
+                                        &q_thr, &side_thr, bit_depth_, 0, 0));
     for (int j = 0; j < kNumCoeffs; ++j) {
       err_count += ref_s[j] != s[j];
     }
@@ -164,50 +166,132 @@ void LoopFilterTest::CheckResult() {
 }
 TEST_P(LoopFilterTest, CheckResult) { CheckResult(); }
 
-void LoopFilterTest::RunSpeedTest() {
+void LoopFilterTest::CheckExtremeValues() {
   ACMRandom rnd(ACMRandom::DeterministicSeed());
-  DECLARE_ALIGNED(16, uint16_t, s[kNumCoeffs]);
-  DECLARE_ALIGNED(16, uint16_t, ref_s[kNumCoeffs]);
+  DECLARE_ALIGNED(32, uint16_t, s[kNumCoeffs]);
+  DECLARE_ALIGNED(32, uint16_t, ref_s[kNumCoeffs]);
+
+  const uint16_t kQThreshs[] = { 0, 1, 15, 64, 120, 1024, 2048, 65535 };
+  const uint16_t kSideThreshs[] = { 0, 1, 16, 128, 210, 4095, 65535 };
+  const int kNumQ = sizeof(kQThreshs) / sizeof(kQThreshs[0]);
+  const int kNumSide = sizeof(kSideThreshs) / sizeof(kSideThreshs[0]);
+
+  for (int pattern = 0; pattern < 8; ++pattern) {
+    for (int qi = 0; qi < kNumQ; ++qi) {
+      for (int si = 0; si < kNumSide; ++si) {
+        const uint16_t q_thr = kQThreshs[qi];
+        const uint16_t side_thr = kSideThreshs[si];
+        for (int j = 0; j < kNumCoeffs; ++j) {
+          const int row = j / pitch_;
+          const int col = j % pitch_;
+          uint16_t val = 0;
+          switch (pattern) {
+            case 0: val = 0; break;
+            case 1: val = static_cast<uint16_t>(mask_); break;
+            case 2:
+              val = static_cast<uint16_t>(((row + col) & 1) ? mask_ : 0);
+              break;
+            case 3:
+              // Sharp vertical step at col == 8.
+              val = static_cast<uint16_t>(col < 8 ? 0 : mask_);
+              break;
+            case 4:
+              // Sharp horizontal step at row == 8.
+              val = static_cast<uint16_t>(row < 8 ? mask_ : 0);
+              break;
+            case 5:
+              // Mild step across both boundaries (triggers long filters with
+              // non-zero delta_m2).
+              val = static_cast<uint16_t>((mask_ / 2) + (col < 8 ? -4 : 4) +
+                                          (row < 8 ? -3 : 3));
+              break;
+            case 6:
+              // Near-extremes with small random jitter.
+              val = static_cast<uint16_t>(
+                  (col < 8 ? (rnd.Rand8() & 7) : (mask_ - (rnd.Rand8() & 7))) &
+                  mask_);
+              break;
+            default: val = static_cast<uint16_t>(rnd.Rand16() & mask_); break;
+          }
+          s[j] = val;
+          ref_s[j] = val;
+        }
+
+        func_ref_(ref_s + 8 + pitch_ * 8, pitch_, filt_width_neg_,
+                  filt_width_pos_, &q_thr, &side_thr, bit_depth_, 0, 0);
+        ASM_REGISTER_STATE_CHECK(
+            func_test_(s + 8 + pitch_ * 8, pitch_, filt_width_neg_,
+                       filt_width_pos_, &q_thr, &side_thr, bit_depth_, 0, 0));
+
+        for (int j = 0; j < kNumCoeffs; ++j) {
+          ASSERT_EQ(ref_s[j], s[j])
+              << "Mismatch at pattern=" << pattern << " q_thr=" << q_thr
+              << " side_thr=" << side_thr << " idx=" << j
+              << " bd=" << bit_depth_ << " neg=" << filt_width_neg_
+              << " pos=" << filt_width_pos_;
+        }
+      }
+    }
+  }
+}
+TEST_P(LoopFilterTest, CheckExtremeValues) { CheckExtremeValues(); }
+
+void LoopFilterTest::RunSpeedTest() {
+  const int kStride = 16;
+  const int kBufElems = kStride * kStride;
+  const int kBatch = 128;
+  const int kOuter = 20000;
+  std::vector<uint16_t> init_bufs(kBatch * kBufElems);
+  std::vector<uint16_t> bufs(kBatch * kBufElems);
 
   const uint16_t q_thr = 120;
   const uint16_t side_thr = 210;
+  const int mid = mask_ / 2;
+  // Construct a clean step across row == 8 and col == 8 so that filt_choice
+  // selects the full filter width while delta_m2 != 0 (no early exit).
+  for (int b = 0; b < kBatch; ++b) {
+    uint16_t *dst = &init_bufs[b * kBufElems];
+    for (int r = 0; r < kStride; ++r) {
+      for (int c = 0; c < kStride; ++c) {
+        dst[r * kStride + c] =
+            static_cast<uint16_t>(mid + (c < 8 ? -4 : 4) + (r < 8 ? -4 : 4));
+      }
+    }
+  }
 
-  // Generate a constant input block by setting limit = 1 in InitInput(). This
-  // prevents filt_choice_highbd() from reducing the filter length, but results
-  // in delta_m2 = 0. Thus, to measure the correct scaling comment out the early
-  // return "if (is_delta_m2_zero == 0xFFFF) return" in
-  // filt_generic_asym_highbd_hor_4px_sse4_1() and
-  // filt_generic_asym_highbd_ver_4px_sse4_1().
-  InitInput(s, ref_s, &rnd, 1, mask_, pitch_, 0, 0xff);
-
+  int64_t elapsed_c_us = 0;
+  int64_t elapsed_opt_us = 0;
   avm_usec_timer timer;
-  avm_usec_timer_start(&timer);
-  for (int i = 0; i < kSpeedIterations; ++i) {
-    func_ref_(ref_s + 8 + pitch_ * 8, pitch_, filt_width_neg_, filt_width_pos_,
-              &q_thr, &side_thr, bit_depth_, 0, 0);
-  }
-  avm_usec_timer_mark(&timer);
-  auto elapsed_time_c = avm_usec_timer_elapsed(&timer);
+  for (int iter = 0; iter < kOuter; ++iter) {
+    memcpy(bufs.data(), init_bufs.data(), bufs.size() * sizeof(uint16_t));
+    avm_usec_timer_start(&timer);
+    for (int b = 0; b < kBatch; ++b) {
+      func_ref_(&bufs[b * kBufElems + 8 + kStride * 8], kStride,
+                filt_width_neg_, filt_width_pos_, &q_thr, &side_thr, bit_depth_,
+                0, 0);
+    }
+    avm_usec_timer_mark(&timer);
+    elapsed_c_us += avm_usec_timer_elapsed(&timer);
 
-  avm_usec_timer_start(&timer);
-  for (int i = 0; i < kSpeedIterations; ++i) {
-    func_test_(s + 8 + pitch_ * 8, pitch_, filt_width_neg_, filt_width_pos_,
-               &q_thr, &side_thr, bit_depth_, 0, 0);
+    memcpy(bufs.data(), init_bufs.data(), bufs.size() * sizeof(uint16_t));
+    avm_usec_timer_start(&timer);
+    for (int b = 0; b < kBatch; ++b) {
+      func_test_(&bufs[b * kBufElems + 8 + kStride * 8], kStride,
+                 filt_width_neg_, filt_width_pos_, &q_thr, &side_thr,
+                 bit_depth_, 0, 0);
+    }
+    avm_usec_timer_mark(&timer);
+    elapsed_opt_us += avm_usec_timer_elapsed(&timer);
   }
-  avm_usec_timer_mark(&timer);
-  auto elapsed_time_opt = avm_usec_timer_elapsed(&timer);
 
-  float c_time_per_filter_block =
-      (float)1000.0 * elapsed_time_c / (kSpeedIterations);
-  float opt_time_per_filter_block =
-      (float)1000.0 * elapsed_time_opt / (kSpeedIterations);
-  float scaling = c_time_per_filter_block / opt_time_per_filter_block;
-  printf("\n filt_width_neg=%d, filt_width_pos=%d, bit_depth=%d",
-         filt_width_neg_, filt_width_pos_, bit_depth_);
+  const double total_calls = static_cast<double>(kOuter) * kBatch;
+  const double c_ns = (1000.0 * elapsed_c_us) / total_calls;
+  const double opt_ns = (1000.0 * elapsed_opt_us) / total_calls;
   printf(
-      "\n c_time_per_filter_block=%10.5f, opt_time_per_filter_block=%10.5f,"
-      "  scaling=%f",
-      c_time_per_filter_block, opt_time_per_filter_block, scaling);
+      "\nfilt_width_neg=%d, filt_width_pos=%d, bit_depth=%d: "
+      "c=%.2f ns, opt=%.2f ns, speedup=%.2fx\n",
+      filt_width_neg_, filt_width_pos_, bit_depth_, c_ns, opt_ns,
+      c_ns / opt_ns);
 }
 TEST_P(LoopFilterTest, DISABLED_RunSpeedTest) { RunSpeedTest(); }
 
@@ -314,6 +398,35 @@ const Params kLoopFilterTest[] = {
 INSTANTIATE_TEST_SUITE_P(SSE4_1, LoopFilterTest,
                          ::testing::ValuesIn(kLoopFilterTest));
 #endif  // HAVE_SSE4_1
+
+#if HAVE_AVX2
+std::vector<Params> MakeLpfTestParams(LoopFilterFunc horz,
+                                      LoopFilterFunc vert) {
+  static const int kBitDepths[] = { 8, 10, 12 };
+  static const int kWidths[][2] = { { 4, 4 },   { 6, 8 },   { 8, 8 },
+                                    { 6, 10 },  { 10, 10 }, { 14, 14 },
+                                    { 14, 18 }, { 18, 18 } };
+  const struct {
+    LoopFilterFunc opt;
+    LoopFilterFunc ref;
+  } kFuncs[] = { { horz, &avm_highbd_lpf_horizontal_generic_c },
+                 { vert, &avm_highbd_lpf_vertical_generic_c } };
+  std::vector<Params> params;
+  for (const auto &fn : kFuncs) {
+    for (int bd : kBitDepths) {
+      for (const auto &w : kWidths) {
+        params.push_back(make_tuple(fn.opt, fn.ref, bd, w[0], w[1]));
+      }
+    }
+  }
+  return params;
+}
+
+INSTANTIATE_TEST_SUITE_P(AVX2, LoopFilterTest,
+                         ::testing::ValuesIn(MakeLpfTestParams(
+                             &avm_highbd_lpf_horizontal_generic_avx2,
+                             &avm_highbd_lpf_vertical_generic_avx2)));
+#endif  // HAVE_AVX2
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(LoopFilterTest);
 }  // namespace
