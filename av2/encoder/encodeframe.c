@@ -202,6 +202,30 @@ static unsigned int get_sb_source_sad(const AV2_COMP *cpi, const MACROBLOCK *x,
 
   if (mi_row + block_height <= cpi->common.mi_params.mi_rows &&
       mi_col + block_width <= cpi->common.mi_params.mi_cols) {
+    // Reuse 64x64 source SADs already computed in
+    // av2_rc_scene_detection_onepass_rt() when operating on unscaled frames.
+    if (cpi->src_sad_blk_64x64 != NULL && cpi->source == cpi->unscaled_source &&
+        cpi->last_source == cpi->unscaled_last_source &&
+        cpi->oxcf.tune_cfg.tuning != AVM_TUNE_VMAF_NEG_MAX_GAIN &&
+        (sb_size == BLOCK_64X64 || sb_size == BLOCK_128X128 ||
+         sb_size == BLOCK_256X256)) {
+      const int cols64 = cpi->common.width >> 6;
+      const int rows64 = cpi->common.height >> 6;
+      const int step64 = block_width >> 4;
+      const int r0 = mi_row >> 4;
+      const int c0 = mi_col >> 4;
+      if (cols64 * rows64 == cpi->src_sad_blk_alloc_size && r0 >= 0 &&
+          c0 >= 0 && r0 + step64 <= rows64 && c0 + step64 <= cols64) {
+        assert((mi_row & 15) == 0 && (mi_col & 15) == 0);
+        uint64_t sum = 0;
+        for (int r = 0; r < step64; ++r) {
+          for (int c = 0; c < step64; ++c) {
+            sum += cpi->src_sad_blk_64x64[(r0 + r) * cols64 + (c0 + c)];
+          }
+        }
+        return (unsigned int)sum;
+      }
+    }
     return cpi->fn_ptr[sb_size].sdf(src_y, src_stride, last_src_y,
                                     last_src_stride);
   }
@@ -2675,6 +2699,9 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
   if (cpi->sf.inter_sf.prune_bawp_by_gop_usage &&
       should_prune_bawp_by_gop_usage(cpi))
     features->enable_bawp = 0;
+  if (features->enable_bawp && cpi->sf.inter_sf.disable_bawp_non_boosted &&
+      !frame_is_kf_gf_arf(cpi))
+    features->enable_bawp = 0;
   if (features->enable_bawp && cpi->sf.inter_sf.enable_fast_bawp)
     features->enable_bawp = av2_set_on_bawp_picture_level(cpi);
 
@@ -2705,7 +2732,8 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
       SUB_PU_QTHR + (cm->seq_params.bit_depth - AVM_BITS_8) * SUB_PU_BD_FACTOR;
   if (cm->seq_params.enable_lf_sub_pu &&
       (cm->quant_params.base_qindex >= sub_pu_qp_thr) &&
-      (cm->current_frame.frame_type == INTER_FRAME || frame_is_sframe(cm)))
+      (cm->current_frame.frame_type == INTER_FRAME || frame_is_sframe(cm)) &&
+      !cpi->sf.lpf_sf.disable_lf_sub_pu)
     cm->features.allow_lf_sub_pu = 1;
   else
     cm->features.allow_lf_sub_pu = 0;

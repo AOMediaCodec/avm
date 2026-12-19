@@ -613,41 +613,42 @@ BLOCK_SIZE av2_select_sb_size(const AV2_COMP *const cpi) {
 
   assert(oxcf->tool_cfg.superblock_size == AVM_SUPERBLOCK_SIZE_DYNAMIC);
 
+  const int short_side =
+      AVMMIN(oxcf->frm_dim_cfg.width, oxcf->frm_dim_cfg.height);
   BLOCK_SIZE chosen;
-  if (oxcf->resize_cfg.resize_mode != RESIZE_NONE) {
+  if (oxcf->mode == GOOD && oxcf->speed >= 8) {
+    // At GOOD speed >= 8, cap superblock size consistently across resize and
+    // non-resize (and regardless of two-pass partition search) to limit
+    // partition search cost: 128x128 at >= 720p, 64x64 below 720p.
+    chosen = short_side >= 720 ? BLOCK_128X128 : BLOCK_64X64;
+  } else if (oxcf->resize_cfg.resize_mode != RESIZE_NONE) {
     // Use the configured size (top resolution) on resize so superblock size
     // stays constant across frames and passes, while matching the RESIZE_NONE
     // speed heuristic at the top resolution.
-    const int top_short_side =
-        AVMMIN(oxcf->frm_dim_cfg.width, oxcf->frm_dim_cfg.height);
     if (oxcf->speed >= 3 && !av2_wants_two_pass_partition(oxcf)) {
-      chosen = top_short_side > 480 ? BLOCK_128X128 : BLOCK_64X64;
+      chosen = short_side > 480 ? BLOCK_128X128 : BLOCK_64X64;
     } else {
-      chosen = top_short_side >= 720  ? BLOCK_256X256
-               : top_short_side > 480 ? BLOCK_128X128
-                                      : BLOCK_64X64;
+      chosen = short_side >= 720  ? BLOCK_256X256
+               : short_side > 480 ? BLOCK_128X128
+                                  : BLOCK_64X64;
     }
   } else if (oxcf->speed >= 3 && !av2_wants_two_pass_partition(oxcf)) {
     // TODO(any): Possibly could improve this with a heuristic.
     // When resize is on, 'cm->width / height' can change between calls, so we
     // don't apply this heuristic there. Things break if superblock size
     // changes between the first pass and second pass encoding, which is why
-    // this heuristic is not configured as a speed-feature. Two-pass partition
-    // search requires a large superblock, so the small-SB heuristic is
-    // guarded on the same predicate.
+    // this heuristic is not configured as a speed-feature. For speeds < 8,
+    // two-pass partition search prefers a larger superblock, so the small-SB
+    // heuristic is guarded on the same predicate.
     const AV2_COMMON *const cm = &cpi->common;
     chosen = AVMMIN(cm->width, cm->height) > 480 ? BLOCK_128X128 : BLOCK_64X64;
   } else {
-    chosen = AVMMIN(oxcf->frm_dim_cfg.width, oxcf->frm_dim_cfg.height) >= 720
-                 ? BLOCK_256X256
-                 : BLOCK_128X128;
+    chosen = short_side >= 720 ? BLOCK_256X256 : BLOCK_128X128;
   }
 
   // Never choose an SB larger than the shortest side of the frame. This
   // avoids a known issue where two-pass partition on multi-layer content
   // produces a malformed OBU when the SB spans a small frame.
-  const int short_side =
-      AVMMIN(oxcf->frm_dim_cfg.width, oxcf->frm_dim_cfg.height);
   while (chosen != BLOCK_64X64 && block_size_wide[chosen] > short_side) {
     chosen = (chosen == BLOCK_256X256) ? BLOCK_128X128 : BLOCK_64X64;
   }

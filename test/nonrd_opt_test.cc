@@ -253,7 +253,8 @@ TEST_F(NonRdOptTest, BlockYrdNonRdFastPathsAndEarlyExit) {
         RD_STATS got;
         int got_skip = -1;
         av2_block_yrd_nonrd(cpi_, x, &got, &got_skip, bsize, TX_8X8, DCT_DCT,
-                            kBaseRate, thresh, known_sse);
+                            kBaseRate, thresh, known_sse,
+                            /*reuse_src_diff=*/false);
         ExpectRdStatsEq(got, got_skip, ref, ref_skip);
       }
     }
@@ -294,7 +295,8 @@ TEST_F(NonRdOptTest, BlockYrdNonRdFastPathsAndEarlyExit) {
     av2_block_yrd(cpi_, x, &ref, &ref_skip, tc.bsize, tc.tx_size, tc.tx_type);
     ASSERT_EQ(ref_skip, 1);
     av2_block_yrd_nonrd(cpi_, x, &got, &got_skip, tc.bsize, tc.tx_size,
-                        tc.tx_type, kBaseRate, INT64_MAX, known_sse);
+                        tc.tx_type, kBaseRate, INT64_MAX, known_sse,
+                        /*reuse_src_diff=*/false);
     ExpectRdStatsEq(got, got_skip, ref, ref_skip);
   }
   // Non-Hadamard fallback (!use_hadamard): known_sse matches vf SSE.
@@ -317,7 +319,8 @@ TEST_F(NonRdOptTest, BlockYrdNonRdFastPathsAndEarlyExit) {
     int ref_skip = -1, got_skip = -1;
     av2_block_yrd(cpi_, x, &ref, &ref_skip, tc.bsize, tc.tx_size, DCT_DCT);
     av2_block_yrd_nonrd(cpi_, x, &got, &got_skip, tc.bsize, tc.tx_size, DCT_DCT,
-                        kBaseRate, INT64_MAX, static_cast<int64_t>(vf_sse));
+                        kBaseRate, INT64_MAX, static_cast<int64_t>(vf_sse),
+                        /*reuse_src_diff=*/false);
     ExpectRdStatsEq(got, got_skip, ref, ref_skip);
   }
 
@@ -388,7 +391,8 @@ TEST_F(NonRdOptTest, BlockYrdNonRdFastPathsAndEarlyExit) {
       RD_STATS pruned;
       int pruned_skip = -1;
       av2_block_yrd_nonrd(cpi_, x, &pruned, &pruned_skip, tc.bsize, tc.tx_size,
-                          tc.tx_type, kBaseRate, tu0_bound, sse_arg);
+                          tc.tx_type, kBaseRate, tu0_bound, sse_arg,
+                          /*reuse_src_diff=*/false);
       EXPECT_EQ(pruned.rdcost, INT64_MAX);
 
       // One above TU 0's lower bound: must not prune after TU 0 and must match
@@ -396,8 +400,69 @@ TEST_F(NonRdOptTest, BlockYrdNonRdFastPathsAndEarlyExit) {
       RD_STATS kept;
       int kept_skip = -1;
       av2_block_yrd_nonrd(cpi_, x, &kept, &kept_skip, tc.bsize, tc.tx_size,
-                          tc.tx_type, kBaseRate, tu0_bound + 1, sse_arg);
+                          tc.tx_type, kBaseRate, tu0_bound + 1, sse_arg,
+                          /*reuse_src_diff=*/false);
       ExpectRdStatsEq(kept, kept_skip, full_ref, full_skip);
+    }
+  }
+}
+
+// Verify av2_block_yrd_nonrd(..., IDTX, ..., reuse_src_diff=true) after a
+// preceding DCT_DCT call matches av2_block_yrd(..., IDTX) identically.
+TEST_F(NonRdOptTest, BlockYrdNonRdReuseSrcDiff) {
+  MACROBLOCK *const x = &cpi_->td.mb;
+  constexpr int kBaseRate = 500;
+  struct ReuseCase {
+    BLOCK_SIZE bsize;
+    TX_SIZE tx_size;
+  };
+  const ReuseCase kCases[] = {
+    { BLOCK_8X8, TX_8X8 },
+    { BLOCK_16X16, TX_16X16 },
+    { BLOCK_32X16, TX_16X16 },
+  };
+  for (const ReuseCase &tc : kCases) {
+    SCOPED_TRACE(::testing::Message()
+                 << "reuse_src_diff bsize=" << static_cast<int>(tc.bsize)
+                 << " tx_size=" << static_cast<int>(tc.tx_size));
+    const int bw = block_size_wide[tc.bsize];
+    const int bh = block_size_high[tc.bsize];
+    const int num_4x4_blk = mi_size_wide[tc.bsize] * mi_size_high[tc.bsize];
+    for (int r = 0; r < bh; ++r) {
+      for (int c = 0; c < bw; ++c) {
+        dst_buf_[r * kBufStride + c] = 128;
+        const int diff = ((r * 7 + c * 13) % 41) - 20;
+        src_buf_[r * kBufStride + c] = static_cast<uint16_t>(128 + diff);
+      }
+    }
+    const int64_t known_sse =
+        ComputeBlockSse(src_buf_, dst_buf_, kBufStride, bw, bh);
+
+    uint8_t *const blk_skip = x->txfm_search_info.blk_skip[AVM_PLANE_Y];
+    std::memset(blk_skip, kBlkSkipSentinel1,
+                sizeof(x->txfm_search_info.blk_skip[AVM_PLANE_Y]));
+    RD_STATS ref_idtx;
+    int ref_skip = -1;
+    av2_block_yrd(cpi_, x, &ref_idtx, &ref_skip, tc.bsize, tc.tx_size, IDTX);
+    uint8_t ref_blk_skip[MAX_MIB_SIZE * MAX_MIB_SIZE];
+    std::memcpy(ref_blk_skip, blk_skip, sizeof(ref_blk_skip));
+
+    std::fill_n(x->plane[AVM_PLANE_Y].src_diff, MAX_SB_SQUARE, kSrcDiffPoison);
+    std::memset(blk_skip, kBlkSkipSentinel1,
+                sizeof(x->txfm_search_info.blk_skip[AVM_PLANE_Y]));
+    RD_STATS dct_rdc;
+    int dct_skip = -1;
+    av2_block_yrd_nonrd(cpi_, x, &dct_rdc, &dct_skip, tc.bsize, tc.tx_size,
+                        DCT_DCT, kBaseRate, INT64_MAX, known_sse,
+                        /*reuse_src_diff=*/false);
+    RD_STATS got_idtx;
+    int got_skip = -1;
+    av2_block_yrd_nonrd(cpi_, x, &got_idtx, &got_skip, tc.bsize, tc.tx_size,
+                        IDTX, kBaseRate, INT64_MAX, known_sse,
+                        /*reuse_src_diff=*/true);
+    ExpectRdStatsEq(got_idtx, got_skip, ref_idtx, ref_skip);
+    for (int i = 0; i < num_4x4_blk; ++i) {
+      EXPECT_EQ(is_blk_skip(blk_skip, i), is_blk_skip(ref_blk_skip, i));
     }
   }
 }

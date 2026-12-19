@@ -25,6 +25,10 @@
 #include "av2/encoder/partition_strategy.h"
 #include "av2/encoder/rd.h"
 
+// Maximum pre-#5889 speed index seen during partition early-termination MLP
+// training; higher speeds clamp their mapped speed feature to this value.
+#define PARTITION_ET_MAX_TRAINED_SPEED 6
+
 float av2_partition_et_predict(const float *features) {
   float z[PART_ET_NUM_FEATURES];
   for (int i = 0; i < PART_ET_NUM_FEATURES; ++i) {
@@ -149,8 +153,10 @@ static void compute_partition_et_features(
   const MACROBLOCKD *const xd = &x->e_mbd;
   // The net was trained before speed 1 was inserted, so it is fed the
   // speed whose search its features describe: new 1 and 2 are both the
-  // old speed 1, and new n >= 3 is old n - 1.
-  f[k++] = (float)(cpi->speed <= 1 ? cpi->speed : cpi->speed - 1);
+  // old speed 1, and new n >= 3 is old n - 1 (clamped to the maximum
+  // trained speed).
+  const int et_speed = cpi->speed <= 1 ? cpi->speed : cpi->speed - 1;
+  f[k++] = (float)AVMMIN(et_speed, PARTITION_ET_MAX_TRAINED_SPEED);
   f[k++] = log2f((float)AVMMAX(1, x->rdmult));
   // Rate- vs distortion-dominated best cost so far.
   f[k++] = partition_et_log_ratio(
