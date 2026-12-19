@@ -10,6 +10,8 @@
  * aomedia.org/license/patent-license/.
  */
 
+#include <cstring>
+
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
 
 extern "C" {
@@ -26,8 +28,9 @@ class RcUtilsCqDeficitTest : public ::testing::Test {
  protected:
   void SetUp() override {
     av2_rc_init_minq_luts();
-    cpi_ = static_cast<AV2_COMP *>(avm_calloc(1, sizeof(*cpi_)));
+    cpi_ = static_cast<AV2_COMP *>(avm_memalign(32, sizeof(*cpi_)));
     ASSERT_NE(cpi_, nullptr);
+    memset(cpi_, 0, sizeof(*cpi_));
 
     AV2_COMMON *const cm = &cpi_->common;
     AV2EncoderConfig *const oxcf = &cpi_->oxcf;
