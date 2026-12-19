@@ -1518,6 +1518,17 @@ static uint8_t evaluate_calibrated_resize_segment(
   const double syn_cr_scale =
       RESIZE_DYN_SYNERGY_CR_BASE * syn_qp_scale * (0.65 + 0.65 * eff_soft);
 
+  const int is_pervasive_1080 = have_mc && is_1080p && !is_uniform_noise &&
+                                !in_hacr_band && qstep_ratio_sq > 4.0 &&
+                                mc_p50 > 40.0 * bds2 && mc_uni > 0.20 &&
+                                mc_nz > 150.0 * bds2 && mc_acr > 0.18;
+  const double flat_chaos =
+      (have_mc && is_1080p && qstep_ratio_sq > 4.0 && mc_nz > 350.0 * bds2)
+          ? (smoothstep_01(mc_acr, 0.70, 0.80) *
+             (1.0 - smoothstep_01(rolloff, 1.65, 1.78)))
+          : 0.0;
+  const double fc_q_mult = (qstep_ratio_sq > 15.0) ? 14.0 : 65.0;
+
   // Ultra-low-distortion 1080p band-limited activity gate with Schmitt hold
   // hysteresis; carried monotonically across q8=155.
   const int is_low_dist_1080 =
@@ -1599,14 +1610,13 @@ static uint8_t evaluate_calibrated_resize_segment(
           content_thresh_d =
               AVMMAX(content_thresh_d, (1.0 + 0.65 * cha_f) * base_mc_thresh);
         }
-        if (is_1080p && d <= SCALE_NUMERATOR + 2 && qstep_ratio_sq > 15.0 &&
-            mc_nz > 350.0 * bds2) {
-          const double flat_chaos = smoothstep_01(mc_acr, 0.70, 0.80) *
-                                    (1.0 - smoothstep_01(rolloff, 1.65, 1.78));
-          if (flat_chaos > 0.05) {
-            q_thresh_d = AVMMAX(q_thresh_d, 14.0 * flat_chaos * base_thresh);
-            content_thresh_d = AVMMAX(content_thresh_d, 0.60 * flat_chaos);
-          }
+        if (is_pervasive_1080 && d <= SCALE_NUMERATOR + 2) {
+          q_thresh_d = AVMMAX(q_thresh_d, 3.5 * base_thresh);
+          content_thresh_d = AVMMAX(content_thresh_d, 0.70);
+        }
+        if (d <= SCALE_NUMERATOR + 2 && flat_chaos > 0.05) {
+          q_thresh_d = AVMMAX(q_thresh_d, fc_q_mult * flat_chaos * base_thresh);
+          content_thresh_d = AVMMAX(content_thresh_d, 0.60 * flat_chaos);
         }
       }
     }
@@ -1674,12 +1684,12 @@ static uint8_t evaluate_calibrated_resize_segment(
         (qstep_ratio_sq > 15.0 || mc_uni < 0.30)))
           ? (syn_kf_qnorm * seg_thresh)
           : (RESIZE_DYNAMIC_KF_COSCALE_MAX_Q_NORM * base_thresh);
-  if (have_mc && is_1080p && qstep_ratio_sq > 15.0 && mc_nz > 350.0 * bds2 &&
-      best_denom <= SCALE_NUMERATOR + 2) {
-    const double flat_chaos = smoothstep_01(mc_acr, 0.70, 0.80) *
-                              (1.0 - smoothstep_01(rolloff, 1.65, 1.78));
+  if (best_denom <= SCALE_NUMERATOR + 2) {
+    if (is_pervasive_1080) {
+      kf_q_thresh = AVMMAX(kf_q_thresh, 4.0 * base_thresh);
+    }
     if (flat_chaos > 0.05) {
-      kf_q_thresh = AVMMAX(kf_q_thresh, 14.0 * flat_chaos * base_thresh);
+      kf_q_thresh = AVMMAX(kf_q_thresh, fc_q_mult * flat_chaos * base_thresh);
     }
   }
   if (out_is_uniform_noise != NULL) *out_is_uniform_noise = is_uniform_noise;
@@ -2556,27 +2566,30 @@ static void try_subgop_spatial_floor_fallbacks(
     const int hr_ext = !hr_mid &&
                        q8 >= RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_MINQP &&
                        full_thresh->have_mc && full_thresh->mc.acr > hr_acr_min;
-    const int hr_soft = q8 >= RESIZE_DYNAMIC_SUBGOP_MINQP &&
-                        q8 < RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_MINQP &&
+    const int hr_soft = !hr_mid && q8 >= RESIZE_DYNAMIC_SUBGOP_MINQP &&
                         full_thresh->have_mc &&
                         full_thresh->mc.acr > hr_acr_min &&
                         full_thresh->mc.p50 >
                             RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_P50_MIN * bds2;
-    if (hr_mid || hr_ext || hr_soft) {
-      const double rel_thr =
-          hr_soft ? RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_REL_THRESH
-                  : (hr_ext ? RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_REL_THRESH
-                            : RESIZE_DYN_HIGHRES_MID_SPATIAL_REL_THRESH);
-      const double entry_thr = rel_thr * ctx->base_thresh_pre;
-      const double eff_thr =
-          is_hr_entry ? entry_thr
-                      : (entry_thr * RESIZE_DYN_HALF_SPATIAL_HOLD_MULT);
+    const double hold_mult =
+        is_hr_entry ? 1.0 : RESIZE_DYN_HALF_SPATIAL_HOLD_MULT;
+    if (hr_soft && try_apply_d10_rolloff_floor(
+                       ctx, max_eval_d, d_eval, d_pruned,
+                       RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_REL_THRESH *
+                           ctx->base_thresh_pre * hold_mult,
+                       RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_ROLLOFF_ENTRY, sc)) {
+      return;
+    }
+    if (hr_mid || hr_ext) {
+      const double rel_thr = hr_ext
+                                 ? RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_REL_THRESH
+                                 : RESIZE_DYN_HIGHRES_MID_SPATIAL_REL_THRESH;
       const double roll_entry =
-          hr_soft ? RESIZE_DYN_HIGHRES_MID_SPATIAL_SOFT_ROLLOFF_ENTRY
-                  : (hr_ext ? RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ROLLOFF_ENTRY
-                            : RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_ENTRY);
-      if (try_apply_d10_rolloff_floor(ctx, max_eval_d, d_eval, d_pruned,
-                                      eff_thr, roll_entry, sc)) {
+          hr_ext ? RESIZE_DYN_HIGHRES_MID_SPATIAL_EXT_ROLLOFF_ENTRY
+                 : RESIZE_DYN_HIGHRES_MID_SPATIAL_ROLLOFF_ENTRY;
+      if (try_apply_d10_rolloff_floor(
+              ctx, max_eval_d, d_eval, d_pruned,
+              rel_thr * ctx->base_thresh_pre * hold_mult, roll_entry, sc)) {
         return;
       }
     }
@@ -2609,8 +2622,13 @@ static void try_subgop_spatial_floor_fallbacks(
              : select_hold(!from_keyframe, RESIZE_DYN_LOWRES_SOFT_RATIO_HOLD,
                            RESIZE_DYN_LOWRES_SOFT_RATIO_ENTRY)) *
         ctx->base_thresh_pre;
-    try_apply_d10_rolloff_floor(ctx, max_eval_d, d_eval, d_pruned, thr_720,
-                                roll_lim, sc);
+    if (!try_apply_d10_rolloff_floor(ctx, max_eval_d, d_eval, d_pruned, thr_720,
+                                     roll_lim, sc) &&
+        !lowres_act && ctx->have_mc &&
+        AVMMAX(ctx->orig_w, ctx->orig_h) < 1920 && mc->acr > 0.03) {
+      try_apply_d10_rolloff_floor(ctx, max_eval_d, d_eval, d_pruned,
+                                  0.11 * ctx->base_thresh_pre, 2.90, sc);
+    }
   }
 }
 
