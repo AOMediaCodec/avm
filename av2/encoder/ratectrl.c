@@ -1551,7 +1551,8 @@ static int apply_resize_qp_offset(const AV2_COMP *cpi, int q, int *bottom_index,
               : 6.0;
       offset += (int)rint(-ar_coeff * log2(ar) * taper);
     }
-    if ((int)dh * (int)dv >= (SCALE_NUMERATOR + 3) * (SCALE_NUMERATOR + 3) &&
+    if ((dh == dv ||
+         (int)dh * (int)dv >= (SCALE_NUMERATOR + 3) * (SCALE_NUMERATOR + 3)) &&
         q8_base > 210) {
       const double ramp = AVMMIN((double)(q8_base - 210) / 25.0, 1.0);
       const double mod_weight =
