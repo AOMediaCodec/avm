@@ -1024,6 +1024,131 @@ AV2_INSTANTIATE_TEST_SUITE(
     ::testing::Values(static_cast<int>(RESIZE_DYNAMIC),
                       static_cast<int>(RESIZE_DYNAMIC_SUBGOP)));
 
+// Synthetic 512x256 source: frame 0 is a smooth low-frequency wave (downscaled
+// to 256x128 by dynamic RPR, collapsing 2 tile columns to 1), and subsequent
+// frames are sharp checkerboards (coded at native 512x256 with 2 tile columns).
+class SyntheticTileMtSbSizeVideoSource
+    : public ::libavm_test::DummyVideoSource {
+ public:
+  static constexpr unsigned int kWidth = 512;
+  static constexpr unsigned int kHeight = 256;
+
+  explicit SyntheticTileMtSbSizeVideoSource(unsigned int num_frames) {
+    SetSize(kWidth, kHeight);
+    set_limit(num_frames);
+  }
+
+  ~SyntheticTileMtSbSizeVideoSource() override {}
+
+ protected:
+  void FillFrame() override {
+    if (img_ == NULL) return;
+    uint8_t *y_plane = img_->planes[AVM_PLANE_Y];
+    const int y_stride = img_->stride[AVM_PLANE_Y];
+    if (frame_ == 0) {
+      for (unsigned int r = 0; r < height_; ++r) {
+        uint8_t *row = y_plane + r * y_stride;
+        const int val = static_cast<int>(
+            128.0 + 48.0 * std::sin(0.06 * static_cast<double>(r)));
+        memset(row, val < 16 ? 16 : (val > 235 ? 235 : val), width_);
+      }
+    } else {
+      const unsigned int shift = frame_ & 3u;
+      for (unsigned int r = 0; r < height_; ++r) {
+        uint8_t *row = y_plane + r * y_stride;
+        const unsigned int ry = ((r + shift) >> 1) & 1u;
+        for (unsigned int c = 0; c < width_; ++c) {
+          const unsigned int cx = ((c + shift) >> 1) & 1u;
+          row[c] = ((ry ^ cx) != 0u) ? 200 : 56;
+        }
+      }
+    }
+    for (int plane = AVM_PLANE_U; plane <= AVM_PLANE_V; ++plane) {
+      uint8_t *uv_plane = img_->planes[plane];
+      const int uv_stride = img_->stride[plane];
+      const unsigned int uv_h = (height_ + 1) >> 1;
+      const unsigned int uv_w = (width_ + 1) >> 1;
+      for (unsigned int r = 0; r < uv_h; ++r) {
+        memset(uv_plane + r * uv_stride, 128, uv_w);
+      }
+    }
+  }
+};
+
+// Regression test for multi-threaded dynamic RPR when tile-column scaling drops
+// the initial keyframe to 1 tile column with --row-mt=0 and 256x256 SBs:
+// 1. If every frame stays single-tile, create_enc_workers() never runs and
+//    free_thread_data() must tolerate tile_thr_data[0].td == NULL.
+// 2. If a later inter frame initializes workers (td->sb_size = BLOCK_256X256),
+//    a subsequent multi-tile keyframe (BLOCK_128X128) shrinks worker sms_tree;
+//    prepare_enc_workers() must update td->sb_size so the next inter frame
+//    reallocates sms_tree back to BLOCK_256X256.
+class ResizeDynamicTileMtSbSizeTest
+    : public ::libavm_test::CodecTestWithParam<libavm_test::TestMode>,
+      public ::libavm_test::EncoderTest {
+ protected:
+  ResizeDynamicTileMtSbSizeTest() : EncoderTest(GET_PARAM(0)) {}
+  ~ResizeDynamicTileMtSbSizeTest() override {}
+
+  void SetUp() override {
+    InitializeConfig();
+    SetMode(GET_PARAM(1));
+    const avm_rational timebase = { 1, 30 };
+    cfg_.g_timebase = timebase;
+    cfg_.rc_end_usage = AVM_Q;
+    cfg_.g_threads = 2;
+    cfg_.g_lag_in_frames = 0;
+    cfg_.rc_resize_mode = RESIZE_DYNAMIC;
+    cfg_.kf_min_dist = 2;
+    cfg_.kf_max_dist = 2;
+    cfg_.use_fixed_qp_offsets = 1;
+  }
+
+  void PreEncodeFrameHook(::libavm_test::VideoSource *video,
+                          ::libavm_test::Encoder *encoder) override {
+    if (video->frame() == 0) {
+      encoder->Control(AVME_SET_CPUUSED, 7);
+      encoder->Control(AV2E_SET_SUPERBLOCK_SIZE, AVM_SUPERBLOCK_SIZE_256X256);
+      encoder->Control(AV2E_SET_TILE_COLUMNS, 1);
+      encoder->Control(AV2E_SET_ROW_MT, 0);
+      encoder->Control(AVME_SET_ENABLEAUTOALTREF, 0);
+      encoder->Control(AVME_SET_QP, 255);
+    }
+  }
+
+  void DecompressedFrameHook(const avm_image_t &img,
+                             avm_codec_pts_t pts) override {
+    frame_info_list_.push_back(FrameInfo(pts, img.d_w, img.d_h));
+  }
+
+  std::vector<FrameInfo> frame_info_list_;
+};
+
+TEST_P(ResizeDynamicTileMtSbSizeTest, SingleTileDestroyWithoutEncWorkers) {
+  frame_info_list_.clear();
+  SyntheticTileMtSbSizeVideoSource video(1);
+  ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
+  ASSERT_EQ(frame_info_list_.size(), 1u);
+  EXPECT_EQ(frame_info_list_[0].w, 256u);
+  EXPECT_EQ(frame_info_list_[0].h, 128u);
+}
+
+TEST_P(ResizeDynamicTileMtSbSizeTest, SingleTileKeyframeThenMultiTileSbSize) {
+  frame_info_list_.clear();
+  SyntheticTileMtSbSizeVideoSource video(4);
+  ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
+  ASSERT_EQ(frame_info_list_.size(), 4u);
+  EXPECT_EQ(frame_info_list_[0].w, 256u);
+  EXPECT_EQ(frame_info_list_[0].h, 128u);
+  for (size_t i = 1; i < 4; ++i) {
+    EXPECT_EQ(frame_info_list_[i].w, 512u);
+    EXPECT_EQ(frame_info_list_[i].h, 256u);
+  }
+}
+
+AV2_INSTANTIATE_TEST_SUITE(ResizeDynamicTileMtSbSizeTest,
+                           ::testing::Values(::libavm_test::kOnePassGood));
+
 #if !CONFIG_SHARED
 TEST(LanczosResampleSimdTest, Resample1DBitExact) {
   ::libavm_test::ACMRandom rnd(::libavm_test::ACMRandom::DeterministicSeed());

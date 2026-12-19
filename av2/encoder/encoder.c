@@ -1889,6 +1889,7 @@ static AVM_INLINE void free_thread_data(AV2_COMP *cpi) {
   AV2_COMMON *cm = &cpi->common;
   for (int t = 0; t < mt_info->num_workers; ++t) {
     EncWorkerData *const thread_data = &mt_info->tile_thr_data[t];
+    if (thread_data->td == NULL) continue;
     avm_free(thread_data->td->tctx);
     if (t == 0) continue;
     avm_free(thread_data->td->palette_buffer);
