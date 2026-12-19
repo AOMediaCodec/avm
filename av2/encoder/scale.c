@@ -119,7 +119,6 @@
 #define RESIZE_DYN_EXTREME_MC_D9_MULT 2.35
 #define RESIZE_DYN_EXTREME_MC_D10_MULT 1.72
 #define RESIZE_DYN_COARSE_HIGH_ACT_QRAT_SQ_MIN 15.0
-#define RESIZE_DYN_COARSE_HIGH_ACT_ACR_MIN 0.50
 #define RESIZE_DYN_COARSE_HIGH_ACT_NZ_MIN 300.0
 #define RESIZE_DYN_COARSE_HIGH_ACT_P50_MIN 50.0
 #define RESIZE_DYN_COARSE_HIGH_ACT_MAX_DENOM (SCALE_NUMERATOR + 4)
@@ -178,8 +177,6 @@
 #define RESIZE_DYN_ANISO_HOLD_GATE_MULT 1.18
 #define RESIZE_DYN_ANISO_MID_GOP_D8_MIN_RATIO 2.60
 #define RESIZE_DYN_ANISO_MID_GOP_EFF_CAP 0.78
-#define RESIZE_DYN_ANISO_MIN_AREA_FRAC 0.88
-#define RESIZE_DYN_ANISO_BACKOFF_EFF_CAP 0.65
 #define RESIZE_DYN_ANISO_MAX_DIST_MULT 0.98
 #define RESIZE_DYN_ANISO_EFF_CAP_MILD 0.945
 #define RESIZE_DYN_ANISO_EFF_CAP_HIGH 0.74
@@ -1543,7 +1540,6 @@ static uint8_t evaluate_calibrated_resize_segment(
   const int is_coarse_high_act =
       have_mc && is_1080p &&
       qstep_ratio_sq > RESIZE_DYN_COARSE_HIGH_ACT_QRAT_SQ_MIN &&
-      mc_acr > RESIZE_DYN_COARSE_HIGH_ACT_ACR_MIN &&
       mc_nz > RESIZE_DYN_COARSE_HIGH_ACT_NZ_MIN * bds2 &&
       mc_p50 > RESIZE_DYN_COARSE_HIGH_ACT_P50_MIN * bds2;
 
@@ -1628,7 +1624,6 @@ static uint8_t evaluate_calibrated_resize_segment(
   const int is_smooth_1080_syn =
       allow_synergy && !high_acr_smooth &&
       ((mc_uni > RESIZE_DYNAMIC_SUBGOP_SYNERGY_UNI_MID &&
-        mc_nz < RESIZE_DYNAMIC_SUBGOP_SYNERGY_LOW_ACR_MAX_NZ * bds2 &&
         rolloff < RESIZE_DYN_SMOOTH_ROLLOFF_MAX) ||
        is_flat_bg_active);
   if (is_low_acr_soft_1080 || is_smooth_1080_syn) {
@@ -2259,8 +2254,8 @@ static void search_single_axis_aniso(const ResizeSubgopEvalCtx *ctx,
 // Optionally refines an isotropic segment scale d_iso in [8..15] into an
 // anisotropic pair (dh, dv) using separable 1D Luma water-filling followed by
 // exact 2D Luma+Chroma RD-efficiency verification. Enforces mid-GOP entry
-// hysteresis, aspect-ratio-scaled efficiency margins, and two-pass selection
-// (preferring non-shrinking area >= d_iso^2 over controlled slight backoff).
+// hysteresis, aspect-ratio-scaled efficiency margins, and non-shrinking area
+// (dh * dv >= d_iso^2).
 static void refine_subgop_anisotropic_hv(
     const ResizeSubgopEvalCtx *ctx, int p_start, int p_end, uint8_t d_iso,
     double iso_dist, const ResizeSegThresh *th, uint8_t prev_ah,
@@ -2415,9 +2410,10 @@ static void refine_subgop_anisotropic_hv(
   const int iso_area = (int)d_iso * (int)d_iso;
   const double max_ar_cap = 1.75;
 
-  // Pick the best (lowest separable efficiency) candidate in 5 area bands.
-  int b_dh[5] = { 0 }, b_dv[5] = { 0 };
-  double b_eff[5] = { 1e30, 1e30, 1e30, 1e30, 1e30 };
+  // Pick the best (lowest separable efficiency) non-shrinking candidate
+  // (area >= iso_area) in 4 area bands.
+  int b_dh[4] = { 0 }, b_dv[4] = { 0 };
+  double b_eff[4] = { 1e30, 1e30, 1e30, 1e30 };
   for (int dh = SCALE_NUMERATOR; dh <= SCALE_NUMERATOR * 2; ++dh) {
     for (int dv = SCALE_NUMERATOR; dv <= SCALE_NUMERATOR * 2; ++dv) {
       if (dh == dv) continue;
@@ -2427,19 +2423,16 @@ static void refine_subgop_anisotropic_hv(
       const double ar = (double)ds / (double)dp;
       if (ar > max_ar_cap + 1e-6) continue;
       const int area = dh * dv;
-      if ((double)area <
-          RESIZE_DYN_ANISO_MIN_AREA_FRAC * (double)iso_area - 1e-6)
-        continue;
+      const int d_area = area - iso_area;
+      if (d_area < 0) continue;
       const double d_est = soft_1d[ds] + sharp_1d[dp];
       if (d_est >= 1e17) continue;
       const double dec = resize_dec_frac((double)area);
       const double eff = d_est / dec;
-      const int d_area = area - iso_area;
-      const int bucket = (d_area < 0)     ? 0
-                         : (d_area <= 10) ? 1
-                         : (d_area <= 24) ? 2
-                         : (d_area <= 44) ? 3
-                                          : 4;
+      const int bucket = (d_area <= 10)   ? 0
+                         : (d_area <= 24) ? 1
+                         : (d_area <= 44) ? 2
+                                          : 3;
       if (eff < b_eff[bucket]) {
         b_eff[bucket] = eff;
         b_dh[bucket] = dh;
@@ -2449,18 +2442,11 @@ static void refine_subgop_anisotropic_hv(
   }
 
   // Exact 2D Luma+Chroma verification minimizing efficiency-balanced RD score.
-  // Pass 0 evaluates strictly non-shrinking pairs (area >= iso_area); Pass 1
-  // falls back to slight-backoff (bucket 0, area < iso_area) only when no
-  // non-shrinking candidate passes.
   double best_score = 1e30;
   int best_h = d_iso;
   int best_v = d_iso;
   double best_ratio = 0.0;
-  int have_non_shrinking = 0;
-  static const int kBucketOrder[5] = { 1, 2, 3, 4, 0 };
-  for (int idx = 0; idx < 5; ++idx) {
-    const int b = kBucketOrder[idx];
-    if (b == 0 && have_non_shrinking) break;
+  for (int b = 0; b < 4; ++b) {
     const int dh = b_dh[b];
     const int dv = b_dv[b];
     if (dh < SCALE_NUMERATOR || dv < SCALE_NUMERATOR) continue;
@@ -2487,9 +2473,6 @@ static void refine_subgop_anisotropic_hv(
 
     double eff_cap = (ar > 1.55) ? RESIZE_DYN_ANISO_EFF_CAP_HIGH
                                  : RESIZE_DYN_ANISO_EFF_CAP_MILD;
-    if (area < iso_area) {
-      eff_cap = AVMMIN(eff_cap, RESIZE_DYN_ANISO_BACKOFF_EFF_CAP);
-    }
     if (mid_gop_from_iso) {
       eff_cap = AVMMIN(eff_cap, RESIZE_DYN_ANISO_MID_GOP_EFF_CAP);
     }
@@ -2503,7 +2486,6 @@ static void refine_subgop_anisotropic_hv(
       best_h = dh;
       best_v = dv;
       best_ratio = ratio_hv;
-      if (area >= iso_area) have_non_shrinking = 1;
     }
   }
   if (best_h != (int)d_iso || best_v != (int)d_iso) {
