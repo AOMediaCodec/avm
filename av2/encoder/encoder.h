@@ -693,7 +693,7 @@ typedef struct {
   bool enable_ops;
   // Indicates the number of OPS OBUs
   int num_ops;
-  // Indicates the Atlas Segment OBU (OBU_ATLAS_SEGMENT) is enabled.
+  // Indicates the atlas info OBU (OBU_ATLAS_INFO) is enabled.
   bool enable_atlas;
 } LayerCfg;
 
@@ -3471,7 +3471,7 @@ typedef struct AV2_COMP {
   /*!
    * list for Atlas information
    */
-  struct AtlasSegmentInfo atlas_list[MAX_NUM_XLAYERS][MAX_NUM_ATLAS_SEG_ID];
+  struct AtlasInfo atlas_list[MAX_NUM_XLAYERS][MAX_NUM_ATLAS_ID];
 
   /*!
    * determine the mode of the switch frame

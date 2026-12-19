@@ -7179,7 +7179,7 @@ void check_long_term_ids_exist(AV2Decoder *pbi) {
   }
 }
 
-static void activate_atlas_segment(AV2Decoder *pbi) {
+static void activate_atlas(AV2Decoder *pbi) {
   AV2_COMMON *const cm = &pbi->common;
   bool atlas_found = false;
   int xlayer_id;
@@ -7191,16 +7191,16 @@ static void activate_atlas_segment(AV2Decoder *pbi) {
     atlas_lcr_id = cm->lcr_params.local_lcr.lcr_local_atlas_id;
   }
   for (int i = 0; i < pbi->atlas_counter[xlayer_id]; i++) {
-    if (pbi->atlas_list[xlayer_id][i].atlas_segment_id == atlas_lcr_id) {
-      pbi->active_atlas_segment_info = &pbi->atlas_list[xlayer_id][i];
+    if (pbi->atlas_list[xlayer_id][i].atlas_id == atlas_lcr_id) {
+      pbi->active_atlas_info = &pbi->atlas_list[xlayer_id][i];
       atlas_found = true;
       break;
     }
   }
   if (atlas_found) {
-    cm->atlas_params = *pbi->active_atlas_segment_info;
+    cm->atlas_params = *pbi->active_atlas_info;
   } else {
-    memset(&cm->atlas_params, 0, sizeof(struct AtlasSegmentInfo));
+    memset(&cm->atlas_params, 0, sizeof(struct AtlasInfo));
   }
 }
 
@@ -7294,7 +7294,7 @@ static void activate_layer_configuration_record(AV2Decoder *pbi,
     } else {
       memset(&cm->global_lcr_params, 0, sizeof(cm->global_lcr_params));
     }
-    activate_atlas_segment(pbi);
+    activate_atlas(pbi);
   } else {
     avm_internal_error(&cm->error, AVM_CODEC_UNSUP_BITSTREAM,
                        "Unsupported LCR id in the Sequence Header.\n");
@@ -7861,7 +7861,7 @@ static int read_uncompressed_header(AV2Decoder *pbi, OBU_TYPE obu_type,
       activate_layer_configuration_record(pbi, seq_params->seq_lcr_id);
     } else {
       memset(&cm->lcr_params, 0, sizeof(struct LayerConfigurationRecord));
-      memset(&cm->atlas_params, 0, sizeof(struct AtlasSegmentInfo));
+      memset(&cm->atlas_params, 0, sizeof(struct AtlasInfo));
     }
   }
 

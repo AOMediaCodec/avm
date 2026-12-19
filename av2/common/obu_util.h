@@ -60,7 +60,7 @@ static INLINE int is_tu_head_non_vcl_obu(OBU_TYPE obu_type, int xlayer_id) {
   return obu_type == OBU_SEQUENCE_HEADER ||
          obu_type == OBU_TEMPORAL_DELIMITER ||
          obu_type == OBU_LAYER_CONFIGURATION_RECORD ||
-         obu_type == OBU_ATLAS_SEGMENT || obu_type == OBU_OPERATING_POINT_SET ||
+         obu_type == OBU_ATLAS_INFO || obu_type == OBU_OPERATING_POINT_SET ||
          (obu_type == OBU_METADATA_SHORT && xlayer_id == GLOBAL_XLAYER_ID) ||
          (obu_type == OBU_METADATA_GROUP && xlayer_id == GLOBAL_XLAYER_ID) ||
          obu_type == OBU_MULTI_STREAM_DECODER_OPERATION;
