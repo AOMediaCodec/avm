@@ -16,6 +16,10 @@
 #include "avm_dsp/bitreader_buffer.h"
 #include "av2/decoder/decoder.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 // Flush remaining frames from all active xlayer streams, switching context
 // as needed. Decreases ref counts on all flushed frames. Restores the
 // original xlayer context on return.
@@ -80,5 +84,31 @@ void av2_read_color_info(int *color_description_idc, int *color_primaries,
                          int *transfer_characteristics,
                          int *matrix_coefficients, int *full_range_flag,
                          struct avm_read_bit_buffer *rb);
+
+// Copies persistence-related fields (is_suffix, necessity_idc,
+// application_id, priority, persistence_idc, layer_idc, xlayer_map,
+// mlayer_map, mlayer_id, tlayer_id) from 'src' to 'dst'. Does not touch
+// payload/sz/type/insert_flag, which callers are expected to have already
+// set via avm_img_metadata_alloc()/avm_img_add_metadata().
+void avm_copy_metadata_persistence_fields(avm_metadata_t *dst,
+                                          const avm_metadata_t *src);
+
+// Records 'src' as a persistent metadata candidate signaled on
+// 'obu_xlayer_id'.
+void avm_store_persistent_metadata(AV2Decoder *const pbi, int obu_xlayer_id,
+                                   const avm_metadata_t *src);
+
+// Clears the persistent metadata unit(s) of type 'type' signaled on
+// 'obu_xlayer_id'.
+void avm_clear_persistent_metadata(AV2Decoder *const pbi, int obu_xlayer_id,
+                                   OBU_METADATA_TYPE type);
+
+// Appends persistent metadata that applies to this frame's
+// embedded/temporal layer onto 'img'.
+void avm_apply_persistent_metadata_to_img(AV2Decoder *pbi, avm_image_t *img);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif
 
 #endif  // AVM_AV2_DECODER_OBU_H_
