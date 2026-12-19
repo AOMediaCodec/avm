@@ -1251,7 +1251,7 @@ TEST_F(DecoderModelResultTest, Profile5HighTierConfigurationIsConformant) {
   ops->ops_ptl_present_flag = 1;
   ops->op[0].ops_seq_profile_idc[0] = MAIN_444C_12_IP2;
   ops->op[0].ops_level_idx[0] = SEQ_LEVEL_4_0;
-  ops->op[0].ops_mlayer_count[0] = 1;
+  ops->op[0].ops_mlayer_count_minus_1[0] = 0;
   ops->op[0].mlayer_info.ops_mlayer_map[0] = 1;
   ops->op[0].mlayer_info.ops_tlayer_map[0][0] = 1;
   av2_decoder_model_verifier_on_operating_point_set(pbi_, 0, 1);
@@ -1664,7 +1664,7 @@ TEST_F(DecoderModelResultTest, TrailingFilteredFrameMarksOnlyApplicableRuns) {
     ops->ops_id = 1;
     ops->ops_cnt = 1;
     ops->ops_mlayer_info_idc = 1;
-    ops->op[0].ops_mlayer_count[0] = 1;
+    ops->op[0].ops_mlayer_count_minus_1[0] = 0;
     ops->op[0].mlayer_info.ops_mlayer_map[0] = 1;
     ops->op[0].mlayer_info.ops_tlayer_map[0][0] = 1;  // temporal layer 0 only
     av2_decoder_model_verifier_on_operating_point_set(pbi_, 0, 1);
@@ -1876,7 +1876,7 @@ TEST_F(DecoderModelResultTest,
   ops->ops_ptl_present_flag = 1;
   ops->op[0].ops_seq_profile_idc[0] = MAIN_420_10_IP0;
   ops->op[0].ops_level_idx[0] = SEQ_LEVEL_2_0;
-  ops->op[0].ops_mlayer_count[0] = 1;
+  ops->op[0].ops_mlayer_count_minus_1[0] = 0;
   ops->op[0].mlayer_info.ops_mlayer_map[0] = 1;
   ops->op[0].mlayer_info.ops_tlayer_map[0][0] = 1;
   av2_decoder_model_verifier_on_operating_point_set(pbi_, 0, 1);
@@ -2155,7 +2155,7 @@ TEST_F(DecoderModelResultTest,
   ops->ops_ptl_present_flag = 1;
   ops->op[0].ops_seq_profile_idc[0] = MAIN_420_10_IP0;
   ops->op[0].ops_level_idx[0] = SEQ_LEVEL_2_0;
-  ops->op[0].ops_mlayer_count[0] = 1;
+  ops->op[0].ops_mlayer_count_minus_1[0] = 0;
   ops->op[0].mlayer_info.ops_mlayer_map[0] = 1;
   ops->op[0].mlayer_info.ops_tlayer_map[0][0] = 1;
   av2_decoder_model_verifier_on_operating_point_set(pbi_, 0, 1);
@@ -2614,7 +2614,7 @@ TEST_F(DecoderModelResultTest, ConcreteOperatingPointInUnconstrainedSequence) {
   ops->ops_cnt = 1;
   ops->ops_ptl_present_flag = 1;
   ops->op[0].ops_level_idx[0] = SEQ_LEVEL_2_0;
-  ops->op[0].ops_mlayer_count[0] = 1;
+  ops->op[0].ops_mlayer_count_minus_1[0] = 0;
   ops->op[0].mlayer_info.ops_mlayer_map[0] = 1;
   ops->op[0].mlayer_info.ops_tlayer_map[0][0] = 1;
   av2_decoder_model_verifier_on_operating_point_set(pbi_, 0, 1);
@@ -2657,7 +2657,7 @@ TEST_F(DecoderModelResultTest, RemovalTimesAreScopedToOpsAndFrameUnit) {
     ops->valid = 1;
     ops->ops_id = id;
     ops->ops_cnt = 1;
-    ops->op[0].ops_mlayer_count[0] = 1;
+    ops->op[0].ops_mlayer_count_minus_1[0] = 0;
     ops->op[0].mlayer_info.ops_mlayer_map[0] = 1;
     ops->op[0].mlayer_info.ops_tlayer_map[0][0] = 1;
     av2_decoder_model_verifier_on_operating_point_set(pbi_, 0, id);
@@ -2706,7 +2706,7 @@ TEST_F(DecoderModelResultTest, ExplicitOperatingPointLevelOverridesSequence) {
   ops->ops_ptl_present_flag = 1;
   ops->op[0].ops_seq_profile_idc[0] = MAIN_420_10_IP0;
   ops->op[0].ops_level_idx[0] = SEQ_LEVEL_2_1;
-  ops->op[0].ops_mlayer_count[0] = 1;
+  ops->op[0].ops_mlayer_count_minus_1[0] = 0;
   ops->op[0].mlayer_info.ops_mlayer_map[0] = 1;
   ops->op[0].mlayer_info.ops_tlayer_map[0][0] = 1;
   av2_decoder_model_verifier_on_operating_point_set(pbi_, 0, 1);
@@ -2758,7 +2758,7 @@ TEST_F(DecoderModelResultTest,
   ops->op[0].ops_initial_display_delay_present_flag = 1;
   ops->op[0].ops_initial_display_delay = 1;
   ops->op[0].ops_level_idx[0] = SEQ_LEVEL_3_0;
-  ops->op[0].ops_mlayer_count[0] = 1;
+  ops->op[0].ops_mlayer_count_minus_1[0] = 0;
   ops->op[0].mlayer_info.ops_mlayer_map[0] = 1;
   ops->op[0].mlayer_info.ops_tlayer_map[0][0] = 1;
   av2_decoder_model_verifier_on_operating_point_set(pbi_, 0, 1);
@@ -2813,7 +2813,7 @@ TEST_F(DecoderModelResultTest,
   ops->ops_ptl_present_flag = 1;
   ops->op[0].ops_seq_profile_idc[0] = MAIN_420_10_IP0;
   ops->op[0].ops_level_idx[0] = SEQ_LEVEL_3_0;
-  ops->op[0].ops_mlayer_count[0] = 1;
+  ops->op[0].ops_mlayer_count_minus_1[0] = 0;
   ops->op[0].mlayer_info.ops_mlayer_map[0] = 1;
   ops->op[0].mlayer_info.ops_tlayer_map[0][0] = 1;
   av2_decoder_model_verifier_on_operating_point_set(pbi_, 0, 1);
@@ -2858,7 +2858,7 @@ TEST_F(DecoderModelResultTest,
   ops->ops_ptl_present_flag = 1;
   ops->op[0].ops_seq_profile_idc[0] = MAIN_420_10_IP0;
   ops->op[0].ops_level_idx[0] = SEQ_LEVEL_2_0;
-  ops->op[0].ops_mlayer_count[0] = 1;
+  ops->op[0].ops_mlayer_count_minus_1[0] = 0;
   ops->op[0].mlayer_info.ops_mlayer_map[0] = 1;
   ops->op[0].mlayer_info.ops_tlayer_map[0][0] = 1;
   av2_decoder_model_verifier_on_operating_point_set(pbi_, 0, 1);

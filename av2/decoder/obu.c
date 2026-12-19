@@ -2853,6 +2853,18 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
             pbi, obu_header.obu_xlayer_id, &rb, acc_sh_id_bitmap);
         if (cm->error.error_code != AVM_CODEC_OK) return -1;
         if (pbi->sbe_state.extraction_enabled) {
+          // Annex F step 5: the profile/tier/level and embedded layer count
+          // come from the activated LCR when it carries them, otherwise from
+          // the sequence header.
+          const struct LcrSeqProfileTierLevelInfo *lcr_ptl =
+              av2_get_active_lcr_ptl(pbi, obu_header.obu_xlayer_id);
+          if (lcr_ptl != NULL) {
+            av2_sbe_extract_lcr_ptl_params(
+                &pbi->sbe_state, obu_header.obu_xlayer_id,
+                lcr_ptl->lcr_seq_profile_idc, lcr_ptl->lcr_max_level_idx,
+                lcr_ptl->lcr_tier_flag,
+                lcr_ptl->lcr_max_mlayer_count_minus_1 + 1);
+          }
           av2_sbe_extract_seq_header_params(
               &pbi->sbe_state, obu_header.obu_xlayer_id,
               cm->seq_params.seq_profile_idc, cm->seq_params.seq_max_level_idx,

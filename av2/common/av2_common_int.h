@@ -717,11 +717,11 @@ typedef struct LcrAggregateInfo {
 } LcrAggregateInfo;
 
 typedef struct LcrSeqProfileTierLevelInfo {
-  int lcr_seq_profile_idc;   // f(5)
-  int lcr_max_level_idx;     // f(5)
-  int lcr_tier_flag;         // f(1)
-  int lcr_max_mlayer_count;  // f(3)
-  int lcr_reserved_2bits;    // f(2)
+  int lcr_seq_profile_idc;           // f(5)
+  int lcr_max_level_idx;             // f(5)
+  int lcr_tier_flag;                 // f(1)
+  int lcr_max_mlayer_count_minus_1;  // f(3)
+  int lcr_reserved_2bits;            // f(2)
 } LcrSeqProfileTierLevelInfo;
 
 typedef struct XLayerColorInfo {
@@ -942,7 +942,10 @@ typedef struct OperatingPoint {
   int ops_seq_profile_idc[MAX_NUM_XLAYERS];
   int ops_level_idx[MAX_NUM_XLAYERS];
   int ops_tier_flag[MAX_NUM_XLAYERS];
-  int ops_mlayer_count[MAX_NUM_XLAYERS];
+  // OpsMlayerCount = ops_mlayer_count_minus_1 + 1 (1 to 8): the maximum
+  // number of distinct embedded layers of the extended layer in the operating
+  // point.
+  int ops_mlayer_count_minus_1[MAX_NUM_XLAYERS];
 
   // Details per layer
   int ops_xlayer_map;

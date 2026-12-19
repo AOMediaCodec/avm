@@ -48,7 +48,7 @@ static void write_lcr_seq_profile_tier_level_info(
   avm_wb_write_literal(wb, ptl->lcr_seq_profile_idc, 5);
   avm_wb_write_literal(wb, ptl->lcr_max_level_idx, 5);
   avm_wb_write_bit(wb, ptl->lcr_tier_flag);
-  avm_wb_write_literal(wb, ptl->lcr_max_mlayer_count, 3);
+  avm_wb_write_literal(wb, ptl->lcr_max_mlayer_count_minus_1, 3);
   avm_wb_write_literal(wb, ptl->lcr_reserved_2bits, 2);
 }
 

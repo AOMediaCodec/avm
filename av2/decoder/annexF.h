@@ -92,7 +92,7 @@ struct OperatingPointSet;
 //     3     | Global operating point selection        | av2_sbe_process_global_ops()
 //     4     | Local OPS selection & retention map     | av2_sbe_process_local_ops()
 //     4     | Retention map construction              | av2_sbe_build_retention_map()
-//     5     | Extract profile/level/tier/mlayer count | av2_sbe_extract_seq_header_params()
+//     5     | Extract profile/level/tier/mlayer count | av2_sbe_extract_lcr_ptl_params(), av2_sbe_extract_seq_header_params()
 //     6     | Return outputs                         | (implicit)
 // clang-format on
 
@@ -151,6 +151,15 @@ int av2_sbe_configure_decoder_model_scope(SubBitstreamExtractionState *sbe,
                                           int xlayer_id,
                                           const struct OperatingPointSet *ops,
                                           int op_index, int whole_xlayer);
+
+// Step 5 fallback: extract profile/level/tier/mlayer count from the activated
+// LCR (lcr_seq_profile_tier_level_info) when no OPS provides this information.
+// mlayer_cnt is LcrMaxMlayerCount (lcr_max_mlayer_count_minus_1 + 1).
+// Only values not already set by an OPS are filled in.
+void av2_sbe_extract_lcr_ptl_params(SubBitstreamExtractionState *sbe,
+                                    int xlayer_id, int lcr_seq_profile_idc,
+                                    int lcr_max_level_idx, int lcr_tier_flag,
+                                    int lcr_max_mlayer_count);
 
 // Step 5 fallback: extract profile/level/tier from sequence header
 // when no OPS or LCR provides this information.
