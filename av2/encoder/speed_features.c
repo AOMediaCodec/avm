@@ -1314,6 +1314,8 @@ static void set_rt_speed_features_framesize_independent(
     }
     sf->intra_sf.skip_intra_in_interframe = 2;
     sf->rt_sf.prune_intra_mode_in_interframe = 2;
+    // Enable implicit reference frame mapping
+    cpi->common.seq_params.enable_explicit_ref_frame_map = 0;
     sf->rt_sf.rtc_use_lt_ref =
         cpi->common.number_tlayers == 1 && cpi->common.number_mlayers == 1 &&
         cpi->common.seq_params.max_mlayer_id == 0 &&
