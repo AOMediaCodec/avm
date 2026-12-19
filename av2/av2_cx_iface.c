@@ -2158,6 +2158,30 @@ static avm_codec_err_t set_encoder_config(AV2EncoderConfig *oxcf,
   return AVM_CODEC_OK;
 }
 
+static avm_codec_err_t apply_encoder_config(avm_codec_alg_priv_t *ctx) {
+  AV2_COMP *const cpi = ctx->cpi;
+  AV2_COMP *const cpi_lap = ctx->cpi_lap;
+  if (setjmp(cpi->common.error.jmp)) {
+    cpi->common.error.setjmp = 0;
+    if (cpi_lap != NULL) cpi_lap->common.error.setjmp = 0;
+    return update_error_state(ctx, &cpi->common.error);
+  }
+  cpi->common.error.setjmp = 1;
+  if (cpi_lap != NULL) {
+    if (setjmp(cpi_lap->common.error.jmp)) {
+      cpi_lap->common.error.setjmp = 0;
+      cpi->common.error.setjmp = 0;
+      return update_error_state(ctx, &cpi_lap->common.error);
+    }
+    cpi_lap->common.error.setjmp = 1;
+  }
+  av2_change_config(cpi, &ctx->oxcf);
+  if (cpi_lap != NULL) av2_change_config(cpi_lap, &ctx->oxcf);
+  cpi->common.error.setjmp = 0;
+  if (cpi_lap != NULL) cpi_lap->common.error.setjmp = 0;
+  return AVM_CODEC_OK;
+}
+
 static avm_codec_err_t encoder_set_config(avm_codec_alg_priv_t *ctx,
                                           const avm_codec_enc_cfg_t *cfg) {
   InitialDimensions *const initial_dimensions = &ctx->cpi->initial_dimensions;
@@ -2194,10 +2218,7 @@ static avm_codec_err_t encoder_set_config(avm_codec_alg_priv_t *ctx,
     // On profile change, request a key frame
     force_key |=
         ctx->cpi->common.seq_params.seq_profile_idc != ctx->oxcf.profile;
-    av2_change_config(ctx->cpi, &ctx->oxcf);
-    if (ctx->cpi_lap != NULL) {
-      av2_change_config(ctx->cpi_lap, &ctx->oxcf);
-    }
+    res = apply_encoder_config(ctx);
   }
 
   if (force_key) ctx->next_frame_flags |= AVM_EFLAG_FORCE_KF;
@@ -2346,10 +2367,8 @@ static avm_codec_err_t update_extra_cfg(avm_codec_alg_priv_t *ctx,
     }
     ctx->extra_cfg = *extra_cfg;
     set_encoder_config(&ctx->oxcf, &ctx->cfg, &ctx->extra_cfg, 1);
-    av2_change_config(ctx->cpi, &ctx->oxcf);
-    if (ctx->cpi_lap != NULL) {
-      av2_change_config(ctx->cpi_lap, &ctx->oxcf);
-    }
+    const avm_codec_err_t config_res = apply_encoder_config(ctx);
+    if (config_res != AVM_CODEC_OK) return config_res;
   }
   return res;
 }
