@@ -845,11 +845,29 @@ void av2_get_nz_map_contexts_sse2(const uint8_t *const levels,
     coeff_contexts[0] = 0;
     return;
   }
-  const int width = get_txb_wide(tx_size);
-  const int height = get_txb_high(tx_size);
+  const TX_SIZE adj_tx_size = av2_get_adjusted_tx_size(tx_size);
+  const int width = tx_size_wide[adj_tx_size];
+  const int height = tx_size_high[adj_tx_size];
+  const int bwl = tx_size_wide_log2[adj_tx_size];
   const int stride = width + TX_PAD_HOR;
   /* coeff_contexts must be 16 byte aligned. */
   assert(!((intptr_t)coeff_contexts & 0xf));
+
+  // Consider eob - 2 (last_idx - 1) to calculate the active height as
+  // coeff_contexts[scan[last_idx]] is set explicitly towards the end of this
+  // function.
+  int active_h;
+  if (tx_class == TX_CLASS_2D) {
+    const int prev_pos = scan[last_idx - 1];
+    const int diag = (prev_pos >> bwl) + (prev_pos & (width - 1));
+    active_h = AVMMIN(height, diag + 1);
+  } else if (tx_class == TX_CLASS_VERT) {
+    active_h = ((last_idx - 1) >> bwl) + 1;
+  } else {
+    active_h = AVMMIN(height, last_idx);
+  }
+  const int active_h4 = (active_h + 3) & ~3;
+  const int active_h2 = (active_h + 1) & ~1;
 
   if (plane == 0) {
     ptrdiff_t offsets[3];
@@ -860,11 +878,11 @@ void av2_get_nz_map_contexts_sse2(const uint8_t *const levels,
       offsets[2] = 2 * stride + 0;
 
       if (width == 4) {
-        get_4_nz_map_contexts_2d(levels, height, offsets, coeff_contexts);
+        get_4_nz_map_contexts_2d(levels, active_h4, offsets, coeff_contexts);
       } else if (width == 8) {
-        get_8_coeff_contexts_2d(levels, height, offsets, coeff_contexts);
+        get_8_coeff_contexts_2d(levels, active_h2, offsets, coeff_contexts);
       } else {
-        get_16n_coeff_contexts_2d(levels, width, height, offsets,
+        get_16n_coeff_contexts_2d(levels, width, active_h, offsets,
                                   coeff_contexts);
       }
     } else if (tx_class == TX_CLASS_HORIZ) {
@@ -872,11 +890,11 @@ void av2_get_nz_map_contexts_sse2(const uint8_t *const levels,
       offsets[1] = 3;
       offsets[2] = 4;
       if (width == 4) {
-        get_4_nz_map_contexts_hor(levels, height, offsets, coeff_contexts);
+        get_4_nz_map_contexts_hor(levels, active_h4, offsets, coeff_contexts);
       } else if (width == 8) {
-        get_8_coeff_contexts_hor(levels, height, offsets, coeff_contexts);
+        get_8_coeff_contexts_hor(levels, active_h2, offsets, coeff_contexts);
       } else {
-        get_16n_coeff_contexts_hor(levels, width, height, offsets,
+        get_16n_coeff_contexts_hor(levels, width, active_h, offsets,
                                    coeff_contexts);
       }
     } else {  // TX_CLASS_VERT
@@ -884,45 +902,46 @@ void av2_get_nz_map_contexts_sse2(const uint8_t *const levels,
       offsets[1] = 3 * stride;
       offsets[2] = 4 * stride;
       if (width == 4) {
-        get_4_nz_map_contexts_ver(levels, height, offsets, coeff_contexts);
+        get_4_nz_map_contexts_ver(levels, active_h4, offsets, coeff_contexts);
       } else if (width == 8) {
-        get_8_coeff_contexts_ver(levels, height, offsets, coeff_contexts);
+        get_8_coeff_contexts_ver(levels, active_h2, offsets, coeff_contexts);
       } else {
-        get_16n_coeff_contexts_ver(levels, width, height, offsets,
+        get_16n_coeff_contexts_ver(levels, width, active_h, offsets,
                                    coeff_contexts);
       }
     }
   } else {
     if (tx_class == TX_CLASS_2D) {
       if (width == 4) {
-        get_4_nz_map_contexts_2d_chroma(levels, height, coeff_contexts, plane);
+        get_4_nz_map_contexts_2d_chroma(levels, active_h4, coeff_contexts,
+                                        plane);
       } else if (width == 8) {
-        get_8_coeff_contexts_2d_chroma(levels, height, coeff_contexts, plane);
+        get_8_coeff_contexts_2d_chroma(levels, active_h2, coeff_contexts,
+                                       plane);
       } else {
-        get_16n_coeff_contexts_2d_chroma(levels, width, height, coeff_contexts,
-                                         plane);
+        get_16n_coeff_contexts_2d_chroma(levels, width, active_h,
+                                         coeff_contexts, plane);
       }
     } else if (tx_class == TX_CLASS_HORIZ) {
       if (width == 4) {
-        get_4_nz_map_contexts_hor_chroma(levels, height, coeff_contexts);
+        get_4_nz_map_contexts_hor_chroma(levels, active_h4, coeff_contexts);
       } else if (width == 8) {
-        get_8_coeff_contexts_hor_chroma(levels, height, coeff_contexts);
+        get_8_coeff_contexts_hor_chroma(levels, active_h2, coeff_contexts);
       } else {
-        get_16n_coeff_contexts_hor_chroma(levels, width, height,
+        get_16n_coeff_contexts_hor_chroma(levels, width, active_h,
                                           coeff_contexts);
       }
     } else {  // TX_CLASS_VERT
       if (width == 4) {
-        get_4_nz_map_contexts_ver_chroma(levels, height, coeff_contexts);
+        get_4_nz_map_contexts_ver_chroma(levels, active_h4, coeff_contexts);
       } else if (width == 8) {
-        get_8_coeff_contexts_ver_chroma(levels, height, coeff_contexts);
+        get_8_coeff_contexts_ver_chroma(levels, active_h2, coeff_contexts);
       } else {
-        get_16n_coeff_contexts_ver_chroma(levels, width, height,
+        get_16n_coeff_contexts_ver_chroma(levels, width, active_h,
                                           coeff_contexts);
       }
     }
   }
-  const int bwl = get_txb_bwl(tx_size);
   const int pos = scan[last_idx];
   if (last_idx <= (height << bwl) / 8)
     coeff_contexts[pos] = 1;
