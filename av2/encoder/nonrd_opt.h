@@ -124,6 +124,15 @@ static AVM_INLINE bool av2_get_direct_int_mv_pred_nonrd(
   return true;
 }
 
+// Builds a bit-exact equal-weight compound predictor directly into
+// xd->plane[plane].dst (bypassing av2_enc_build_inter_predictor() dispatch)
+// when xd->mi[0] is a translational COMPOUND_AVERAGE / CWP_EQUAL block with
+// unscaled references and no refinement/BAWP/OPFL/border-aware/sub-8x8 chroma
+// adjustments. Returns true on success, or false if the caller must fall back
+// to av2_enc_build_inter_predictor().
+bool av2_build_direct_comp_pred_nonrd(const AV2_COMMON *cm,
+                                      const MACROBLOCKD *xd, int plane);
+
 // Sentinel stored in MACROBLOCK::best_pred_sse_uv when an un-skipped >= 32x32
 // inter block already matched the non-RD chroma sub-block SSE check.
 #define NONRD_CHROMA_SSE_SPLIT_ALWAYS INT64_MAX

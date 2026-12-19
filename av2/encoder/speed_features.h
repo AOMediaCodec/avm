@@ -1723,6 +1723,13 @@ typedef struct REALTIME_SPEED_FEATURES {
   // 0: Disabled
   // 1: Enabled
   int nonrd_prune_inter_ac_var;
+
+  // Enable simple compound averaging prediction (NEAR_NEARMV with
+  // COMPOUND_AVERAGE / CWP_EQUAL, no motion search) on >= 256-pixel blocks in
+  // non-RD inter mode search on non-screen content:
+  // 0: Disabled (single-reference only)
+  // 1: Enabled
+  int use_comp_ref_nonrd;
 } REALTIME_SPEED_FEATURES;
 
 typedef struct LC_DEC_SPEED_FEATURES {

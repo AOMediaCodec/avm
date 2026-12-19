@@ -1433,6 +1433,7 @@ static void set_rt_speed_features_framesize_dependent(AV2_COMP *const cpi,
       sf->rt_sf.nonrd_winner_inter_tx_search = is_cam ? 1 : 0;
       sf->rt_sf.nonrd_reduced_inter_tx_set = is_cam ? 3 : 0;
       sf->rt_sf.nonrd_prune_inter_ac_var = is_cam ? 1 : 0;
+      sf->rt_sf.use_comp_ref_nonrd = is_cam ? 1 : 0;
     }
     set_speed_feature_params(cpi);
   }
@@ -1842,6 +1843,7 @@ static AVM_INLINE void init_rt_sf(REALTIME_SPEED_FEATURES *rt_sf) {
   rt_sf->nonrd_winner_inter_tx_search = 0;
   rt_sf->nonrd_reduced_inter_tx_set = 0;
   rt_sf->nonrd_prune_inter_ac_var = 0;
+  rt_sf->use_comp_ref_nonrd = 0;
 }
 
 static AVM_INLINE void set_erp_speed_features_framesize_dependent(
