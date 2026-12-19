@@ -806,18 +806,16 @@ static void eval_luma_roundtrip_hv(const YV12_BUFFER_CONFIG *src, int orig_w,
                                    int orig_h, int scaled_w, int scaled_h,
                                    int dh, int dv, avm_bit_depth_t bit_depth,
                                    ResizeFrameSharpCache *cache,
-                                   uint16_t *downscaled_buf,
-                                   uint16_t *upscaled_y, double *sharp_mse,
-                                   double *sharp_ac, double *out_mse,
+                                   ResizeDynState *rds, double *out_mse,
                                    double *out_ac_ratio, double *out_all_mse) {
   resample_plane_roundtrip_hv(src->y_buffer, orig_h, orig_w, src->y_stride,
-                              downscaled_buf, scaled_h, scaled_w, upscaled_y,
-                              /*subx=*/0, /*suby=*/0, dh, dv, bit_depth,
-                              /*is_uv=*/0);
+                              rds->downscaled_buf, scaled_h, scaled_w,
+                              rds->upscaled_y, /*subx=*/0, /*suby=*/0, dh, dv,
+                              bit_depth, /*is_uv=*/0);
   avm_clear_system_state();
   compute_nonflat_resample_mse_and_ac_cached(
-      src, upscaled_y, orig_w, orig_h, bit_depth, cache, sharp_mse, sharp_ac,
-      out_mse, out_ac_ratio, out_all_mse);
+      src, rds->upscaled_y, orig_w, orig_h, bit_depth, cache, rds->sharp_mse,
+      rds->sharp_ac, out_mse, out_ac_ratio, out_all_mse);
 }
 
 // Computes the average round-trip resampling MSE across U and V chroma planes
@@ -1198,7 +1196,8 @@ static void restore_rc_probe_state(AV2_COMP *cpi,
          sizeof(st->active_best_quality));
 }
 
-static int probe_current_frame_qindex(AV2_COMP *cpi, int gf_idx) {
+static int probe_frame_qindex(AV2_COMP *cpi, int gf_idx,
+                              int allow_bridge_bypass) {
   const FrameDimensionCfg *const frm_dim_cfg = &cpi->oxcf.frm_dim_cfg;
   const RateControlCfg *const rc_cfg = &cpi->oxcf.rc_cfg;
   if (is_stat_consumption_stage(cpi) &&
@@ -1206,7 +1205,7 @@ static int probe_current_frame_qindex(AV2_COMP *cpi, int gf_idx) {
     av2_set_target_rate(cpi, frm_dim_cfg->width, frm_dim_cfg->height);
   }
   int bottom_index = 0, top_index = 0;
-  return cpi->common.bridge_frame_info.is_bridge_frame
+  return (allow_bridge_bypass && cpi->common.bridge_frame_info.is_bridge_frame)
              ? cpi->common.quant_params.base_qindex
              : av2_rc_pick_q_and_bounds(cpi, &cpi->rc, frm_dim_cfg->width,
                                         frm_dim_cfg->height, gf_idx,
@@ -1215,9 +1214,7 @@ static int probe_current_frame_qindex(AV2_COMP *cpi, int gf_idx) {
 
 static int probe_inter_gf_frame_qindex(AV2_COMP *cpi, int gf_idx) {
   AV2_COMMON *const cm = &cpi->common;
-  const AV2EncoderConfig *const oxcf = &cpi->oxcf;
-  const FrameDimensionCfg *const frm_dim_cfg = &oxcf->frm_dim_cfg;
-  const RateControlCfg *const rc_cfg = &oxcf->rc_cfg;
+  const FrameDimensionCfg *const frm_dim_cfg = &cpi->oxcf.frm_dim_cfg;
   GF_GROUP *const gf_group = &cpi->gf_group;
   gf_group->index = gf_idx;
   cm->current_frame.frame_type = INTER_FRAME;
@@ -1226,14 +1223,7 @@ static int probe_inter_gf_frame_qindex(AV2_COMP *cpi, int gf_idx) {
   cpi->rc.is_src_frame_alt_ref = 0;
   av2_rc_set_frame_target(cpi, gf_group->bit_allocation[gf_idx],
                           frm_dim_cfg->width, frm_dim_cfg->height);
-  if (is_stat_consumption_stage(cpi) &&
-      (rc_cfg->mode == AVM_VBR || rc_cfg->mode == AVM_CQ)) {
-    av2_set_target_rate(cpi, frm_dim_cfg->width, frm_dim_cfg->height);
-  }
-  int bottom_index = 0, top_index = 0;
-  return av2_rc_pick_q_and_bounds(cpi, &cpi->rc, frm_dim_cfg->width,
-                                  frm_dim_cfg->height, gf_idx, &bottom_index,
-                                  &top_index);
+  return probe_frame_qindex(cpi, gf_idx, /*allow_bridge_bypass=*/0);
 }
 
 // Standalone intra-frame dynamic resize scale decision for keyframes and
@@ -1259,7 +1249,8 @@ static uint8_t calculate_dynamic_resize_scale(AV2_COMP *cpi) {
   // setup see unmodified state.
   ResizeRcProbeState rc_state;
   save_rc_probe_state(cpi, &rc_state);
-  const int qindex = probe_current_frame_qindex(cpi, cpi->gf_group.index);
+  const int qindex =
+      probe_frame_qindex(cpi, cpi->gf_group.index, /*allow_bridge_bypass=*/1);
   restore_rc_probe_state(cpi, &rc_state);
 
   const avm_bit_depth_t bit_depth = cm->seq_params.bit_depth;
@@ -1299,9 +1290,8 @@ static uint8_t calculate_dynamic_resize_scale(AV2_COMP *cpi) {
 
     double luma_mse = 0.0, ac_ratio = 0.0;
     eval_luma_roundtrip_hv(unscaled, orig_w, orig_h, scaled_w, scaled_h, d, d,
-                           bit_depth, &sharp_cache, rds->downscaled_buf,
-                           rds->upscaled_y, rds->sharp_mse, rds->sharp_ac,
-                           &luma_mse, &ac_ratio, NULL);
+                           bit_depth, &sharp_cache, rds, &luma_mse, &ac_ratio,
+                           NULL);
     if (luma_mse / qstep_sq >= RESIZE_DYNAMIC_THRESH_KF ||
         ac_ratio >= ac_thresh_kf) {
       break;
@@ -1919,9 +1909,7 @@ static void eval_probe_luma_roundtrip(const ResizeSubgopEvalCtx *ctx, int p,
   const int k = ctx->probe_idx[p];
   const YV12_BUFFER_CONFIG *const src = ctx->grp_srcs[ctx->ord[k]];
   eval_luma_roundtrip_hv(src, ctx->orig_w, ctx->orig_h, scaled_w, scaled_h, d,
-                         d, ctx->bit_depth, &ctx->sharp_caches[k],
-                         ctx->rds->downscaled_buf, ctx->rds->upscaled_y,
-                         ctx->rds->sharp_mse, ctx->rds->sharp_ac,
+                         d, ctx->bit_depth, &ctx->sharp_caches[k], ctx->rds,
                          &cached_luma[p], &cached_ac[p], NULL);
   luma_done[p] = 1;
 }
@@ -2145,10 +2133,8 @@ static int eval_subgop_aniso_pair_strided(const ResizeSubgopEvalCtx *ctx,
     const YV12_BUFFER_CONFIG *const src = ctx->grp_srcs[ctx->ord[k]];
     double luma_mse = 0.0, ac_ratio = 0.0, all_luma_mse = 0.0;
     eval_luma_roundtrip_hv(src, orig_w, orig_h, scaled_w, scaled_h, dh, dv,
-                           ctx->bit_depth, &ctx->sharp_caches[k],
-                           ctx->rds->downscaled_buf, ctx->rds->upscaled_y,
-                           ctx->rds->sharp_mse, ctx->rds->sharp_ac, &luma_mse,
-                           &ac_ratio, &all_luma_mse);
+                           ctx->bit_depth, &ctx->sharp_caches[k], ctx->rds,
+                           &luma_mse, &ac_ratio, &all_luma_mse);
     double dist = luma_mse;
     double all_dist = all_luma_mse;
     if (!luma_only) {
@@ -2448,17 +2434,12 @@ static void refine_subgop_anisotropic_hv(
       if (d_est >= 1e17) continue;
       const double dec = resize_dec_frac((double)area);
       const double eff = d_est / dec;
-      int bucket = 0;
-      if (area < iso_area)
-        bucket = 0;
-      else if (area <= iso_area + 10)
-        bucket = 1;
-      else if (area <= iso_area + 24)
-        bucket = 2;
-      else if (area <= iso_area + 44)
-        bucket = 3;
-      else
-        bucket = 4;
+      const int d_area = area - iso_area;
+      const int bucket = (d_area < 0)     ? 0
+                         : (d_area <= 10) ? 1
+                         : (d_area <= 24) ? 2
+                         : (d_area <= 44) ? 3
+                                          : 4;
       if (eff < b_eff[bucket]) {
         b_eff[bucket] = eff;
         b_dh[bucket] = dh;
@@ -2476,55 +2457,53 @@ static void refine_subgop_anisotropic_hv(
   int best_v = d_iso;
   double best_ratio = 0.0;
   int have_non_shrinking = 0;
-  for (int pass = 0; pass < 2; ++pass) {
-    if (pass == 1 && have_non_shrinking) break;
-    for (int b = 0; b < 5; ++b) {
-      if ((pass == 0 && b == 0) || (pass == 1 && b != 0)) continue;
-      const int dh = b_dh[b];
-      const int dv = b_dv[b];
-      if (dh < SCALE_NUMERATOR || dv < SCALE_NUMERATOR) continue;
-      // Area buckets are strictly disjoint, so entries cannot duplicate.
-      double dist_hv = 0.0, ratio_hv = 0.0;
-      if (!eval_subgop_aniso_pair(ctx, dh, dv, p_start, p_end, /*luma_only=*/0,
-                                  &dist_hv, &ratio_hv)) {
-        continue;
-      }
-      if (!aniso_pair_passes_gates(dh, dv, dist_hv, ratio_hv, th, 1.0, 1.0,
-                                   /*allow_lowres_syn=*/0)) {
-        continue;
-      }
-      const int ds = h_is_softer ? dh : dv;
-      const int dp = h_is_softer ? dv : dh;
-      const double ar = (double)ds / (double)dp;
-      const int area = dh * dv;
-      const double dec_hv = resize_dec_frac((double)area);
-      const double eff_hv = dist_hv / dec_hv;
+  static const int kBucketOrder[5] = { 1, 2, 3, 4, 0 };
+  for (int idx = 0; idx < 5; ++idx) {
+    const int b = kBucketOrder[idx];
+    if (b == 0 && have_non_shrinking) break;
+    const int dh = b_dh[b];
+    const int dv = b_dv[b];
+    if (dh < SCALE_NUMERATOR || dv < SCALE_NUMERATOR) continue;
+    // Area buckets are strictly disjoint, so entries cannot duplicate.
+    double dist_hv = 0.0, ratio_hv = 0.0;
+    if (!eval_subgop_aniso_pair(ctx, dh, dv, p_start, p_end, /*luma_only=*/0,
+                                &dist_hv, &ratio_hv)) {
+      continue;
+    }
+    if (!aniso_pair_passes_gates(dh, dv, dist_hv, ratio_hv, th, 1.0, 1.0,
+                                 /*allow_lowres_syn=*/0)) {
+      continue;
+    }
+    const int ds = h_is_softer ? dh : dv;
+    const int dp = h_is_softer ? dv : dh;
+    const double ar = (double)ds / (double)dp;
+    const int area = dh * dv;
+    const double dec_hv = resize_dec_frac((double)area);
+    const double eff_hv = dist_hv / dec_hv;
 
-      // Require distortion reduction over isotropic before switching to an
-      // anisotropic pair, plus aspect-ratio-scaled efficiency margins.
-      if (dist_hv > RESIZE_DYN_ANISO_MAX_DIST_MULT * iso_dist) continue;
+    // Require distortion reduction over isotropic before switching to an
+    // anisotropic pair, plus aspect-ratio-scaled efficiency margins.
+    if (dist_hv > RESIZE_DYN_ANISO_MAX_DIST_MULT * iso_dist) continue;
 
-      double eff_cap = (ar > 1.55) ? RESIZE_DYN_ANISO_EFF_CAP_HIGH
-                                   : RESIZE_DYN_ANISO_EFF_CAP_MILD;
-      if (area < iso_area) {
-        eff_cap = AVMMIN(eff_cap, RESIZE_DYN_ANISO_BACKOFF_EFF_CAP);
-      }
-      if (mid_gop_from_iso) {
-        eff_cap = AVMMIN(eff_cap, RESIZE_DYN_ANISO_MID_GOP_EFF_CAP);
-      }
-      if (aniso_ratio >= 4.0 &&
-          eff_hv > RESIZE_DYN_ANISO_HIGH_RATIO_EFF_CAP * iso_eff) {
-        continue;
-      }
-      if (eff_hv > eff_cap * iso_eff) continue;
+    double eff_cap = (ar > 1.55) ? RESIZE_DYN_ANISO_EFF_CAP_HIGH
+                                 : RESIZE_DYN_ANISO_EFF_CAP_MILD;
+    if (area < iso_area) {
+      eff_cap = AVMMIN(eff_cap, RESIZE_DYN_ANISO_BACKOFF_EFF_CAP);
+    }
+    if (mid_gop_from_iso) {
+      eff_cap = AVMMIN(eff_cap, RESIZE_DYN_ANISO_MID_GOP_EFF_CAP);
+    }
+    if (aniso_ratio >= 4.0) {
+      eff_cap = AVMMIN(eff_cap, RESIZE_DYN_ANISO_HIGH_RATIO_EFF_CAP);
+    }
+    if (eff_hv > eff_cap * iso_eff) continue;
 
-      if (eff_hv < best_score) {
-        best_score = eff_hv;
-        best_h = dh;
-        best_v = dv;
-        best_ratio = ratio_hv;
-        if (area >= iso_area) have_non_shrinking = 1;
-      }
+    if (eff_hv < best_score) {
+      best_score = eff_hv;
+      best_h = dh;
+      best_v = dv;
+      best_ratio = ratio_hv;
+      if (area >= iso_area) have_non_shrinking = 1;
     }
   }
   if (best_h != (int)d_iso || best_v != (int)d_iso) {
@@ -3020,7 +2999,8 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
   int max_la_idx = -1;
 
   if (from_keyframe) {
-    const int kf_qindex = probe_current_frame_qindex(cpi, cur_gf_index);
+    const int kf_qindex =
+        probe_frame_qindex(cpi, cur_gf_index, /*allow_bridge_bypass=*/1);
     if (kf_qindex == 0) {
       has_lossless_frame = 1;
     } else {
@@ -3414,6 +3394,10 @@ static void populate_dynamic_gf_resize_scales(AV2_COMP *cpi, int from_keyframe,
 // via EMAs that reset immediately across hard scene cuts or major blur shifts,
 // and applies Schmitt-trigger hysteresis plus mini-GOP hold against
 // cpi->resize_dyn.prev_denom.
+static double ema_blend(double cur, double prev, int reset) {
+  return reset ? cur : (0.5 * cur + 0.5 * prev);
+}
+
 static uint8_t calculate_dynamic_causal_frame_scale(AV2_COMP *cpi) {
   AV2_COMMON *const cm = &cpi->common;
   const RateControlCfg *const rc_cfg = &cpi->oxcf.rc_cfg;
@@ -3504,13 +3488,10 @@ static uint8_t calculate_dynamic_causal_frame_scale(AV2_COMP *cpi) {
                                 RESIZE_DYNAMIC_CUT_NZ_MIN * bds2) &&
              cur_mc.acr > RESIZE_DYNAMIC_CUT_ACR_MIN;
     const int reset_mc = !rds->have_ema_mc || is_cut;
-    rds->ema_p50 =
-        reset_mc ? cur_mc.p50 : (0.5 * cur_mc.p50 + 0.5 * rds->ema_p50);
-    rds->ema_p50_nz = reset_mc ? cur_mc.p50_nz
-                               : (0.5 * cur_mc.p50_nz + 0.5 * rds->ema_p50_nz);
-    rds->ema_nz = reset_mc ? cur_mc.nz : (0.5 * cur_mc.nz + 0.5 * rds->ema_nz);
-    rds->ema_acr =
-        reset_mc ? cur_mc.acr : (0.5 * cur_mc.acr + 0.5 * rds->ema_acr);
+    rds->ema_p50 = ema_blend(cur_mc.p50, rds->ema_p50, reset_mc);
+    rds->ema_p50_nz = ema_blend(cur_mc.p50_nz, rds->ema_p50_nz, reset_mc);
+    rds->ema_nz = ema_blend(cur_mc.nz, rds->ema_nz, reset_mc);
+    rds->ema_acr = ema_blend(cur_mc.acr, rds->ema_acr, reset_mc);
     rds->have_ema_mc = 1;
     if (is_cut) {
       rds->prev_denom = 0;
@@ -3551,9 +3532,8 @@ static uint8_t calculate_dynamic_causal_frame_scale(AV2_COMP *cpi) {
 
     double luma_mse = 0.0, ac_ratio = 0.0;
     eval_luma_roundtrip_hv(unscaled, orig_w, orig_h, scaled_w, scaled_h, d, d,
-                           bit_depth, &sharp_cache, rds->downscaled_buf,
-                           rds->upscaled_y, rds->sharp_mse, rds->sharp_ac,
-                           &luma_mse, &ac_ratio, NULL);
+                           bit_depth, &sharp_cache, rds, &luma_mse, &ac_ratio,
+                           NULL);
     const double uv_mse = compute_resample_chroma_mse(
         unscaled, orig_w, orig_h, scaled_w, scaled_h, d, bit_depth,
         rds->downscaled_buf, rds->upscaled_uv);
@@ -3572,11 +3552,8 @@ static uint8_t calculate_dynamic_causal_frame_scale(AV2_COMP *cpi) {
   double avg_ratio_arr[SCALE_NUMERATOR * 2 + 1] = { 0.0 };
   const int reset_dist = !rds->have_ema_dist || is_cut || is_spatial_jump;
   for (int d = SCALE_NUMERATOR + 1; d <= max_eval_d; ++d) {
-    rds->ema_dist[d] = reset_dist
-                           ? raw_dist_arr[d]
-                           : (0.5 * raw_dist_arr[d] + 0.5 * rds->ema_dist[d]);
-    rds->ema_ac[d] = reset_dist ? raw_ac_arr[d]
-                                : (0.5 * raw_ac_arr[d] + 0.5 * rds->ema_ac[d]);
+    rds->ema_dist[d] = ema_blend(raw_dist_arr[d], rds->ema_dist[d], reset_dist);
+    rds->ema_ac[d] = ema_blend(raw_ac_arr[d], rds->ema_ac[d], reset_dist);
     avg_ratio_arr[d] = rds->ema_dist[d] * inv_q2_arr[d];
   }
   rds->have_ema_dist = 1;
