@@ -1524,9 +1524,9 @@ static int apply_resize_qp_offset(const AV2_COMP *cpi, int q, int *bottom_index,
   if (dh <= SCALE_NUMERATOR && dv <= SCALE_NUMERATOR) return q;
   int offset = av2_get_resize_qp_offset_hv(dh, dv);
   if (is_dynamic_resize_mode(cpi->oxcf.resize_cfg.resize_mode) &&
-      cpi->resize_dyn_base_qindex > 0) {
+      cpi->resize_dyn.base_qindex > 0) {
     const int q8_base =
-        cpi->resize_dyn_base_qindex -
+        cpi->resize_dyn.base_qindex -
         ((int)cpi->common.seq_params.bit_depth - AVM_BITS_8) * MAXQ_OFFSET;
     // On anisotropic downscales (dh != dv), area-only QP scaling leaves the
     // finer-resolution axis under-allocated relative to isotropic/native GOPs.
@@ -1563,9 +1563,9 @@ static int apply_resize_qp_offset(const AV2_COMP *cpi, int q, int *bottom_index,
     // weak, so fixed pyramid QP offsets over-boost ARFs relative to leaf
     // frames. Smoothly flatten the resize QP offset across pyramid layers
     // while keeping keyframes largely protected.
-    if (cpi->resize_dyn_gf_mc_acr > 0.30 && (int)dh * (int)dv >= 100) {
+    if (cpi->resize_dyn.gf_mc_acr > 0.30 && (int)dh * (int)dv >= 100) {
       const double tilt =
-          0.45 * AVMMIN((cpi->resize_dyn_gf_mc_acr - 0.30) / 0.30, 1.0);
+          0.45 * AVMMIN((cpi->resize_dyn.gf_mc_acr - 0.30) / 0.30, 1.0);
       const int is_kf = (cpi->common.current_frame.frame_type == KEY_FRAME);
       const int ld = is_kf ? 0 : cpi->gf_group.layer_depth[cpi->gf_group.index];
       const double w = (ld == 0)   ? -0.30
