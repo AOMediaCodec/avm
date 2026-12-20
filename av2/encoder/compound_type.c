@@ -985,7 +985,7 @@ int av2_compound_type_rd(const AV2_COMP *const cpi, MACROBLOCK *x,
                          const CompoundTypeRdBuffers *buffers, int *rate_mv,
                          int64_t *rd, RD_STATS *rd_stats, int64_t ref_best_rd,
                          int64_t ref_skip_rd, int *is_luma_interp_done,
-                         int64_t rd_thresh) {
+                         int64_t rd_thresh, int funnel_exempt) {
   const AV2_COMMON *cm = &cpi->common;
   MACROBLOCKD *xd = &x->e_mbd;
   MB_MODE_INFO *mbmi = xd->mi[0];
@@ -1075,6 +1075,33 @@ int av2_compound_type_rd(const AV2_COMP *const cpi, MACROBLOCK *x,
                                     inter_sf->txfm_rd_gate_level, 1);
       }
       // Evaluate further if skip rd is low enough.
+      const int comp_avg_pct =
+          xd->lossless[mbmi->segment_id]
+              ? 0
+              : inter_sf->inter_cand_funnel.comp_avg_model_rd_pct;
+      int luma_model_rd_done = 0;
+      if (eval_txfm && comp_avg_pct > 0 && !mbmi->skip_mode) {
+        // Inter candidate funnel (comp_avg_model_rd_pct): rank the
+        // compound-average candidate by its luma model RD before the luma
+        // transform RD estimate, and skip that estimate, which drops the
+        // compound candidate, when the model RD is far above the best one of
+        // the block.
+        model_rd_sb_fn[MODELRD_TYPE_MASKED_COMPOUND](
+            cpi, bsize, x, xd, 0, 0, &rate_sum, &dist_sum, &tmp_skip_txfm_sb,
+            &tmp_skip_sse_sb, NULL, NULL, NULL);
+        luma_model_rd_done = 1;
+        // Compare across all compound modes and reference pairs of the block,
+        // so include the full candidate rate: rd_stats->rate holds the mode,
+        // reference, DRL and MV rates (rate_mv is already in it).
+        const int64_t mrd = RDCOST(
+            x->rdmult, comp_type_rate + rd_stats->rate + rate_sum, dist_sum);
+        const int64_t best_mrd = x->best_comp_avg_model_rd;
+        if (mrd < best_mrd) x->best_comp_avg_model_rd = mrd;
+        // Anchors still set the block's best, but are never dropped.
+        if (!funnel_exempt &&
+            model_rd_exceeds_best(mrd, best_mrd, comp_avg_pct))
+          eval_txfm = 0;
+      }
       if (eval_txfm) {
         est_rd =
             estimate_yrd_for_sb(cpi, bsize, x, tmp_rd_thresh, &est_rd_stats);
@@ -1084,9 +1111,13 @@ int av2_compound_type_rd(const AV2_COMP *const cpi, MACROBLOCK *x,
         best_rd_cur =
             RDCOST(x->rdmult, comp_type_rate + *rate_mv + est_rd_stats.rate,
                    est_rd_stats.dist);
-        model_rd_sb_fn[MODELRD_TYPE_MASKED_COMPOUND](
-            cpi, bsize, x, xd, 0, 0, &rate_sum, &dist_sum, &tmp_skip_txfm_sb,
-            &tmp_skip_sse_sb, NULL, NULL, NULL);
+        // The luma predictor is unchanged since the funnel's model RD above,
+        // so its rate_sum / dist_sum are reused.
+        if (!luma_model_rd_done) {
+          model_rd_sb_fn[MODELRD_TYPE_MASKED_COMPOUND](
+              cpi, bsize, x, xd, 0, 0, &rate_sum, &dist_sum, &tmp_skip_txfm_sb,
+              &tmp_skip_sse_sb, NULL, NULL, NULL);
+        }
         comp_model_rd_cur =
             RDCOST(x->rdmult, comp_type_rate + *rate_mv + rate_sum, dist_sum);
       }

@@ -1824,6 +1824,9 @@ typedef struct macroblock {
    * which are used for pruning compound modes in inter mode
    * evaluation. */
   int64_t top_comp_est_rd[TOP_COMP_EST_RD_COUNT];
+  /*! \brief best compound-average luma model RD of the block.
+   */
+  int64_t best_comp_avg_model_rd;
   /*! \brief Set while dst holds the luma prediction intra_model_yrd() made
    * for the first transform block of the uniform tx search being run. */
   int8_t intra_y_pred_ready;

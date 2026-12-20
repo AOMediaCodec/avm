@@ -762,6 +762,41 @@ typedef struct MV_SPEED_FEATURES {
   int fast_mv_search;
 } MV_SPEED_FEATURES;
 
+/*!\cond */
+// Staged inter candidate funnel. Each gate compares a cheap luma model RD with
+// the best one seen so far and skips a costly stage when the candidate is more
+// than the given percentage worse. 0 / false disables a gate. No gate prunes
+// an anchor candidate: a NEAREST-like mode with DRL index 0, or a candidate
+// that motion_mode_is_prune_exempt() keeps (top-ranked refs, first DRL index,
+// default side info). Lossless blocks are not gated. The fields are listed in
+// the order the gates run for a candidate.
+typedef struct INTER_CAND_FUNNEL {
+  // Skip the COMPOUND_AVERAGE luma transform RD estimate when its model RD,
+  // with the full candidate rate, is this many percent above the block's best.
+  // Without that estimate the whole compound candidate is dropped, as with
+  // txfm_rd_gate_level. Also applies in the dry pass.
+  int comp_avg_model_rd_pct;
+  // Keep the default interpolation filter, without the switchable search, when
+  // the default-filter model RD plus the mode rate is this many percent above
+  // the block's best. The result is still saved in the filter stats. The dry
+  // pass keeps the default filter anyway, so this never runs there.
+  int interp_filter_model_rd_pct;
+  // Drop the candidate after the interpolation filter search, before the
+  // chroma prediction, motion mode search and transform search, when it is
+  // this many percent above the block's best. Not with dry-pass shortcuts.
+  int cand_model_rd_pct;
+  // Skip the transform search of a motion mode trial whose model RD is this
+  // many percent above the best one of the motion mode prune pool (the
+  // block's best when share_motion_mode_prune_pool is on), after the
+  // count-based top-K. Not with dry-pass shortcuts.
+  int motion_mode_model_rd_pct;
+  // Within one handle_inter_mode() (mode, refs) group, run the transform
+  // search of a motion mode trial only if its model RD improves on the
+  // group's best transform-searched trial. Not with dry-pass shortcuts.
+  bool group_gate;
+} INTER_CAND_FUNNEL;
+/*!\endcond */
+
 typedef struct INTER_MODE_SPEED_FEATURES {
   // 2-pass inter mode model estimation where the preliminary pass skips
   // transform search and uses a model to estimate rd, while the final pass
@@ -1230,6 +1265,8 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // 1: never skips single-reference NEWMV.
   // 2-5: thresholds from low to high (more candidates skipped).
   int inter_cand_gate_level;
+  // Staged inter candidate funnel, see INTER_CAND_FUNNEL. Off by default.
+  INTER_CAND_FUNNEL inter_cand_funnel;
 } INTER_MODE_SPEED_FEATURES;
 
 typedef struct INTERP_FILTER_SPEED_FEATURES {

@@ -3189,6 +3189,32 @@ static AVM_INLINE int evaluate_motion_mode_trial(
       if (prune_motion_mode(est_rd, top_motion_mode_model_rd, cm, xd, bsize,
                             x->inter_mode_prune_top))
         return -1;
+      // Inter candidate funnel (motion_mode_model_rd_pct): besides the
+      // count-based top-K above, skip the transform search when the model RD
+      // is far above the best one of the motion mode prune pool.
+      const INTER_CAND_FUNNEL *const funnel =
+          &cpi->sf.inter_sf.inter_cand_funnel;
+      // The funnel is off in the dry pass shortcuts and in lossless blocks.
+      const int funnel_off = x->two_pass.apply_dry_pass_shortcuts ||
+                             xd->lossless[xd->mi[0]->segment_id];
+      const int motion_mode_pct =
+          funnel_off ? 0 : funnel->motion_mode_model_rd_pct;
+      if (motion_mode_pct > 0 &&
+          model_rd_exceeds_best(est_rd, top_motion_mode_model_rd[0],
+                                motion_mode_pct) &&
+          !args->cand_like_nearest &&
+          !motion_mode_is_prune_exempt(cm, xd, bsize))
+        return -1;
+      // Inter candidate funnel (group_gate): within one (mode, refs) group
+      // (MV precisions, DRL indices, BAWP/CWP/JMVD/refinemv options), only
+      // transform-search a trial whose model RD improves on the best
+      // transform-searched trial of the group.
+      const int64_t grp_best = args->grp_best_model_rd;
+      if (funnel->group_gate && !funnel_off && est_rd > grp_best &&
+          !args->cand_like_nearest &&
+          !motion_mode_is_prune_exempt(cm, xd, bsize))
+        return -1;
+      if (est_rd < grp_best) args->grp_best_model_rd = est_rd;
     }
 
     // Do transform search
@@ -4904,7 +4930,7 @@ static int process_compound_inter_mode(
   *compmode_interinter_cost = av2_compound_type_rd(
       cpi, x, bsize, cur_mv, mode_search_mask, masked_compound_used, orig_dst,
       tmp_dst, rd_buffers, rate_mv, &best_rd_compound, rd_stats, ref_best_rd,
-      skip_rd[1], &is_luma_interp_done, rd_thresh);
+      skip_rd[1], &is_luma_interp_done, rd_thresh, args->cand_funnel_exempt);
 
   if (ref_best_rd < INT64_MAX &&
       (best_rd_compound >> comp_type_rd_shift) * comp_type_rd_scale >
@@ -5375,6 +5401,10 @@ static void evaluate_inter_predictor(AV2_COMP *const cpi,
       (mbmi->mode == NEARMV || mbmi->mode == WARPMV ||
        mbmi->mode == NEAR_NEARMV_OPTFLOW || mbmi->mode == NEAR_NEARMV) &&
       mbmi->ref_mv_idx[0] == 0 && mbmi->ref_mv_idx[1] == 0;
+  // Anchor candidates are never pruned by the inter candidate funnel.
+  env->args->cand_like_nearest = like_nearest;
+  env->args->cand_funnel_exempt =
+      like_nearest || motion_mode_is_prune_exempt(cm, xd, bsize);
   if (RDCOST(x->rdmult, rd_stats->rate, 0) > *search_state->ref_best_rd &&
       !like_nearest) {
     return;
@@ -5430,9 +5460,13 @@ static void evaluate_inter_predictor(AV2_COMP *const cpi,
 
   int64_t rd = INT64_MAX;
   int rs = 0;
-  int64_t ret_val;
+  // Result of the interpolation filter search. It is read only when the
+  // search ran (!is_opfl_mode); the initial value keeps GCC's
+  // -Wmaybe-uninitialized quiet.
+  int64_t ret_val = 0;
 
   // Determine the interpolation filter for this mode
+  env->args->cand_mode_rate = rd_stats->rate;
   if (!is_opfl_mode)
     ret_val = av2_interpolation_filter_search(
         x, cpi, tile_data, bsize, env->tmp_dst, env->orig_dst, &rd, &rs,
@@ -5444,6 +5478,28 @@ static void evaluate_inter_predictor(AV2_COMP *const cpi,
     env->args->modelled_rd[eval_mode][ref_mv_idx_type][refs[0]] = rd;
   }
 
+  // Inter candidate funnel (cand_model_rd_pct): drop the candidate before the
+  // chroma prediction and the motion mode search when its luma model RD (plus
+  // the mode rate) after the filter search is far above the best one of the
+  // block.
+  const int cand_pct =
+      (x->two_pass.apply_dry_pass_shortcuts || xd->lossless[mbmi->segment_id])
+          ? 0
+          : cpi->sf.inter_sf.inter_cand_funnel.cand_model_rd_pct;
+  if (cand_pct > 0 && mbmi->mode != WARPMV && !is_opfl_mode && ret_val == 0 &&
+      rd != INT64_MAX) {
+    const int64_t cand_rd = rd + RDCOST(x->rdmult, rd_stats->rate, 0);
+    const int64_t best_rd = env->args->best_cand_model_rd;
+    if (cand_rd < best_rd) env->args->best_cand_model_rd = cand_rd;
+    // Anchor candidates (top-ranked refs, first DRL index, default side
+    // info, or NEAREST-like modes) are never dropped.
+    if (model_rd_exceeds_best(cand_rd, best_rd, cand_pct) &&
+        *search_state->ref_best_rd != INT64_MAX && !like_nearest &&
+        !motion_mode_is_prune_exempt(cm, xd, bsize)) {
+      restore_dst_buf(xd, *env->orig_dst, num_planes);
+      return;
+    }
+  }
   if (mbmi->mode != WARPMV && !is_opfl_mode) {
     if (ret_val != 0) {
       restore_dst_buf(xd, *env->orig_dst, num_planes);
@@ -6291,6 +6347,7 @@ static int64_t handle_inter_mode(
   const DryPassCfg *const cfg = args->dry_pass_cfg;
   const int is_comp_pred = has_second_ref(mbmi);
   const PREDICTION_MODE this_mode = mbmi->mode;
+  args->grp_best_model_rd = INT64_MAX;
 
   const GF_GROUP *const gf_group = &cpi->gf_group;
   const int tpl_idx = gf_group->index;
@@ -9494,6 +9551,7 @@ static INLINE void init_top_tx_part_rd_for_inter_modes(
 // Initialize the table that stores top estimated RD Costs of compound mode.
 static INLINE void init_top_comp_est_rd(
     MACROBLOCK *const x, bool prune_comp_mode_eval_using_est_rd) {
+  x->best_comp_avg_model_rd = INT64_MAX;
   if (!prune_comp_mode_eval_using_est_rd) return;
 
   for (int j = 0; j < TOP_COMP_EST_RD_COUNT; j++) {
@@ -10267,6 +10325,10 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
   args.dry_pass_cfg = apply_dry_pass_shortcuts ? &dry_pass_cfg : NULL;
   // No interpolation filter search has saved an entry yet.
   args.last_saved_interp_stats_idx = -1;
+  args.best_cand_model_rd = INT64_MAX;
+  args.cand_like_nearest = 0;
+  args.cand_funnel_exempt = 0;
+  args.cand_mode_rate = 0;
   av2_zero(args.last_saved_interp_cand);
 
   // Indicates the appropriate number of simple translation winner modes for
