@@ -406,11 +406,7 @@ static void set_good_speed_features_lowdelay_framesize_independent(
     // Scale the frame rdmult of the pyramid levels that carry few bits each,
     // which moves those frames towards skip/merge and larger blocks and lets
     // the existing early terminations fire more often.
-    if (is_1080p_or_larger && !av2_is_strong_scc(cpi)) {
-      // Larger natural content reacts most strongly to the scaling: level 5
-      // pays for itself there, while level 1 costs more than it saves.
-      sf->rd_sf.ld_rdmult_scale_pct_lvl5 = 130;
-    } else {
+    if (!is_1080p_or_larger || av2_is_strong_scc(cpi)) {
       sf->rd_sf.ld_rdmult_scale_pct_lvl1 = 130;
       sf->rd_sf.ld_rdmult_scale_pct_lvl4 = 130;
       sf->rd_sf.ld_rdmult_scale_pct_lvl5 = 130;
