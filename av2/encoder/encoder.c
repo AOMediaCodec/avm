@@ -3663,14 +3663,6 @@ static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
 #endif
   } else {
     cm->cdef_info.cdef_frame_enable = 0;
-    // if not use ccso, need to init
-    cm->ccso_info.ccso_frame_flag = false;
-    for (int plane = AVM_PLANE_Y; plane < num_planes; ++plane) {
-      cm->cur_frame->ccso_info.ccso_enable[plane] = false;
-      cm->ccso_info.ccso_enable[plane] = false;
-      cm->ccso_info.sb_reuse_ccso[plane] = false;
-      cm->ccso_info.reuse_ccso[plane] = false;
-    }
   }
 
   if (use_ccso) {
@@ -3724,9 +3716,6 @@ static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
                         ccso_num_workers, ext_rec_y, &mt_info->ccso_sync);
     else
       ccso_frame(&cm->cur_frame->buf, cm, xd, ext_rec_y);
-#if CONFIG_MISMATCH_DEBUG
-    mismatch_record_frame(&cm->cur_frame->buf, num_planes, 2);
-#endif
   } else {
     cm->ccso_info.ccso_frame_flag = false;
     for (int plane = AVM_PLANE_Y; plane < num_planes; ++plane) {
@@ -3736,6 +3725,12 @@ static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
       cm->ccso_info.reuse_ccso[plane] = false;
     }
   }
+#if CONFIG_MISMATCH_DEBUG
+  if (!cm->features.coded_lossless && !cm->bru.frame_inactive_flag &&
+      !cm->bridge_frame_info.is_bridge_frame) {
+    mismatch_record_frame(&cm->cur_frame->buf, num_planes, 2);
+  }
+#endif
 
   if (use_gdf) {
     gdf_copy_guided_frame(cm);

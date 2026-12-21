@@ -929,24 +929,13 @@ static AVM_INLINE void perform_two_pass_partition_search(
   if (is_intra_only && fast_two_pass) {
     resplit_max_side = intra_resplit_max_side(cpi, qindex_8b);
   } else {
-    if (fast_two_pass) dry_floor = two_pass_dry_pass_floor(qindex_8b);
     if (fast_two_pass) {
-      if (cpi->oxcf.mode == GOOD && cpi->oxcf.speed >= 8 &&
-          AVMMIN(cm->width, cm->height) >= 720) {
-        resplit_max_side =
-            (frame_is_kf_gf_arf(cpi) ||
-             (av2_is_strong_scc(cpi) && cpi->oxcf.enable_low_complexity_decode))
-                ? 32
-                : 0;
-      } else if (cpi->oxcf.mode == GOOD && cpi->oxcf.speed >= 8 &&
-                 !frame_is_kf_gf_arf(cpi) &&
-                 (!cpi->oxcf.enable_low_complexity_decode ||
-                  (!av2_is_strong_scc(cpi) && !cpi->is_screen_content_type &&
-                   !cm->features.allow_screen_content_tools))) {
-        resplit_max_side = 0;
-      } else {
-        resplit_max_side = two_pass_resplit_max_side_px(qindex_8b);
-      }
+      dry_floor = two_pass_dry_pass_floor(qindex_8b);
+      const int resplit_override =
+          cpi->sf.part_sf.inter_two_pass_resplit_max_side;
+      resplit_max_side = resplit_override >= 0
+                             ? resplit_override
+                             : two_pass_resplit_max_side_px(qindex_8b);
     }
   }
 

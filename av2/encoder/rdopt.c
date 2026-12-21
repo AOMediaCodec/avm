@@ -6467,10 +6467,10 @@ static int64_t handle_inter_mode(
 
     assert(pb_mv_precision <= mbmi->max_mv_precision);
     // Dry pass: try only the top N MV precisions (only when PB MV precision
-    // search is active and not during must_find_valid_partition retries, since
-    // integer-MV SCC frames have max_mv_precision below the top index).
-    if (is_pb_mv_prec_active && !x->must_find_valid_partition &&
-        x->apply_dry_pass_shortcuts &&
+    // search is active, since integer-MV SCC frames have max_mv_precision
+    // below the top index; apply_dry_pass_shortcuts already excludes
+    // must_find_valid_partition retries).
+    if (is_pb_mv_prec_active && x->apply_dry_pass_shortcuts &&
         precision_dx < precision_def->num_precisions - cfg->precisions_from_top)
       break;
 
@@ -10077,7 +10077,9 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
     dry_pass_cfg = (DryPassCfg){
       .ref_rank_cap = 1,
       .same_ref_compound_rank_cap = 0,
-      .ref_mv_set_cap = 2,
+      .ref_mv_set_cap = cpi->sf.inter_sf.dry_pass_ref_mv_set_cap
+                            ? cpi->sf.inter_sf.dry_pass_ref_mv_set_cap
+                            : 2,
       .warp_ref_idx_cap = 1,
       .warp_precision_cap = 1,
       .warpmv_with_mvd_cap = 1,
@@ -10108,14 +10110,6 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
     if (skip_warp_level > 0 &&
         (int)cpi->common.current_frame.pyramid_level >= skip_warp_level) {
       dry_pass_cfg.inter_mode_mask &= ~((1u << WARPMV) | (1u << WARP_NEWMV));
-    }
-    if (cpi->oxcf.mode == GOOD && !cpi->oxcf.enable_low_complexity_decode &&
-        cpi->oxcf.speed >= 8) {
-      if (!frame_is_kf_gf_arf(cpi)) {
-        dry_pass_cfg.inter_mode_mask &= ~((1u << WARPMV) | (1u << WARP_NEWMV));
-      }
-      dry_pass_cfg.ref_mv_set_cap = 1;
-      dry_pass_cfg.precisions_from_top = 1;
     }
   }
   AV2_COMMON *const cm = &cpi->common;

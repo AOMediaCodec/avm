@@ -502,6 +502,11 @@ typedef struct PARTITION_SPEED_FEATURES {
   // skip, instead of re-searching them. 0 disables.
   int wet_pass_keep_skip_none_min_side;
 
+  // Fast two-pass search on inter frames: override for the wet-pass re-split
+  // cutoff in pixels (0 disables re-splitting). -1 uses the default
+  // qindex-based schedule.
+  int inter_two_pass_resplit_max_side;
+
   // Controls two-pass superblock partition search on intra-only/key frames:
   // TWO_PASS_PART_OFF (0), TWO_PASS_PART_CONSERVATIVE (1), or
   // TWO_PASS_PART_FAST (2).
@@ -816,6 +821,15 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // 0 means TOP_MOTION_MODE_MODEL_COUNT.
   int full_pool_inter_mode_prune_top;
 
+  // Number of candidates in the motion mode prune pool that get a full
+  // transform search in the fast two-pass dry pass. 0 uses the default (2).
+  int dry_pass_inter_mode_prune_top;
+
+  // Number of candidates in the motion mode prune pool that get a full
+  // transform search in the fast two-pass wet pass when reusing the dry-pass
+  // partition. 0 uses the default (4).
+  int wet_pass_inter_mode_prune_top;
+
   // Prune reference frames.
   // 0 implies no pruning
   // 1 implies prune for extended partition
@@ -851,6 +865,10 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // Number of top MV precisions searched in the dry pass (0: default, 3).
   // Dry pass: top-1 MV precision on non-boosted frames at pyramid level >= 2.
   int dry_pass_mv_prec_from_top;
+
+  // Max reference MV candidates per reference searched in the dry pass
+  // (0: default, 2).
+  int dry_pass_ref_mv_set_cap;
 
   // Leave skip mode to the wet pass: the dry pass of the two-pass partition
   // search does not run rd_pick_skip_mode().
@@ -1305,6 +1323,11 @@ typedef struct INTRA_MODE_SPEED_FEATURES {
 
   // Number of top intra mode candidates to keep during model RD pruning.
   int intra_mode_prune_top;
+
+  // Number of top intra mode candidates to keep during model RD pruning on
+  // inter frames in the fast two-pass wet pass when reusing the dry-pass
+  // partition. 0 uses the default (2).
+  int wet_pass_intra_mode_prune_top;
 
   // Number of IntraBC block vector candidates (one per search region and
   // direction) that get a transform RD evaluation, taken in order of their

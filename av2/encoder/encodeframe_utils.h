@@ -176,16 +176,26 @@ static AVM_INLINE void av2_set_two_pass_flags(
   if (x->apply_dry_pass_shortcuts) {
     // Dry pass: rough shape ranking only.
     x->intra_mode_prune_top = 1;
-    x->inter_mode_prune_top = 2;
+    const int dry_top = cpi->sf.inter_sf.dry_pass_inter_mode_prune_top;
+    x->inter_mode_prune_top =
+        dry_top > 0 ? AVMMIN(dry_top, TOP_MOTION_MODE_MODEL_COUNT) : 2;
   } else if (is_wet_pass_reuse) {
     const bool is_intra_only = frame_is_intra_only(&cpi->common);
     const int full_intra_prune_top = (cpi->sf.intra_sf.intra_pruning_with_mlp ||
                                       cpi->sf.rt_sf.use_nonrd_pickmode)
                                          ? cpi->sf.intra_sf.intra_mode_prune_top
                                          : TOP_INTRA_MODEL_COUNT;
+    const int wet_intra_top = cpi->sf.intra_sf.wet_pass_intra_mode_prune_top;
+    const int wet_inter_top = cpi->sf.inter_sf.wet_pass_inter_mode_prune_top;
     // Wet pass reusing the dry-pass shape.
-    x->intra_mode_prune_top = is_intra_only ? full_intra_prune_top : 2;
-    x->inter_mode_prune_top = 4;
+    x->intra_mode_prune_top =
+        is_intra_only
+            ? full_intra_prune_top
+            : (wet_intra_top > 0 ? AVMMIN(wet_intra_top, TOP_INTRA_MODEL_COUNT)
+                                 : 2);
+    x->inter_mode_prune_top =
+        wet_inter_top > 0 ? AVMMIN(wet_inter_top, TOP_MOTION_MODE_MODEL_COUNT)
+                          : 4;
   } else {
     // Full pool.
     x->intra_mode_prune_top = (cpi->sf.intra_sf.intra_pruning_with_mlp ||
