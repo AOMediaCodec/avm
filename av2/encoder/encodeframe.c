@@ -929,9 +929,14 @@ static AVM_INLINE void perform_two_pass_partition_search(
   if (is_intra_only && fast_two_pass) {
     resplit_max_side = intra_resplit_max_side(cpi, qindex_8b);
   } else {
-    if (fast_two_pass) dry_floor = two_pass_dry_pass_floor(qindex_8b);
-    if (fast_two_pass)
-      resplit_max_side = two_pass_resplit_max_side_px(qindex_8b);
+    if (fast_two_pass) {
+      dry_floor = two_pass_dry_pass_floor(qindex_8b);
+      const int resplit_override =
+          cpi->sf.part_sf.inter_two_pass_resplit_max_side;
+      resplit_max_side = resplit_override >= 0
+                             ? resplit_override
+                             : two_pass_resplit_max_side_px(qindex_8b);
+    }
   }
 
   // First pass to estimate partition structures

@@ -6466,8 +6466,11 @@ static int64_t handle_inter_mode(
       continue;
 
     assert(pb_mv_precision <= mbmi->max_mv_precision);
-    // Dry pass: try only the top N MV precisions.
-    if (x->apply_dry_pass_shortcuts &&
+    // Dry pass: try only the top N MV precisions (only when PB MV precision
+    // search is active, since integer-MV SCC frames have max_mv_precision
+    // below the top index; apply_dry_pass_shortcuts already excludes
+    // must_find_valid_partition retries).
+    if (is_pb_mv_prec_active && x->apply_dry_pass_shortcuts &&
         precision_dx < precision_def->num_precisions - cfg->precisions_from_top)
       break;
 
@@ -9629,7 +9632,9 @@ static void av2_evaluate_intra_modes_in_inter_frame(
                   bsize > BLOCK_16X16)) &&
                 mode_idx != DC_PRED)
               continue;
-            if (early_terminate_intra_mode_search(
+            if (!(x->must_find_valid_partition &&
+                  search_state->best_rd == INT64_MAX) &&
+                early_terminate_intra_mode_search(
                     x, search_state, mode_idx,
                     sf->intra_sf.skip_intra_in_interframe)) {
               set_mv_precision(mbmi, mbmi->max_mv_precision);
@@ -10072,7 +10077,9 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
     dry_pass_cfg = (DryPassCfg){
       .ref_rank_cap = 1,
       .same_ref_compound_rank_cap = 0,
-      .ref_mv_set_cap = 2,
+      .ref_mv_set_cap = cpi->sf.inter_sf.dry_pass_ref_mv_set_cap
+                            ? cpi->sf.inter_sf.dry_pass_ref_mv_set_cap
+                            : 2,
       .warp_ref_idx_cap = 1,
       .warp_precision_cap = 1,
       .warpmv_with_mvd_cap = 1,
@@ -10400,7 +10407,7 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
   const int opfl_modes_allowed =
       cm->seq_params.enable_opfl_refine != AVM_OPFL_REFINE_NONE &&
       features->opfl_refine_type == REFINE_SWITCHABLE && !frame_is_sframe(cm) &&
-      !is_thin_4xn_nx4_block(bsize);
+      !is_thin_4xn_nx4_block(bsize) && inter_sf->prune_opfl < 3;
 
   const int num_mode_ref_pairs =
       (bsize == BLOCK_4X4) ? 0 : ref_frame_centric_eval_order_num;
