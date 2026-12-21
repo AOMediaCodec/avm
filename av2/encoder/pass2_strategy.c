@@ -1200,11 +1200,13 @@ static INLINE int is_low_motion_subgop(const AV2_COMP *cpi,
   return spikes <= 2;
 }
 
+/*!\cond */
 // Lazily cached per-cur_start sub-GOP scan results (-1: not yet computed).
 typedef struct {
   int cont_static_bg;
   int low_motion;
 } StaticSubgopCache;
+/*!\endcond */
 
 // Returns 1 when the default 16-frame 2-pass VBR/CQ sub-GOP limit (from
 // av2_rc_set_gf_interval_range() when --max-gf-interval is unset) may extend up
