@@ -1272,4 +1272,16 @@ TEST(EncodeAPI, DryPassSuperblockRecodeNoAbort) {
   EXPECT_EQ(avm_codec_destroy(&enc), AVM_CODEC_OK);
 }
 
+TEST(EncodeAPI, ZeroFrameFlushMultiThread) {
+  avm_codec_iface_t *iface = avm_codec_av2_cx();
+  avm_codec_enc_cfg_t cfg;
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_enc_config_default(iface, &cfg, 0));
+  cfg.g_threads = 2;
+  avm_codec_ctx_t enc;
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_enc_init(&enc, iface, &cfg, 0));
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AV2E_SET_TILE_COLUMNS, 1));
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_encode(&enc, nullptr, 0, 0, 0));
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_destroy(&enc));
+}
+
 }  // namespace
