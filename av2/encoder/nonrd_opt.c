@@ -17,6 +17,7 @@
 #include "config/avm_dsp_rtcd.h"
 
 #include "av2/common/blockd.h"
+#include "av2/common/convolve.h"
 #include "av2/common/idct.h"
 #include "av2/common/mvref_common.h"
 #include "av2/common/reconinter.h"
@@ -565,6 +566,121 @@ void av2_block_yrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
     }
   }
   rd_stats->rdcost = RDCOST(x->rdmult, rd_stats->rate, rd_stats->dist);
+}
+
+bool av2_build_direct_comp_pred_nonrd(const AV2_COMMON *cm,
+                                      const MACROBLOCKD *xd, int plane) {
+  const MB_MODE_INFO *const mbmi = xd->mi[0];
+  if (!has_second_ref(mbmi) || mbmi->mode == GLOBAL_GLOBALMV ||
+      mbmi->motion_mode != SIMPLE_TRANSLATION || mbmi->use_intrabc[0] ||
+      mbmi->interinter_comp.type != COMPOUND_AVERAGE ||
+      mbmi->cwp_idx != CWP_EQUAL || mbmi->refinemv_flag || mbmi->bawp_flag[0] ||
+      mbmi->bawp_flag[1] || cm->features.opfl_refine_type != REFINE_NONE ||
+      cm->features.enable_imp_msk_bld || mbmi->ref_frame[0] < 0 ||
+      mbmi->ref_frame[1] < 0 || is_tip_ref_frame(mbmi->ref_frame[0]) ||
+      is_tip_ref_frame(mbmi->ref_frame[1]) || plane < 0 ||
+      plane >= MAX_MB_PLANE || av2_is_scaled(xd->block_ref_scale_factors[0]) ||
+      av2_is_scaled(xd->block_ref_scale_factors[1])) {
+    return false;
+  }
+  const struct macroblockd_plane *const pd = &xd->plane[plane];
+  const int width = pd->width;
+  const int height = pd->height;
+  if (width < 8 || height < 8 || (width & 7) != 0) {
+    return false;
+  }
+  if (plane > 0 &&
+      (!xd->is_chroma_ref || mbmi->chroma_ref_info.offset_started ||
+       mbmi->sb_type[PLANE_TYPE_UV] != mbmi->chroma_ref_info.bsize_base ||
+       mbmi->chroma_ref_info.mi_row_chroma_base != xd->mi_row ||
+       mbmi->chroma_ref_info.mi_col_chroma_base != xd->mi_col)) {
+    return false;
+  }
+  const int m0c = mbmi->mv[0].as_mv.col;
+  const int m0r = mbmi->mv[0].as_mv.row;
+  const int m1c = mbmi->mv[1].as_mv.col;
+  const int m1r = mbmi->mv[1].as_mv.row;
+  // Require 1/8-pel components in [-65536, 65535] so convert_mv_to_1_16th_pel()
+  // does not saturate and shifting by (1 - subsampling) matches
+  // clamp_mv_to_umv_border_sb(..., use_optflow_refinement=1) exactly.
+  const uint32_t mv_oob = ((uint32_t)(m0c + 65536) | (uint32_t)(m0r + 65536) |
+                           (uint32_t)(m1c + 65536) | (uint32_t)(m1r + 65536)) >>
+                          17;
+  if (mv_oob != 0) {
+    return false;
+  }
+  const int sx_shift = 1 - pd->subsampling_x;
+  const int sy_shift = 1 - pd->subsampling_y;
+  const int spel_left = (AVM_INTERP_EXTEND + width) << SUBPEL_BITS;
+  const int spel_top = (AVM_INTERP_EXTEND + height) << SUBPEL_BITS;
+  const int min_c = xd->mb_to_left_edge * (1 << sx_shift) - spel_left;
+  const int max_c =
+      xd->mb_to_right_edge * (1 << sx_shift) + spel_left - SUBPEL_SHIFTS;
+  const int min_r = xd->mb_to_top_edge * (1 << sy_shift) - spel_top;
+  const int max_r =
+      xd->mb_to_bottom_edge * (1 << sy_shift) + spel_top - SUBPEL_SHIFTS;
+  const int c0 = clamp(m0c * (1 << sx_shift), min_c, max_c);
+  const int r0 = clamp(m0r * (1 << sy_shift), min_r, max_r);
+  const int c1 = clamp(m1c * (1 << sx_shift), min_c, max_c);
+  const int r1 = clamp(m1r * (1 << sy_shift), min_r, max_r);
+  const int s0 = pd->pre[0].stride;
+  const int s1 = pd->pre[1].stride;
+  const uint16_t *const src0 =
+      pd->pre[0].buf + (r0 >> SUBPEL_BITS) * s0 + (c0 >> SUBPEL_BITS);
+  const uint16_t *const src1 =
+      pd->pre[1].buf + (r1 >> SUBPEL_BITS) * s1 + (c1 >> SUBPEL_BITS);
+  uint16_t *const dst_buf = pd->dst.buf;
+  const int dst_stride = pd->dst.stride;
+  if (((c0 | r0 | c1 | r1) & SUBPEL_MASK) == 0) {
+    uint16_t *d = dst_buf;
+    const uint16_t *p0 = src0;
+    const uint16_t *p1 = src1;
+    for (int r = 0; r < height; ++r) {
+      for (int c = 0; c < width; ++c) {
+        d[c] = (uint16_t)(((uint32_t)p0[c] + p1[c] + 1) >> 1);
+      }
+      p0 += s0;
+      p1 += s1;
+      d += dst_stride;
+    }
+    return true;
+  }
+  if (xd->tmp_conv_dst == NULL || width > MAX_SB_SIZE || height > MAX_SB_SIZE) {
+    return false;
+  }
+  const int sub_x[2] = { c0 & SUBPEL_MASK, c1 & SUBPEL_MASK };
+  const int sub_y[2] = { r0 & SUBPEL_MASK, r1 & SUBPEL_MASK };
+  const InterpFilterParams *const fx =
+      (sub_x[0] != 0 || sub_x[1] != 0)
+          ? av2_get_interp_filter_params_with_block_size(mbmi->interp_fltr,
+                                                         width)
+          : NULL;
+  const InterpFilterParams *const fy =
+      (sub_y[0] != 0 || sub_y[1] != 0)
+          ? av2_get_interp_filter_params_with_block_size(mbmi->interp_fltr,
+                                                         height)
+          : NULL;
+  const uint16_t *const ref_ptrs[2] = { src0, src1 };
+  for (int r = 0; r < 2; ++r) {
+    ConvolveParams cp = get_conv_params_no_round(r, plane, xd->tmp_conv_dst,
+                                                 MAX_SB_SIZE, 1, xd->bd);
+    const int s = pd->pre[r].stride;
+    if (sub_x[r] == 0 && sub_y[r] == 0) {
+      av2_highbd_cwp_convolve_2d_copy(ref_ptrs[r], s, dst_buf, dst_stride,
+                                      width, height, &cp, xd->bd);
+    } else if (sub_y[r] == 0) {
+      av2_highbd_cwp_convolve_x(ref_ptrs[r], s, dst_buf, dst_stride, width,
+                                height, fx, sub_x[r], &cp, xd->bd);
+    } else if (sub_x[r] == 0) {
+      av2_highbd_cwp_convolve_y(ref_ptrs[r], s, dst_buf, dst_stride, width,
+                                height, fy, sub_y[r], &cp, xd->bd);
+    } else {
+      av2_highbd_cwp_convolve_2d(ref_ptrs[r], s, dst_buf, dst_stride, width,
+                                 height, fx, fy, sub_x[r], sub_y[r], &cp,
+                                 xd->bd);
+    }
+  }
+  return true;
 }
 
 void av2_block_yrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_stats,
