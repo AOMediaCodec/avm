@@ -1055,6 +1055,11 @@ static INLINE int is_almost_static(double gf_zero_motion, int kf_zero_motion,
   }
 }
 
+// calculate_gf_length() cuts at (i - cur_start) == lag_in_frames - 1 and sets
+// cur_last = i - 1, so reaching a full MAX_GF_INTERVAL sub-GOP requires
+// lag_in_frames >= MAX_GF_INTERVAL + 2.
+#define MIN_LAG_FOR_MAX_GF_INTERVAL (MAX_GF_INTERVAL + 2)
+
 // Returns 1 when a >=360p 2-pass VBR sub-GOP starts a continuous
 // static-background section with active small-area foreground motion (e.g.
 // cursor/presenter/tabletop hands) and low second-ref drift across both the
@@ -1066,9 +1071,9 @@ static INLINE int is_cont_static_bg_subgop(const AV2_COMP *cpi,
   const RATE_CONTROL *const rc = &cpi->rc;
   const TWO_PASS *const twopass = &cpi->twopass;
   if (cpi->oxcf.rc_cfg.mode != AVM_VBR || cpi->lap_enabled ||
-      cpi->oxcf.gf_cfg.lag_in_frames < MAX_GF_INTERVAL ||
+      cpi->oxcf.gf_cfg.lag_in_frames < MIN_LAG_FOR_MAX_GF_INTERVAL ||
       AVMMIN(cpi->common.width, cpi->common.height) < 360 ||
-      cpi->oxcf.input_cfg.init_framerate < 20.0 || start_pos == NULL ||
+      cpi->framerate < 20.0 || start_pos == NULL ||
       twopass->stats_buf_ctx == NULL ||
       twopass->stats_buf_ctx->stats_in_end == NULL) {
     return 0;
@@ -1141,10 +1146,10 @@ static INLINE int is_low_motion_subgop(const AV2_COMP *cpi,
   const RATE_CONTROL *const rc = &cpi->rc;
   const TWO_PASS *const twopass = &cpi->twopass;
   const int min_dim = AVMMIN(cpi->common.width, cpi->common.height);
-  if (cpi->lap_enabled || cpi->oxcf.gf_cfg.lag_in_frames < MAX_GF_INTERVAL ||
-      min_dim < 360 || min_dim > 720 ||
-      cpi->oxcf.input_cfg.init_framerate < 20.0 || start_pos == NULL ||
-      twopass->stats_buf_ctx == NULL ||
+  if (cpi->lap_enabled ||
+      cpi->oxcf.gf_cfg.lag_in_frames < MIN_LAG_FOR_MAX_GF_INTERVAL ||
+      min_dim < 360 || min_dim > 720 || cpi->framerate < 20.0 ||
+      start_pos == NULL || twopass->stats_buf_ctx == NULL ||
       twopass->stats_buf_ctx->stats_in_end == NULL) {
     return 0;
   }
@@ -1195,11 +1200,48 @@ static INLINE int is_low_motion_subgop(const AV2_COMP *cpi,
   return spikes <= 2;
 }
 
+// Lazily cached per-cur_start sub-GOP scan results (-1: not yet computed).
+typedef struct {
+  int cont_static_bg;
+  int low_motion;
+} StaticSubgopCache;
+
+// Returns 1 when the default 16-frame 2-pass VBR/CQ sub-GOP limit (from
+// av2_rc_set_gf_interval_range() when --max-gf-interval is unset) may extend up
+// to MAX_GF_INTERVAL. Explicit --max-gf-interval overrides are preserved. Both
+// zero_motion_accumulator >= 0.985 and is_low_motion_subgop() apply to VBR and
+// CQ; is_cont_static_bg_subgop() stays VBR-only (paired with
+// is_cont_static_bg_kf in get_kf_boost_score()).
+static INLINE int can_extend_static_subgop(const AV2_COMP *cpi,
+                                           const FIRSTPASS_STATS *start_pos,
+                                           int cur_start,
+                                           double zero_motion_accumulator,
+                                           StaticSubgopCache *cache) {
+  const enum avm_rc_mode rc_mode = cpi->oxcf.rc_cfg.mode;
+  if (cpi->lap_enabled || cpi->oxcf.gf_cfg.max_gf_interval != 0 ||
+      (rc_mode != AVM_VBR && rc_mode != AVM_CQ) || cpi->framerate < 20.0) {
+    return 0;
+  }
+  if (zero_motion_accumulator >= 0.985) return 1;
+  if (zero_motion_accumulator >= 0.75) {
+    if (cache->cont_static_bg < 0) {
+      cache->cont_static_bg =
+          is_cont_static_bg_subgop(cpi, start_pos, cur_start);
+    }
+    if (cache->cont_static_bg) return 1;
+  }
+  if (cache->low_motion < 0) {
+    cache->low_motion = is_low_motion_subgop(cpi, start_pos, cur_start);
+  }
+  return cache->low_motion;
+}
+
 #define ARF_ABS_ZOOM_THRESH 4.4
 static INLINE int detect_gf_cut(AV2_COMP *cpi, int frame_index, int cur_start,
                                 int flash_detected, int active_max_gf_interval,
                                 int active_min_gf_interval,
                                 const FIRSTPASS_STATS *start_pos,
+                                StaticSubgopCache *static_cache,
                                 GF_GROUP_STATS *gf_stats) {
   RATE_CONTROL *const rc = &cpi->rc;
   TWO_PASS *const twopass = &cpi->twopass;
@@ -1228,18 +1270,17 @@ static INLINE int detect_gf_cut(AV2_COMP *cpi, int frame_index, int cur_start,
     return 1;
   }
 
-  const int static_subgop_extend =
-      (!cpi->lap_enabled && cpi->oxcf.input_cfg.init_framerate >= 20.0 &&
-       (frame_index - cur_start) <= MAX_GF_INTERVAL &&
-       (gf_stats->zero_motion_accumulator >= 0.985 ||
-        (gf_stats->zero_motion_accumulator >= 0.75 &&
-         is_cont_static_bg_subgop(cpi, start_pos, cur_start)) ||
-        is_low_motion_subgop(cpi, start_pos, cur_start)));
-  if (((frame_index - cur_start) >= active_max_gf_interval + 1) &&
-      !static_subgop_extend &&
+  // If almost totally static (or eligible to extend the default VBR/CQ sub-GOP
+  // up to MAX_GF_INTERVAL), continue past active_max_gf_interval.
+  if ((frame_index - cur_start) >= active_max_gf_interval + 1 &&
       !is_almost_static(gf_stats->zero_motion_accumulator,
                         twopass->kf_zeromotion_pct, cpi->lap_enabled)) {
-    return 1;
+    const int static_subgop_extend =
+        (frame_index - cur_start) <= MAX_GF_INTERVAL &&
+        can_extend_static_subgop(cpi, start_pos, cur_start,
+                                 gf_stats->zero_motion_accumulator,
+                                 static_cache);
+    if (!static_subgop_extend) return 1;
   }
   return 0;
 }
@@ -1542,6 +1583,7 @@ static void calculate_gf_length(AV2_COMP *cpi, int max_gop_length,
   int prev_lows = 0;
   GF_GROUP_STATS gf_stats;
   init_gf_stats(&gf_stats);
+  StaticSubgopCache static_cache = { -1, -1 };
   while (count_cuts < max_intervals + 1) {
     ++i;
 
@@ -1560,14 +1602,14 @@ static void calculate_gf_length(AV2_COMP *cpi, int max_gop_length,
       // curr_frame_type == KEY_FRAME, which is the only frame in subgop,
       // then gf-interval will account for KEY_FRAME.
       if (is_keyframe_subgop) cut_pos[count_cuts] = cut_pos[count_cuts] - 1;
-      const int max_tail_len =
-          (!cpi->lap_enabled && cpi->oxcf.input_cfg.init_framerate >= 20.0 &&
-           (gf_stats.zero_motion_accumulator >= 0.985 ||
-            (gf_stats.zero_motion_accumulator >= 0.75 &&
-             is_cont_static_bg_subgop(cpi, start_pos, cur_start)) ||
-            is_low_motion_subgop(cpi, start_pos, cur_start)))
-              ? AVMMIN(MAX_GF_INTERVAL, rc->static_scene_max_gf_interval)
-              : active_max_gf_interval;
+      int max_tail_len = active_max_gf_interval;
+      if (cut_pos[count_cuts] > cur_start + active_max_gf_interval &&
+          can_extend_static_subgop(cpi, start_pos, cur_start,
+                                   gf_stats.zero_motion_accumulator,
+                                   &static_cache)) {
+        max_tail_len =
+            AVMMIN(MAX_GF_INTERVAL, rc->static_scene_max_gf_interval);
+      }
       cut_pos[count_cuts] =
           AVMMIN(cut_pos[count_cuts], cur_start + max_tail_len);
       count_cuts++;
@@ -1599,7 +1641,7 @@ static void calculate_gf_length(AV2_COMP *cpi, int max_gop_length,
 
       cut_here = detect_gf_cut(cpi, i, cur_start, flash_detected,
                                active_max_gf_interval, active_min_gf_interval,
-                               start_pos, &gf_stats);
+                               start_pos, &static_cache, &gf_stats);
       if (!cut_here && !cpi->lap_enabled && !flash_detected &&
           (i - cur_start) >= active_min_gf_interval &&
           (rc->frames_to_key - i) >= active_min_gf_interval &&
@@ -1694,6 +1736,8 @@ static void calculate_gf_length(AV2_COMP *cpi, int max_gop_length,
 
       // reset accumulators
       init_gf_stats(&gf_stats);
+      static_cache.cont_static_bg = -1;
+      static_cache.low_motion = -1;
     }
   }
 
@@ -2817,15 +2861,14 @@ static double get_kf_boost_score(AV2_COMP *cpi, double kf_raw_err,
            sum_av_mvr <= (double)scan_n * 10.0 &&
            sum_av_mvc <= (double)scan_n * 10.0 && fabs(sum_mvr_16) <= 64.0);
       const int kf_tr_ok =
-          (cpi->oxcf.input_cfg.init_framerate < 20.0) ||
-          (sum_tr_ratio < (double)scan_n * 1.65) ||
+          (cpi->framerate < 20.0) || (sum_tr_ratio < (double)scan_n * 1.65) ||
           (sum_izr > 0.0 && sum_mvcv >= (double)scan_n * 1500.0) ||
           high_var_nonpan || low_mv_nonpan;
       if (kf_tr_ok && min_pi >= 0.85 && min_zm >= 0.70 &&
           sum_zm >= (double)scan_n * 0.945 &&
           sum_pm >= (double)scan_n * 0.002) {
         is_cont_static_bg_kf = 1;
-        if (cpi->oxcf.gf_cfg.lag_in_frames >= MAX_GF_INTERVAL &&
+        if (cpi->oxcf.gf_cfg.lag_in_frames >= MIN_LAG_FOR_MAX_GF_INTERVAL &&
             sum_sr_ratio < (double)scan_n * 2.5 && max_sr_ie < 0.70) {
           const int full_n = AVMMIN(AVMMIN(rc->frames_to_key - 1, avail), 250);
           double f_min_pi = min_pi, f_min_zm = min_zm, f_sum_zm = sum_zm;
@@ -2872,6 +2915,9 @@ static double get_kf_boost_score(AV2_COMP *cpi, double kf_raw_err,
     if (i > 0) {
       double zm_step;
       if (is_cont_static_bg_kf) {
+        // Use texture-normalized decay here only; get_sr_decay_rate() is left
+        // unchanged so av2_calc_arf_boost() keeps its MOTION_AMP_PART term and
+        // does not over-boost high-motion ARFs.
         double mod_inter = frame_stat.pcnt_inter;
         if ((frame_stat.intra_error /
              DOUBLE_DIVIDE_CHECK(frame_stat.coded_error)) <
@@ -2881,8 +2927,9 @@ static double get_kf_boost_score(AV2_COMP *cpi, double kf_raw_err,
         const double mod_intra = 100.0 * (1.0 - mod_inter);
         const double raw_sr_diff =
             frame_stat.sr_coded_error - frame_stat.coded_error;
+        const double sr_diff_per_mb = raw_sr_diff / frame_info->num_mbs;
         double srd = 1.0;
-        if (raw_sr_diff > LOW_SR_DIFF_TRHESH) {
+        if (sr_diff_per_mb > LOW_SR_DIFF_TRHESH) {
           const double srd_part = (raw_sr_diff * 0.25) /
                                   DOUBLE_DIVIDE_CHECK(frame_stat.intra_error);
           srd = 1.0 - srd_part - (INTRA_PART * mod_intra);
