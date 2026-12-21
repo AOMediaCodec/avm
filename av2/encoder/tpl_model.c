@@ -383,6 +383,8 @@ static AVM_INLINE void mode_estimation(AV2_COMP *cpi, MACROBLOCK *x, int mi_row,
   int64_t recon_error = 1, sse = 1;
 
   memset(tpl_stats, 0, sizeof(*tpl_stats));
+  tpl_stats->ref_frame_index[0] = -1;
+  tpl_stats->ref_frame_index[1] = -1;
 
   const int mi_width = mi_size_wide[bsize];
   const int mi_height = mi_size_high[bsize];
@@ -437,7 +439,6 @@ static AVM_INLINE void mode_estimation(AV2_COMP *cpi, MACROBLOCK *x, int mi_row,
   const int allow_cmp_tpl = (tpl_block_pels <= 1024);
   DECLARE_ALIGNED(32, uint16_t, src_pred0[1024]);
   DECLARE_ALIGNED(32, uint16_t, src_pred1[1024]);
-  tpl_stats->ref_frame_index_2 = -1;
 
   best_mv.as_int = INVALID_MV;
   best_past_mv.as_int = INVALID_MV;
@@ -625,45 +626,57 @@ static AVM_INLINE void mode_estimation(AV2_COMP *cpi, MACROBLOCK *x, int mi_row,
   tpl_stats->srcrf_dist = recon_error << (TPL_DEP_COST_SCALE_LOG2);
 
   // Final encode
+  int cmp_r0_is_src = 0;
   if (use_compound) {
     // Build each reconstructed reference predictor ONCE (reused for both
     // half-noisy marginal evaluations and the final compound recon).
-    DECLARE_ALIGNED(32, uint16_t, rec_pred0[1024]);
+    DECLARE_ALIGNED(32, uint16_t, rec_pred0_buf[1024]);
     DECLARE_ALIGNED(32, uint16_t, rec_pred1[1024]);
     const YV12_BUFFER_CONFIG *r0 = tpl_data->ref_frame[best_past_rf];
     const YV12_BUFFER_CONFIG *r1 = tpl_data->ref_frame[best_fut_rf];
-    InterPredParams ip0, ip1;
-    struct buf_2d rb0 = { NULL,         r0->y_buffer,     r0->y_width,
-                          r0->y_height, r0->y_crop_width, r0->y_crop_height,
-                          r0->y_stride };
+    // Pre-GOP references alias gf_picture and rec_picture, so rec_pred0 equals
+    // src_pred0; k = 0 then matches the clean compound predictor (srcrf_*) and
+    // k = 1 matches the final compound encode (recrf_*) below.
+    cmp_r0_is_src = (r0 == tpl_data->src_ref_frame[best_past_rf]);
+    const uint16_t *rec_pred0 = src_pred0;
+    InterPredParams ip1;
     struct buf_2d rb1 = { NULL,         r1->y_buffer,     r1->y_width,
                           r1->y_height, r1->y_crop_width, r1->y_crop_height,
                           r1->y_stride };
-    av2_init_inter_params(&ip0, bw, bh, mi_row * MI_SIZE, mi_col * MI_SIZE, 0,
-                          0, xd->bd, 0, &tpl_data->sf, &rb0, kernel);
-    ip0.conv_params = get_conv_params(0, 0, xd->bd);
     av2_init_inter_params(&ip1, bw, bh, mi_row * MI_SIZE, mi_col * MI_SIZE, 0,
                           0, xd->bd, 0, &tpl_data->sf, &rb1, kernel);
     ip1.conv_params = get_conv_params(0, 0, xd->bd);
-    av2_enc_build_one_inter_predictor(rec_pred0, bw, &best_past_mv.as_mv, &ip0);
     av2_enc_build_one_inter_predictor(rec_pred1, bw, &best_fut_mv.as_mv, &ip1);
 
-    const uint16_t *pair_a[2] = { rec_pred0, src_pred0 };
-    const uint16_t *pair_b[2] = { src_pred1, rec_pred1 };
-    for (int k = 0; k < 2; ++k) {
-      for (int i = 0; i < tpl_block_pels; ++i) {
-        predictor[i] = (uint16_t)((pair_a[k][i] + pair_b[k][i] + 1) >> 1);
+    if (!cmp_r0_is_src) {
+      InterPredParams ip0;
+      struct buf_2d rb0 = { NULL,         r0->y_buffer,     r0->y_width,
+                            r0->y_height, r0->y_crop_width, r0->y_crop_height,
+                            r0->y_stride };
+      av2_init_inter_params(&ip0, bw, bh, mi_row * MI_SIZE, mi_col * MI_SIZE, 0,
+                            0, xd->bd, 0, &tpl_data->sf, &rb0, kernel);
+      ip0.conv_params = get_conv_params(0, 0, xd->bd);
+      av2_enc_build_one_inter_predictor(rec_pred0_buf, bw, &best_past_mv.as_mv,
+                                        &ip0);
+      rec_pred0 = rec_pred0_buf;
+
+      const uint16_t *pair_a[2] = { rec_pred0, src_pred0 };
+      const uint16_t *pair_b[2] = { src_pred1, rec_pred1 };
+      for (int k = 0; k < 2; ++k) {
+        for (int i = 0; i < tpl_block_pels; ++i) {
+          predictor[i] = (uint16_t)((pair_a[k][i] + pair_b[k][i] + 1) >> 1);
+        }
+        uint16_t eob_k;
+        int64_t rec_err_k = 1, sse_k = 1;
+        tpl_subtract_block(xd, bh, bw, src_diff, bw, src_mb_buffer, src_stride,
+                           predictor, bw);
+        tpl_fwd_txfm(src_diff, bw, coeff, tx_size, xd->bd);
+        get_quantize_error(x, 0, coeff, qcoeff, dqcoeff, tx_size, &eob_k,
+                           &rec_err_k, &sse_k);
+        const int rc_k = rate_estimator(qcoeff, eob_k, tx_size);
+        tpl_stats->cmp_recrf_dist[k] = rec_err_k << TPL_DEP_COST_SCALE_LOG2;
+        tpl_stats->cmp_recrf_rate[k] = rc_k << TPL_DEP_COST_SCALE_LOG2;
       }
-      uint16_t eob_k;
-      int64_t rec_err_k = 1, sse_k = 1;
-      tpl_subtract_block(xd, bh, bw, src_diff, bw, src_mb_buffer, src_stride,
-                         predictor, bw);
-      tpl_fwd_txfm(src_diff, bw, coeff, tx_size, xd->bd);
-      get_quantize_error(x, 0, coeff, qcoeff, dqcoeff, tx_size, &eob_k,
-                         &rec_err_k, &sse_k);
-      const int rc_k = rate_estimator(qcoeff, eob_k, tx_size);
-      tpl_stats->cmp_recrf_dist[k] = rec_err_k << TPL_DEP_COST_SCALE_LOG2;
-      tpl_stats->cmp_recrf_rate[k] = rc_k << TPL_DEP_COST_SCALE_LOG2;
     }
     for (int r = 0; r < bh; ++r) {
       for (int c = 0; c < bw; ++c) {
@@ -712,24 +725,28 @@ static AVM_INLINE void mode_estimation(AV2_COMP *cpi, MACROBLOCK *x, int mi_row,
   tpl_stats->recrf_rate = AVMMAX(tpl_stats->srcrf_rate, tpl_stats->recrf_rate);
 
   if (use_compound) {
-    for (int k = 0; k < 2; ++k) {
-      tpl_stats->cmp_recrf_dist[k] =
-          AVMMIN(tpl_stats->recrf_dist,
-                 AVMMAX(tpl_stats->srcrf_dist, tpl_stats->cmp_recrf_dist[k]));
-      tpl_stats->cmp_recrf_rate[k] =
-          AVMMIN(tpl_stats->recrf_rate,
-                 AVMMAX(tpl_stats->srcrf_rate, tpl_stats->cmp_recrf_rate[k]));
+    if (cmp_r0_is_src) {
+      tpl_stats->cmp_recrf_dist[0] = tpl_stats->srcrf_dist;
+      tpl_stats->cmp_recrf_rate[0] = tpl_stats->srcrf_rate;
+      tpl_stats->cmp_recrf_dist[1] = tpl_stats->recrf_dist;
+      tpl_stats->cmp_recrf_rate[1] = tpl_stats->recrf_rate;
+    } else {
+      for (int k = 0; k < 2; ++k) {
+        tpl_stats->cmp_recrf_dist[k] =
+            AVMMIN(tpl_stats->recrf_dist,
+                   AVMMAX(tpl_stats->srcrf_dist, tpl_stats->cmp_recrf_dist[k]));
+        tpl_stats->cmp_recrf_rate[k] =
+            AVMMIN(tpl_stats->recrf_rate,
+                   AVMMAX(tpl_stats->srcrf_rate, tpl_stats->cmp_recrf_rate[k]));
+      }
     }
     tpl_stats->mv[best_past_rf].as_int = best_past_mv.as_int;
     tpl_stats->mv[best_fut_rf].as_int = best_fut_mv.as_int;
-    tpl_stats->ref_frame_index = best_past_rf;
-    tpl_stats->ref_frame_index_2 = best_fut_rf;
-  } else if (allow_cmp_tpl && !is_inter_mode(best_mode)) {
-    tpl_stats->ref_frame_index = -1;
-    tpl_stats->ref_frame_index_2 = -1;
-  } else if (best_rf_idx >= 0) {
+    tpl_stats->ref_frame_index[0] = (int8_t)best_past_rf;
+    tpl_stats->ref_frame_index[1] = (int8_t)best_fut_rf;
+  } else if (is_inter_mode(best_mode) && best_rf_idx >= 0) {
     tpl_stats->mv[best_rf_idx].as_int = best_mv.as_int;
-    tpl_stats->ref_frame_index = best_rf_idx;
+    tpl_stats->ref_frame_index[0] = (int8_t)best_rf_idx;
   }
 
   for (int idy = 0; idy < mi_height; ++idy) {
@@ -835,10 +852,8 @@ static AVM_INLINE void tpl_model_update_b_ref(TplParams *const tpl_data,
   TplDepStats *tpl_stats_ptr = &tpl_ptr[av2_tpl_ptr_pos(
       mi_row, mi_col, tpl_frame->stride, block_mis_log2)];
 
-  const int is_compound = (tpl_stats_ptr->ref_frame_index_2 >= 0);
-  const int ref_frame_index = (ref_slot == 0)
-                                  ? tpl_stats_ptr->ref_frame_index
-                                  : tpl_stats_ptr->ref_frame_index_2;
+  const int is_compound = (tpl_stats_ptr->ref_frame_index[1] >= 0);
+  const int ref_frame_index = tpl_stats_ptr->ref_frame_index[ref_slot];
   if (ref_frame_index < 0) return;
   TplDepFrame *ref_tpl_frame =
       &tpl_frame[tpl_frame[frame_idx].ref_map_index[ref_frame_index]];
@@ -983,8 +998,8 @@ static AVM_INLINE void tpl_model_store(TplDepStats *tpl_stats_ptr, int mi_row,
       memcpy(tpl_ptr->mv, src_stats->mv, sizeof(tpl_ptr->mv));
       memcpy(tpl_ptr->pred_error, src_stats->pred_error,
              sizeof(tpl_ptr->pred_error));
-      tpl_ptr->ref_frame_index = src_stats->ref_frame_index;
-      tpl_ptr->ref_frame_index_2 = src_stats->ref_frame_index_2;
+      tpl_ptr->ref_frame_index[0] = src_stats->ref_frame_index[0];
+      tpl_ptr->ref_frame_index[1] = src_stats->ref_frame_index[1];
       ++tpl_ptr;
     }
   }
