@@ -22,6 +22,11 @@
 #include "avm/internal/avm_image_internal.h"
 #include "avm_mem/avm_mem.h"
 
+#if CONFIG_RUNTIME_CPU_DETECT && (HAVE_SSE2 || HAVE_AVX2)
+#include "avm_ports/avm_once.h"
+#include "avm_ports/x86.h"
+#endif
+
 static INLINE unsigned int align_image_dimension(unsigned int d,
                                                  unsigned int subsampling,
                                                  unsigned int size_align) {
@@ -419,10 +424,107 @@ AVM_NO_RETURN static void fatal(const char *fmt, ...) {
   exit(EXIT_FAILURE);
 }
 
+void avm_lowbd_img_upshift_plane_c(uint8_t *dst, ptrdiff_t dst_stride,
+                                   const uint8_t *src, ptrdiff_t src_stride,
+                                   int width, int height, int input_shift) {
+  if (width <= 0 || height <= 0) return;
+  if (input_shift >= 16) {
+    avm_img_zero_plane_u16(dst, dst_stride, width, height);
+    return;
+  }
+  for (int y = 0; y < height; ++y) {
+    avm_lowbd_upshift_tail(dst, src, 0, width, input_shift);
+    src += src_stride;
+    dst += dst_stride;
+  }
+}
+
+void avm_highbd_img_upshift_plane_c(uint8_t *dst, ptrdiff_t dst_stride,
+                                    const uint8_t *src, ptrdiff_t src_stride,
+                                    int width, int height, int input_shift) {
+  if (width <= 0 || height <= 0) return;
+  if (input_shift == 0) {
+    avm_img_copy_plane_u16(dst, dst_stride, src, src_stride, width, height);
+    return;
+  }
+  if (input_shift >= 16) {
+    avm_img_zero_plane_u16(dst, dst_stride, width, height);
+    return;
+  }
+  for (int y = 0; y < height; ++y) {
+    avm_highbd_upshift_tail(dst, src, 0, width, input_shift);
+    src += src_stride;
+    dst += dst_stride;
+  }
+}
+
+typedef void (*avm_img_upshift_plane_fn_t)(uint8_t *dst, ptrdiff_t dst_stride,
+                                           const uint8_t *src,
+                                           ptrdiff_t src_stride, int width,
+                                           int height, int input_shift);
+
+#if CONFIG_RUNTIME_CPU_DETECT && (HAVE_SSE2 || HAVE_AVX2)
+static avm_img_upshift_plane_fn_t g_lowbd_upshift_plane_fn = NULL;
+static avm_img_upshift_plane_fn_t g_highbd_upshift_plane_fn = NULL;
+
+static void init_img_upshift_fns(void) {
+  const int caps = x86_simd_caps();
+  avm_img_upshift_plane_fn_t lowbd_fn = avm_lowbd_img_upshift_plane_c;
+  avm_img_upshift_plane_fn_t highbd_fn = avm_highbd_img_upshift_plane_c;
+#if HAVE_SSE2
+  if (caps & HAS_SSE2) {
+    lowbd_fn = avm_lowbd_img_upshift_plane_sse2;
+    highbd_fn = avm_highbd_img_upshift_plane_sse2;
+  }
+#endif
+#if HAVE_AVX2
+  if (caps & HAS_AVX2) {
+    lowbd_fn = avm_lowbd_img_upshift_plane_avx2;
+    highbd_fn = avm_highbd_img_upshift_plane_avx2;
+  }
+#endif
+  g_lowbd_upshift_plane_fn = lowbd_fn;
+  g_highbd_upshift_plane_fn = highbd_fn;
+}
+#endif  // CONFIG_RUNTIME_CPU_DETECT && (HAVE_SSE2 || HAVE_AVX2)
+
+static avm_img_upshift_plane_fn_t select_upshift_plane_fn(int is_highbd) {
+#if CONFIG_RUNTIME_CPU_DETECT && (HAVE_SSE2 || HAVE_AVX2)
+  avm_once(init_img_upshift_fns);
+  return is_highbd ? g_highbd_upshift_plane_fn : g_lowbd_upshift_plane_fn;
+#elif HAVE_AVX2
+  return is_highbd ? avm_highbd_img_upshift_plane_avx2
+                   : avm_lowbd_img_upshift_plane_avx2;
+#elif HAVE_SSE2
+  return is_highbd ? avm_highbd_img_upshift_plane_sse2
+                   : avm_lowbd_img_upshift_plane_sse2;
+#else
+  return is_highbd ? avm_highbd_img_upshift_plane_c
+                   : avm_lowbd_img_upshift_plane_c;
+#endif
+}
+
+static void upshift_planes(avm_image_t *dst, const avm_image_t *src,
+                           int input_shift, avm_img_upshift_plane_fn_t fn) {
+  for (int plane = 0; plane < (dst->monochrome ? 1 : 3); plane++) {
+    int w = src->d_w;
+    int h = src->d_h;
+    if (plane) {
+      w = (w + src->x_chroma_shift) >> src->x_chroma_shift;
+      h = (h + src->y_chroma_shift) >> src->y_chroma_shift;
+      if (src->monochrome) {
+        // Fill destination UV planes with a plain value (offset = 0).
+        avm_img_zero_plane_u16(dst->planes[plane], dst->stride[plane], w, h);
+        continue;
+      }
+    }
+    fn(dst->planes[plane], dst->stride[plane], src->planes[plane],
+       src->stride[plane], w, h, input_shift);
+  }
+}
+
 static void highbd_img_upshift(avm_image_t *dst, const avm_image_t *src,
                                int input_shift) {
-  const int offset = 0;
-  int plane;
   if (dst->d_w != src->d_w || dst->d_h != src->d_h ||
       dst->x_chroma_shift != src->x_chroma_shift ||
       dst->y_chroma_shift != src->y_chroma_shift || dst->fmt != src->fmt ||
@@ -435,37 +537,11 @@ static void highbd_img_upshift(avm_image_t *dst, const avm_image_t *src,
     case AVM_IMG_FMT_I44416: break;
     default: fatal("Unsupported image conversion"); break;
   }
-  for (plane = 0; plane < (dst->monochrome ? 1 : 3); plane++) {
-    int w = src->d_w;
-    int h = src->d_h;
-    int x, y;
-    if (plane) {
-      w = (w + src->x_chroma_shift) >> src->x_chroma_shift;
-      h = (h + src->y_chroma_shift) >> src->y_chroma_shift;
-      if (src->monochrome) {
-        // Fill destination UV planes with a plain value.
-        for (y = 0; y < h; y++) {
-          uint16_t *p_dst =
-              (uint16_t *)(dst->planes[plane] + y * dst->stride[plane]);
-          for (x = 0; x < w; x++) *p_dst++ = offset;
-        }
-        continue;
-      }
-    }
-    for (y = 0; y < h; y++) {
-      const uint16_t *p_src =
-          (const uint16_t *)(src->planes[plane] + y * src->stride[plane]);
-      uint16_t *p_dst =
-          (uint16_t *)(dst->planes[plane] + y * dst->stride[plane]);
-      for (x = 0; x < w; x++) *p_dst++ = (*p_src++ << input_shift) + offset;
-    }
-  }
+  upshift_planes(dst, src, input_shift, select_upshift_plane_fn(1));
 }
 
 static void lowbd_img_upshift(avm_image_t *dst, const avm_image_t *src,
                               int input_shift) {
-  const int offset = 0;
-  int plane;
   if (dst->d_w != src->d_w || dst->d_h != src->d_h ||
       dst->x_chroma_shift != src->x_chroma_shift ||
       dst->y_chroma_shift != src->y_chroma_shift ||
@@ -479,32 +555,7 @@ static void lowbd_img_upshift(avm_image_t *dst, const avm_image_t *src,
     case AVM_IMG_FMT_I444: break;
     default: fatal("Unsupported image conversion"); break;
   }
-  for (plane = 0; plane < (dst->monochrome ? 1 : 3); plane++) {
-    int w = src->d_w;
-    int h = src->d_h;
-    int x, y;
-    if (plane) {
-      w = (w + src->x_chroma_shift) >> src->x_chroma_shift;
-      h = (h + src->y_chroma_shift) >> src->y_chroma_shift;
-      if (src->monochrome) {
-        // Fill destination UV planes with a plain value.
-        for (y = 0; y < h; y++) {
-          uint16_t *p_dst =
-              (uint16_t *)(dst->planes[plane] + y * dst->stride[plane]);
-          for (x = 0; x < w; x++) *p_dst++ = offset;
-        }
-        continue;
-      }
-    }
-    for (y = 0; y < h; y++) {
-      const uint8_t *p_src = src->planes[plane] + y * src->stride[plane];
-      uint16_t *p_dst =
-          (uint16_t *)(dst->planes[plane] + y * dst->stride[plane]);
-      for (x = 0; x < w; x++) {
-        *p_dst++ = (*p_src++ << input_shift) + offset;
-      }
-    }
-  }
+  upshift_planes(dst, src, input_shift, select_upshift_plane_fn(0));
 }
 
 void avm_img_upshift(avm_image_t *dst, const avm_image_t *src,

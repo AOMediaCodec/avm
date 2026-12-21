@@ -99,6 +99,7 @@ if(NOT BUILD_SHARED_LIBS)
     AVM_UNIT_TEST_COMMON_SOURCES
     "${AVM_ROOT}/test/av2_common_int_test.cc"
     "${AVM_ROOT}/test/av2_inv_cctx_test.cc"
+    "${AVM_ROOT}/test/avm_memset16_upshift_test.cc"
     "${AVM_ROOT}/test/bawp_test.cc"
     "${AVM_ROOT}/test/bitwriter_buffer_test.cc"
     "${AVM_ROOT}/test/cdef_test.cc"
