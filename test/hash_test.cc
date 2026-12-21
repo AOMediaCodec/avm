@@ -230,7 +230,7 @@ TEST_P(AV2Crc32cHashTest, CheckUnalignedAndTailLengths) {
 
 TEST_P(AV2Crc32cHashTest, DISABLED_Speed) { RunSpeedTest(GET_PARAM(0)); }
 
-const int kValidBlockSize[] = { 64, 32, 8, 4 };
+const int kValidBlockSize[] = { 256, 128, 64, 32, 16, 8, 4 };
 
 INSTANTIATE_TEST_SUITE_P(
     C, AV2Crc32cHashTest,
