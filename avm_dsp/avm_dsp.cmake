@@ -99,7 +99,8 @@ list(
   "${AVM_ROOT}/avm_dsp/x86/blend_a64_hmask_sse4.c"
   "${AVM_ROOT}/avm_dsp/x86/blend_a64_mask_sse4.c"
   "${AVM_ROOT}/avm_dsp/x86/blend_a64_vmask_sse4.c"
-  "${AVM_ROOT}/avm_dsp/x86/loopfilter_sse4.c")
+  "${AVM_ROOT}/avm_dsp/x86/loopfilter_sse4.c"
+  "${AVM_ROOT}/avm_dsp/x86/loopfilter_x86.h")
 
 list(
   APPEND
@@ -113,7 +114,8 @@ list(
   "${AVM_ROOT}/avm_dsp/x86/intrapred_avx2.c"
   "${AVM_ROOT}/avm_dsp/x86/blend_a64_mask_avx2.c"
   "${AVM_ROOT}/avm_dsp/x86/avg_intrin_avx2.c"
-  "${AVM_ROOT}/avm_dsp/x86/bitdepth_conversion_avx2.h")
+  "${AVM_ROOT}/avm_dsp/x86/bitdepth_conversion_avx2.h"
+  "${AVM_ROOT}/avm_dsp/x86/loopfilter_avx2.c")
 
 list(APPEND AVM_DSP_COMMON_INTRIN_AVX512
      "${AVM_ROOT}/avm_dsp/x86/convolve_avx512.h"
