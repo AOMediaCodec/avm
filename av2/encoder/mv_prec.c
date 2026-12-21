@@ -301,30 +301,6 @@ static AVM_INLINE void keep_vq_one_mv_stat(
   }
 }
 
-static AVM_INLINE void set_mv_stats_spatial_neighbors(const AV2_COMMON *cm,
-                                                      MACROBLOCKD *xd,
-                                                      const TileInfo *tile_info,
-                                                      int mi_row, int mi_col,
-                                                      BLOCK_SIZE bsize) {
-  const CommonModeInfoParams *const mi_params = &cm->mi_params;
-  const int bw = mi_size_wide[bsize];
-  const int bh = mi_size_high[bsize];
-
-  xd->mi = mi_params->mi_grid_base + mi_row * mi_params->mi_stride + mi_col;
-  xd->mi_stride = mi_params->mi_stride;
-  xd->mi_row = mi_row;
-  xd->mi_col = mi_col;
-  xd->up_available = (mi_row > tile_info->mi_row_start);
-  xd->left_available = (mi_col > tile_info->mi_col_start);
-  xd->above_mbmi = xd->up_available ? xd->mi[-xd->mi_stride] : NULL;
-  xd->left_mbmi = xd->left_available ? xd->mi[-1] : NULL;
-  xd->above_right_mbmi =
-      xd->up_available ? xd->mi[-xd->mi_stride + bw - 1] : NULL;
-  xd->bottom_left_mbmi =
-      xd->left_available ? xd->mi[-1 + xd->mi_stride * (bh - 1)] : NULL;
-  fetch_spatial_neighbors(xd, cm->mib_size);
-}
-
 static AVM_INLINE void collect_mv_stats_b(MV_STATS *mv_stats, AV2_COMP *cpi,
                                           const TileInfo *tile_info, int mi_row,
                                           int mi_col) {
@@ -359,8 +335,12 @@ static AVM_INLINE void collect_mv_stats_b(MV_STATS *mv_stats, AV2_COMP *cpi,
   const int most_probable_pb_mv_precision = mbmi->most_probable_pb_mv_precision;
 
   if (allow_pb_mv_precision) {
-    set_mv_stats_spatial_neighbors(cm, &cpi->td.mb.e_mbd, tile_info, mi_row,
-                                   mi_col, mbmi->sb_type[PLANE_TYPE_Y]);
+    MACROBLOCKD *const xd = &cpi->td.mb.e_mbd;
+    const BLOCK_SIZE bsize = mbmi->sb_type[PLANE_TYPE_Y];
+    xd->mi = mi_params->mi_grid_base + mi_row * mi_params->mi_stride + mi_col;
+    xd->mi_stride = mi_params->mi_stride;
+    set_spatial_neighbors(cm, xd, tile_info, mi_row, mi_size_high[bsize],
+                          mi_col, mi_size_wide[bsize]);
   }
 
   if (mode == NEWMV || mode == WARP_NEWMV || mode == NEW_NEWMV_OPTFLOW ||

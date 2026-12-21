@@ -3810,6 +3810,29 @@ static INLINE void fetch_spatial_neighbors_with_line_buffer(MACROBLOCKD *xd) {
   }
 }
 
+// Sets block position, tile-edge availability, and spatial neighbor pointers
+// on `xd`. Requires `xd->mi` and `xd->mi_stride` to be set by the caller.
+static INLINE void set_spatial_neighbors(const AV2_COMMON *const cm,
+                                         MACROBLOCKD *xd,
+                                         const TileInfo *const tile, int mi_row,
+                                         int bh, int mi_col, int bw) {
+  xd->mi_row = mi_row;
+  xd->mi_col = mi_col;
+
+  // Are edges available for intra prediction?
+  xd->up_available = (mi_row > tile->mi_row_start);
+  xd->left_available = (mi_col > tile->mi_col_start);
+
+  xd->above_mbmi = xd->up_available ? xd->mi[-xd->mi_stride] : NULL;
+  xd->left_mbmi = xd->left_available ? xd->mi[-1] : NULL;
+  xd->above_right_mbmi =
+      xd->up_available ? xd->mi[-xd->mi_stride + bw - 1] : NULL;
+  xd->bottom_left_mbmi =
+      xd->left_available ? xd->mi[-1 + xd->mi_stride * (bh - 1)] : NULL;
+
+  fetch_spatial_neighbors(xd, cm->mib_size);
+}
+
 static INLINE void set_mi_row_col(const AV2_COMMON *const cm, MACROBLOCKD *xd,
                                   const TileInfo *const tile, int mi_row,
                                   int bh, int mi_col, int bw, int mi_rows,
@@ -3820,46 +3843,17 @@ static INLINE void set_mi_row_col(const AV2_COMMON *const cm, MACROBLOCKD *xd,
   xd->mb_to_left_edge = -GET_MV_SUBPEL((mi_col * MI_SIZE));
   xd->mb_to_right_edge = GET_MV_SUBPEL((mi_cols - bw - mi_col) * MI_SIZE);
 
-  xd->mi_row = mi_row;
-  xd->mi_col = mi_col;
-
   xd->tile.mi_col_start = tile->mi_col_start;
   xd->tile.mi_col_end = tile->mi_col_end;
   xd->tile.mi_row_start = tile->mi_row_start;
   xd->tile.mi_row_end = tile->mi_row_end;
 
-  // Are edges available for intra prediction?
-  xd->up_available = (mi_row > tile->mi_row_start);
-  xd->left_available = (mi_col > tile->mi_col_start);
+  set_spatial_neighbors(cm, xd, tile, mi_row, bh, mi_col, bw);
   xd->chroma_up_available = xd->up_available;
   xd->chroma_left_available = xd->left_available;
 
   xd->tile.tile_active_mode = tile->tile_active_mode;
   xd->mi[0]->sb_active_mode = xd->sbi ? xd->sbi->sb_active_mode : BRU_ACTIVE_SB;
-  if (xd->up_available) {
-    xd->above_mbmi = xd->mi[-xd->mi_stride];
-  } else {
-    xd->above_mbmi = NULL;
-  }
-
-  if (xd->left_available) {
-    xd->left_mbmi = xd->mi[-1];
-  } else {
-    xd->left_mbmi = NULL;
-  }
-
-  if (xd->up_available) {
-    xd->above_right_mbmi = xd->mi[-xd->mi_stride + bw - 1];
-  } else {
-    xd->above_right_mbmi = NULL;
-  }
-  if (xd->left_available) {
-    xd->bottom_left_mbmi = xd->mi[-1 + xd->mi_stride * (bh - 1)];
-  } else {
-    xd->bottom_left_mbmi = NULL;
-  }
-
-  fetch_spatial_neighbors(xd, cm->mib_size);
   fetch_spatial_neighbors_with_line_buffer(xd);
 
   if (chroma_ref_info) {
