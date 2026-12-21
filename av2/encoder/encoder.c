@@ -4120,6 +4120,20 @@ static YV12_BUFFER_CONFIG *scale_vmaf_source_if_required(
 }
 #endif
 
+static void update_mv_stats(AV2_COMP *cpi, int q) {
+  // Reset the mv_stats in case we are interrupted by an intraframe or an
+  // overlay frame.
+  if (cpi->mv_stats.valid && !cpi->tip_first->skip_normal_encode) {
+    av2_zero(cpi->mv_stats);
+  }
+
+  // Gather the mv_stats for the next frame.
+  if (cpi->sf.hl_sf.high_precision_mv_usage == LAST_MV_DATA &&
+      av2_frame_allows_smart_mv(cpi) && !cpi->tip_first->skip_normal_encode) {
+    av2_collect_mv_stats(cpi, q);
+  }
+}
+
 /*!\brief Encode a frame without the recode loop, usually used in one-pass
  * encoding.
  *
@@ -4310,6 +4324,7 @@ static int encode_without_recode(AV2_COMP *cpi) {
 
   // transform / motion compensation build reconstruction frame
   av2_encode_frame(cpi);
+  update_mv_stats(cpi, q);
   if (cpi->sf.rt_sf.rtc_enable_bru) {
     av2_compute_cbr_bru_frame_sb_q(cpi);
   }
@@ -4519,18 +4534,7 @@ static int encode_with_recode_loop(AV2_COMP *cpi, size_t *size, uint8_t *dest) {
 
     // transform / motion compensation build reconstruction frame
     av2_encode_frame(cpi);
-
-    // Reset the mv_stats in case we are interrupted by an intraframe or an
-    // overlay frame.
-    if (cpi->mv_stats.valid && !cpi->tip_first->skip_normal_encode) {
-      av2_zero(cpi->mv_stats);
-    }
-
-    // Gather the mv_stats for the next frame
-    if (cpi->sf.hl_sf.high_precision_mv_usage == LAST_MV_DATA &&
-        av2_frame_allows_smart_mv(cpi) && !cpi->tip_first->skip_normal_encode) {
-      av2_collect_mv_stats(cpi, q);
-    }
+    update_mv_stats(cpi, q);
 
 #if CONFIG_COLLECT_COMPONENT_TIMING
     end_timing(cpi, av2_encode_frame_time);
