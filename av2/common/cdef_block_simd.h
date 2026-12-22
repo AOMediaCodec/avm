@@ -198,6 +198,8 @@ int SIMD_FUNC(av2_cdef_find_dir)(const uint16_t *img, int stride, int32_t *var,
   return best_dir;
 }
 
+// Defined by ISA files that provide their own av2_cdef_filter_16_0/1/2.
+#ifndef CDEF_FILTER_16_SPECIALIZED
 // sign(a-b) * min(abs(a-b), max(0, threshold - (abs(a-b) >> adjdamp)))
 SIMD_INLINE v256 constrain16(v256 a, v256 b, unsigned int threshold,
                              unsigned int adjdamp) {
@@ -558,6 +560,7 @@ SIMD_INLINE void filter_block_8x8(uint16_t *const dest, int dstride,
     v128_store_unaligned(&dest[(i + 1) * dstride], v256_low_v128(res));
   }
 }
+#endif  // CDEF_FILTER_16_SPECIALIZED
 
 /* Copy function specialized for block width equals 4, invoked when both primary
  * and secondary strengths are zero. */
@@ -591,6 +594,7 @@ SIMD_INLINE void copy_block_8xh(uint16_t *const dest, int dstride,
   }
 }
 
+#ifndef CDEF_FILTER_16_SPECIALIZED
 /* Wrapper function which invokes block width specific CDEF SIMD functions when
  * primary and secondary strengths are non-zero. */
 void SIMD_FUNC(av2_cdef_filter_16_0)(uint16_t *const dest, int dstride,
@@ -650,6 +654,7 @@ void SIMD_FUNC(av2_cdef_filter_16_2)(uint16_t *const dest, int dstride,
                      /*enable_secondary=*/1);
   }
 }
+#endif  // CDEF_FILTER_16_SPECIALIZED
 
 /* Wrapper function which invokes block width specific CDEF SIMD functions when
  * both primary and secondary strengths are zero. */
