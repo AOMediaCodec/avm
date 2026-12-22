@@ -98,7 +98,7 @@ void av2_inter_cand_gate_init(InterCandGate *gate, const AV2_COMP *cpi,
                                       sizeof(inter_cand_gate_logit_thresh[0])));
   gate->logit_thresh = inter_cand_gate_logit_thresh[level - 1];
   gate->picked_ref_frames_mask = picked_ref_frames_mask;
-  gate->dry_rd = x->cur_dry_pass_rd;
+  gate->dry_rd = x->two_pass.cur_dry_pass_rd;
   for (int i = 0; i < SINGLE_REF_FRAMES; ++i) {
     gate->ref_rd[i] = INT64_MAX;
     gate->near_rd[i] = INT64_MAX;

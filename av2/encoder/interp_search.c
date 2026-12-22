@@ -524,7 +524,7 @@ int64_t av2_interpolation_filter_search(
 
   // Dry pass: keep the default interpolation filter instead of searching for
   // one. The prediction above was already built with it.
-  if (x->apply_dry_pass_shortcuts) {
+  if (x->two_pass.apply_dry_pass_shortcuts) {
     return 0;
   }
 

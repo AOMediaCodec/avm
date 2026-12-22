@@ -781,25 +781,34 @@ static AVM_INLINE void perform_two_partition_passes(
   }
 }
 
+// The dry pass's mode info for this unsplit node if the dry pass coded it as
+// one inter block of the same size, or NULL.
+static AVM_INLINE const MB_MODE_INFO *get_dry_pass_inter_none_mbmi(
+    const AV2_COMMON *cm, const PARTITION_TREE *part_tree, int min_side_px) {
+  const BLOCK_SIZE bsize = part_tree->bsize;
+  if (AVMMAX(block_size_wide[bsize], block_size_high[bsize]) < min_side_px) {
+    return NULL;
+  }
+  const CommonModeInfoParams *const mi_params = &cm->mi_params;
+  if (part_tree->mi_row >= mi_params->mi_rows ||
+      part_tree->mi_col >= mi_params->mi_cols) {
+    return NULL;
+  }
+  const MB_MODE_INFO *const mbmi = mi_params->mi_grid_base[get_mi_grid_idx(
+      mi_params, part_tree->mi_row, part_tree->mi_col)];
+  if (!mbmi || mbmi->sb_type[PLANE_TYPE_Y] != bsize) return NULL;
+  if (!is_inter_ref_frame(mbmi->ref_frame[0])) return NULL;
+  return mbmi;
+}
+
 // Whether the dry pass coded this unsplit node as one inter block of the same
 // size with no residual (or skip mode).
 static AVM_INLINE int is_dry_pass_skip_none(const AV2_COMMON *cm,
                                             const PARTITION_TREE *part_tree,
                                             int min_side_px) {
-  const BLOCK_SIZE bsize = part_tree->bsize;
-  if (AVMMAX(block_size_wide[bsize], block_size_high[bsize]) < min_side_px) {
-    return 0;
-  }
-  const CommonModeInfoParams *const mi_params = &cm->mi_params;
-  if (part_tree->mi_row >= mi_params->mi_rows ||
-      part_tree->mi_col >= mi_params->mi_cols) {
-    return 0;
-  }
-  const MB_MODE_INFO *const mbmi = mi_params->mi_grid_base[get_mi_grid_idx(
-      mi_params, part_tree->mi_row, part_tree->mi_col)];
-  if (!mbmi || mbmi->sb_type[PLANE_TYPE_Y] != bsize) return 0;
-  if (!is_inter_ref_frame(mbmi->ref_frame[0])) return 0;
-  return mbmi->skip_txfm[PLANE_TYPE_Y] || mbmi->skip_mode;
+  const MB_MODE_INFO *const mbmi =
+      get_dry_pass_inter_none_mbmi(cm, part_tree, min_side_px);
+  return mbmi && (mbmi->skip_txfm[PLANE_TYPE_Y] || mbmi->skip_mode);
 }
 
 /*!\brief Mark the small nodes of the dry-pass tree as "search again".
@@ -866,6 +875,35 @@ static AVM_INLINE void set_min_none_to_invalid(PARTITION_TREE *part_tree,
     set_min_none_to_invalid(part_tree->sub_tree[idx], min_bsize,
                             resplit_max_side_px, keep_skip_cm,
                             keep_skip_min_side_px);
+  }
+}
+
+// Lists the kept dry-pass skip blocks, whose refs the wet pass reuses.
+static void collect_dry_pass_reuse_blocks(const AV2_COMMON *cm, MACROBLOCK *x,
+                                          const PARTITION_TREE *t,
+                                          int min_side_px) {
+  if (!t) return;
+  if (t->partition == PARTITION_NONE) {
+    // Collected after the small blocks are cleared, so every block here is at
+    // least the trust size and the list cannot fill up.
+    assert(x->two_pass.num_dry_reuse_blocks < TWO_PASS_DRY_RD_GRID);
+    if (x->two_pass.num_dry_reuse_blocks >= TWO_PASS_DRY_RD_GRID) return;
+    const MB_MODE_INFO *const mbmi =
+        get_dry_pass_inter_none_mbmi(cm, t, min_side_px);
+    if (!mbmi || (!mbmi->skip_txfm[PLANE_TYPE_Y] && !mbmi->skip_mode)) {
+      return;
+    }
+    DRY_PASS_BLOCK *const b =
+        &x->two_pass.dry_reuse_blocks[x->two_pass.num_dry_reuse_blocks++];
+    b->mi_row = t->mi_row;
+    b->mi_col = t->mi_col;
+    b->bsize = t->bsize;
+    b->ref_frame[0] = mbmi->ref_frame[0];
+    b->ref_frame[1] = mbmi->ref_frame[1];
+    return;
+  }
+  for (int i = 0; i < 4; i++) {
+    collect_dry_pass_reuse_blocks(cm, x, t->sub_tree[i], min_side_px);
   }
 }
 
@@ -949,10 +987,24 @@ static AVM_INLINE void perform_two_pass_partition_search(
   x->sb_enc.min_partition_size = eff_dry_floor;
   // Drop the previous superblock's dry-pass rd records. The recorded rdcosts
   // are in the dry pass's rdmult units, which the wet pass must not recompute.
-  if (fast_two_pass) av2_zero(x->unit_dry_rd);
-  x->dry_static_256 = false;
+  if (fast_two_pass) av2_zero(x->two_pass.unit_dry_rd);
+  x->two_pass.dry_static_256 = false;
+  // Trust the dry-pass shape for >= (eff_dry_floor << 1) blocks; re-search
+  // smaller ones. The trust boundary moves with the dry-pass floor.
+  const BLOCK_SIZE trust_min_bsize = (eff_dry_floor == BLOCK_256X256)
+                                         ? BLOCK_256X256
+                                         : get_larger_sqr_bsize(eff_dry_floor);
+  // The wet pass searches the blocks below trust_min_bsize again, so the dry
+  // pass can search them more lightly.
+  const bool dry_pass_lite = fast_two_pass && !is_intra_only &&
+                             cpi->sf.part_sf.dry_pass_lite_below_trust > 0;
+  x->two_pass.dry_pass_lite_below = dry_pass_lite ? trust_min_bsize : BLOCK_4X4;
+  // Keep intra in the lighter search until a larger block of this superblock
+  // says otherwise.
+  x->two_pass.dry_pass_lite_parent_intra = true;
   perform_one_partition_pass(cpi, td, tile_data, tp, tp_chroma, mi_row, mi_col,
                              SB_DRY_PASS, NULL, 0);
+  x->two_pass.dry_pass_lite_below = BLOCK_4X4;
   PARTITION_TREE *part_ref = xd->sbi->ptree_root[0];
   // Set this to NULL otherwise part_ref will get freed in the second pass.
   xd->sbi->ptree_root[0] = NULL;
@@ -962,14 +1014,16 @@ static AVM_INLINE void perform_two_pass_partition_search(
        cm->current_frame.pyramid_level >= WET_PASS_KEEP_SKIP_MIN_PYRAMID_LEVEL)
           ? cm
           : NULL;
-  // Trust the dry-pass shape for >= (eff_dry_floor << 1) blocks; re-search
-  // smaller ones. The trust boundary moves with the dry-pass floor.
-  const BLOCK_SIZE trust_min_bsize = (eff_dry_floor == BLOCK_256X256)
-                                         ? BLOCK_256X256
-                                         : get_larger_sqr_bsize(eff_dry_floor);
+  const int keep_skip_min_side =
+      cpi->sf.part_sf.wet_pass_keep_skip_none_min_side;
+  const bool reuse_dry_mode =
+      keep_skip_cm && cpi->sf.part_sf.wet_pass_reuse_dry_refs_on_skip;
+  x->two_pass.num_dry_reuse_blocks = 0;
   set_min_none_to_invalid(part_ref, trust_min_bsize, resplit_max_side,
-                          keep_skip_cm,
-                          cpi->sf.part_sf.wet_pass_keep_skip_none_min_side);
+                          keep_skip_cm, keep_skip_min_side);
+  if (reuse_dry_mode) {
+    collect_dry_pass_reuse_blocks(cm, x, part_ref, keep_skip_min_side);
+  }
 
   // Second pass. Fast reuses the dry pass's simple motion searches;
   // conservative starts clean. The wet pass runs init_encode_rd_sb() at its
@@ -981,6 +1035,7 @@ static AVM_INLINE void perform_two_pass_partition_search(
   av2_restore_sb_state(&sb_fp_stats, cpi, td, tile_data, mi_row, mi_col);
   perform_one_partition_pass(cpi, td, tile_data, tp, tp_chroma, mi_row, mi_col,
                              SB_WET_PASS, &multi_pass_params, fast_two_pass);
+  x->two_pass.num_dry_reuse_blocks = 0;
 
   av2_free_ptree_recursive(part_ref);
 }

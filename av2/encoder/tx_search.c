@@ -2146,7 +2146,7 @@ static INLINE bool prune_tx_type_rd_calc_using_tx_domain_dist(
 // inter frames only: on intra frames the capped dry pass mis-ranks shapes.
 static AVM_INLINE bool dry_pass_caps_tx_search(const MACROBLOCK *x,
                                                const AV2_COMP *cpi) {
-  return x->apply_dry_pass_shortcuts && cpi->oxcf.speed >= 5 &&
+  return x->two_pass.apply_dry_pass_shortcuts && cpi->oxcf.speed >= 5 &&
          !frame_is_intra_only(&cpi->common);
 }
 
@@ -2155,7 +2155,7 @@ static AVM_INLINE bool dry_pass_caps_tx_search(const MACROBLOCK *x,
 // and on inter frames at speed >= 5.
 static AVM_INLINE bool dry_pass_caps_tx_part(const MACROBLOCK *x,
                                              const AV2_COMP *cpi) {
-  return x->apply_dry_pass_shortcuts &&
+  return x->two_pass.apply_dry_pass_shortcuts &&
          (cpi->oxcf.speed >= 5 || frame_is_intra_only(&cpi->common));
 }
 
@@ -2513,7 +2513,7 @@ static void search_tx_type(const AV2_COMP *cpi, MACROBLOCK *x, int plane,
   // Skip RDOQ in the dry pass, except under TCQ whose state-machine dequant
   // needs trellis-quantized coefficients for correct distortion.
   skip_trellis |=
-      x->apply_dry_pass_shortcuts &&
+      x->two_pass.apply_dry_pass_shortcuts &&
       !tcq_enable(cm->features.tcq_mode, is_lossless, plane, TX_CLASS_2D);
 
   uint8_t best_txb_ctx = 0;
@@ -2664,7 +2664,7 @@ static void search_tx_type(const AV2_COMP *cpi, MACROBLOCK *x, int plane,
         av2_get_ext_tx_set_type(tx_size, is_inter,
                                 cm->features.reduced_tx_set_used),
         av2_use_qmatrix(&cm->quant_params, xd, mbmi->segment_id), x->rdmult,
-        x->apply_dry_pass_shortcuts);
+        x->two_pass.apply_dry_pass_shortcuts);
     const int cached = av2_tx_cache_lookup(tx_cache, tx_cache_key);
     if (cached >= 0) {
       tx_cache_hit = 1;
@@ -4135,8 +4135,8 @@ static AVM_INLINE void block_rd_txfm_joint_uv(int dummy_plane, int block,
   }
 
   if (!rd_stats_uv[0].skip_txfm || !rd_stats_uv[1].skip_txfm) {
-    const bool skip_cctx_for_dry_pass =
-        x->apply_dry_pass_shortcuts && cpi->sf.tx_sf.disable_cctx_dry_pass;
+    const bool skip_cctx_for_dry_pass = x->two_pass.apply_dry_pass_shortcuts &&
+                                        cpi->sf.tx_sf.disable_cctx_dry_pass;
     if (!skip_cctx_for_dry_pass) {
       if (x->skip_cctx_search) {
         // Keep CCTX_NONE (set above) and only reconstruct the block, which
@@ -4467,7 +4467,7 @@ int av2_txfm_uvrd(const AV2_COMP *const cpi, MACROBLOCK *x, RD_STATS *rd_stats,
   // Skip RDOQ in the dry pass for chroma; also flows into search_cctx_type().
   // No TCQ guard needed here: TCQ is luma-only per the finalized AV2 spec
   // (tcq_enable() gates on plane == 0).
-  const int skip_trellis = x->apply_dry_pass_shortcuts;
+  const int skip_trellis = x->two_pass.apply_dry_pass_shortcuts;
   int is_cost_valid = 1;
   if (is_cctx_allowed(&cpi->common, xd)) {
     RD_STATS this_rd_stats;

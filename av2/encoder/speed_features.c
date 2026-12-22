@@ -411,6 +411,10 @@ static void set_good_speed_features_lowdelay_framesize_independent(
   // TODO: implement low-delay speed features
   (void)cpi;
 
+  // These two-pass speedups do not pay off in low delay.
+  sf->part_sf.wet_pass_reuse_dry_refs_on_skip = 0;
+  sf->part_sf.dry_pass_lite_below_trust = 0;
+
   // speed 6
   if (speed >= 6) {
     sf->inter_sf.enable_skip_mode_wet_pass_ld = true;
@@ -442,6 +446,12 @@ static void set_good_speed_features_framesize_independent(
   const bool is_scc_strong = av2_is_strong_scc(cpi);
 
   sf->hl_sf.high_precision_mv_usage = LAST_MV_DATA;
+
+  // Wherever the fast two-pass partition search runs: speed >= 4, and speed 3
+  // at 4K and up.
+  if (speed >= 4 || (speed == 3 && is_4k_or_larger)) {
+    sf->part_sf.dry_pass_lite_below_trust = 2;
+  }
 
   if (cm->seq_params.enable_flex_mvres) {
     sf->flexmv_sf.terminate_early_4_pel_precision = 1;
@@ -1055,6 +1065,7 @@ static void set_good_speed_features_framesize_independent(
   }
 
   if (speed >= 7) {
+    sf->part_sf.wet_pass_reuse_dry_refs_on_skip = 1;
     sf->part_sf.wet_static_256_nearmv_only = 1;
     sf->inter_sf.disable_skip_mode_in_dry_pass = true;
     sf->inter_sf.dry_pass_prune_tip = 1;
@@ -1441,6 +1452,8 @@ static void set_rt_speed_features_framesize_independent(
     sf->part_sf.dry_pass_simple_motion_search_split = 0;
     sf->part_sf.sms_unified_prune_horz = 0;
     sf->part_sf.sms_unified_prune_vert = 0;
+    sf->part_sf.wet_pass_reuse_dry_refs_on_skip = 0;
+    sf->part_sf.dry_pass_lite_below_trust = 0;
     sf->rd_sf.disable_tcq = true;
     sf->rd_sf.tx_domain_dist_thres_level = 1;
     sf->rt_sf.use_nonrd_partition = 1;
@@ -1648,6 +1661,8 @@ static AVM_INLINE void init_part_sf(PARTITION_SPEED_FEATURES *part_sf) {
   part_sf->two_pass_partition_search = TWO_PASS_PART_OFF;
   part_sf->wet_pass_keep_skip_none_min_side = 0;
   part_sf->inter_two_pass_resplit_max_side = -1;
+  part_sf->wet_pass_reuse_dry_refs_on_skip = 0;
+  part_sf->dry_pass_lite_below_trust = 0;
   part_sf->intra_two_pass_partition_search = TWO_PASS_PART_OFF;
   part_sf->intra_two_pass_max_qindex = 0;
   part_sf->partition_pruning_with_mlp = 0;
