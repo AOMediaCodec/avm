@@ -2,6 +2,11 @@
 #
 # For documentation of the format, see:
 # https://clang.llvm.org/docs/UndefinedBehaviorSanitizer.html#issue-suppression
+#
+# NOTE: Avoid '*' and '$' wildcards in patterns. LLVM compiler-rt's
+# TemplateMatch() mutates wildcard characters in place without locking, which
+# causes a data race in multithreaded tests. Plain patterns without wildcards
+# perform thread-safe unanchored substring matching.
 
 # av2/encoder/x86/pickrst_sse4.c
 alignment:acc_stat_highbd_win7_one_line_sse4_1
@@ -42,7 +47,9 @@ pointer-overflow:highbd_vfilter8
 pointer-overflow:av2_set_mv_search_method
 
 # Files with 'invalid-shift-base' warnings.
-shift-base:avm_dsp/simd/*_intrinsics_c.h
+shift-base:avm_dsp/simd/v64_intrinsics_c.h
+shift-base:avm_dsp/simd/v128_intrinsics_c.h
+shift-base:avm_dsp/simd/v256_intrinsics_c.h
 shift-base:avm_dsp/x86/txfm_common_avx2.h
 shift-base:av2/common/x86/av2_inv_txfm_ssse3.c
 shift-base:av2/encoder/hash.c
@@ -56,18 +63,18 @@ shift-base:common/md5_utils.c
 shift-base:test/simd_cmp_impl.h
 
 # Lots of warnings throughout codebase.
-implicit-integer-sign-change:*/avm/*
+implicit-integer-sign-change:avm/
 
 # Tflite and dependencies.
-unsigned-integer-overflow:*/tensorflow/*
-unsigned-integer-overflow:*/XNNPACK/*
-unsigned-integer-overflow:*/cpuinfo/*
-implicit-signed-integer-truncation:*/XNNPACK/*
-shift-base:*/tensorflow/*
-function:*/XNNPACK/*
-function:*/cpuinfo/*
-function:*/pthreadpool/*
+unsigned-integer-overflow:tensorflow/
+unsigned-integer-overflow:XNNPACK/
+unsigned-integer-overflow:cpuinfo/
+implicit-signed-integer-truncation:XNNPACK/
+shift-base:tensorflow/
+function:XNNPACK/
+function:cpuinfo/
+function:pthreadpool/
 
 # Others
-unsigned-integer-overflow:*/basic_string.h
-unsigned-integer-overflow:*/stl_uninitialized.h
+unsigned-integer-overflow:/basic_string.h
+unsigned-integer-overflow:/stl_uninitialized.h
