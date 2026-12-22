@@ -848,7 +848,7 @@ const av2_codec_arg_definitions_t g_av2_codec_arg_defs = {
   .avg_cdf_type = ARG_DEF(NULL, "avg-cdf-type", 1,
                           "Type of cdf averaging "
                           "(0 (frame based), 1 (tile based)), default "
-                          "(adaptively choosen based on number of tiles)."),
+                          "(adaptively chosen based on number of tiles)."),
   .enable_parity_hiding = ARG_DEF(NULL, "enable-parity-hiding", 1,
                                   "Enable parity hiding "
                                   "(0:false, 1:true (default))"),

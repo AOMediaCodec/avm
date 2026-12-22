@@ -249,7 +249,7 @@ void av2_update_intra_mb_txb_context(const AV2_COMP *cpi, ThreadData *td,
  *
  * \ingroup coefficient_coding
  *
- * There are regular mode and dry run for this funtion.
+ * There are regular mode and dry run for this function.
  *
  * Regular mode:
  *
@@ -289,7 +289,7 @@ void av2_update_and_record_txb_context(int plane, int block, int blk_row,
  *
  * \ingroup coefficient_coding
  *
- * There are regular mode and dry run for this funtion.
+ * There are regular mode and dry run for this function.
  *
  * Regular mode:
  *

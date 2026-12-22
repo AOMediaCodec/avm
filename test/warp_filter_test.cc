@@ -13,12 +13,10 @@
 
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
 #include "test/warp_filter_test_util.h"
-using libavm_test::ACMRandom;
 using libavm_test::AV2ExtHighbdWarpFilter::AV2ExtHighbdWarpFilterScaledTest;
 using libavm_test::AV2ExtHighbdWarpFilter::AV2ExtHighbdWarpFilterTest;
 using libavm_test::AV2HighbdWarpFilter::AV2HighbdWarpFilterTest;
 using libavm_test::AV2HighbdWarpFilter::AV2HighbdWarpSpeedCompareTest;
-using std::make_tuple;
 using std::tuple;
 
 namespace {

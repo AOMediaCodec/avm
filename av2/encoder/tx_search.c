@@ -1263,7 +1263,7 @@ static const float *prune_2D_adaptive_thresholds[] = {
   NULL,
 };
 
-// Probablities are sorted in descending order.
+// Probabilities are sorted in descending order.
 static INLINE void sort_probability(float prob[], PRIMARY_TX_TYPE txk[],
                                     int len) {
   int i, j, k;

@@ -1315,7 +1315,7 @@ static INLINE int allow_warpmv_with_mvd_coding(const AV2_COMMON *const cm,
   return (mbmi->mode == WARPMV && mbmi->warp_ref_idx < 2);
 }
 
-// Return the threshold value for number of non-zero componenets for sign
+// Return the threshold value for number of non-zero components for sign
 // derivation.
 static INLINE int get_derive_sign_nzero_th(const MB_MODE_INFO *mbmi) {
   return (mbmi->mode == NEW_NEWMV || mbmi->mode == NEW_NEWMV_OPTFLOW) ? 4 : 1;

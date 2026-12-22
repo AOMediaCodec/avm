@@ -674,7 +674,7 @@ int av2_output_frame_buffers(AV2Decoder *pbi, int ref_idx) {
   int doh_error = 0;
 
   // Determine if the triggering frame is the current frame or a frame
-  // already stored in the refrence buffer.
+  // already stored in the reference buffer.
   trigger_frame = (ref_idx >= 0) ? cm->ref_frame_map[ref_idx] : cm->cur_frame;
 
   // Add the previous frames into the output queue.

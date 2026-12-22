@@ -3543,7 +3543,7 @@ static int64_t motion_mode_rd(
           WarpStage1Best stage1 = { -1, INT64_MAX, 0 };
           for (int warp_ref_idx = 0; warp_ref_idx < warp_ref_idx_limit;
                warp_ref_idx++) {
-            // Search warp interintra in winner mode for remaing wrl indices
+            // Search warp interintra in winner mode for remaining wrl indices
             // if warp interintra is selected in rough mode
             if (cpi->sf.inter_sf.enable_warp_inter_intra_in_winner &&
                 (eval_motion_mode != (warp_inter_intra && warp_ref_idx < 2)))
@@ -4638,7 +4638,7 @@ static int skip_repeated_newmv(
                                        COMPACT_INDEX1_NRS(mbmi->ref_frame[1]) };
   const int is_adaptive_mvd = enable_adaptive_mvd_resolution(cm, mbmi);
 
-  // We can-not change the ref_mv_idx of best_mbmi becasue motion mode is tied
+  // We can-not change the ref_mv_idx of best_mbmi because motion mode is tied
   // with ref_mv_idx
   if (is_warp_mode(best_mbmi->motion_mode)) return 0;
   if (mbmi->use_amvd) return 0;
@@ -7587,7 +7587,7 @@ static INLINE void init_mbmi(MB_MODE_INFO *mbmi, PREDICTION_MODE curr_mode,
  * This function performs a rate distortion search to find the best skip mode
  * and compare the existing best mode
  *
- * Nothing is returned. The best mode is saved within the funtion
+ * Nothing is returned. The best mode is saved within the function
  */
 static AVM_INLINE void rd_pick_skip_mode(
     InterModeSearchState *search_state, const AV2_COMP *cpi, MACROBLOCK *x,
@@ -8616,7 +8616,7 @@ static int inter_mode_search_order_independent_skip(
         av2_set_ref_frame(rf, r);
         if (rf[0] == ref_type || rf[1] == ref_type) {
           // Found a not skipped compound ref mode which contains current
-          // single ref. So this single ref can't be skipped completly
+          // single ref. So this single ref can't be skipped completely
           // Just skip it's motion mode search, still try it's simple
           // transition mode.
           skip_motion_mode = 1;

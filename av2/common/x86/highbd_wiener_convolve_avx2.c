@@ -4285,7 +4285,7 @@ void av2_convolve_symmetric_dual_highbd_7plus13tap_avx2(
     int dgd_dual_stride, const NonsepFilterConfig *filter_config,
     const int16_t *filter, uint16_t *dst, int dst_stride, int bit_depth,
     int block_row_begin, int block_col_begin) {
-  // Derive singleton_tap and singleton_tap_dual and repalce center tap filter
+  // Derive singleton_tap and singleton_tap_dual and replace center tap filter
   // values with the same.
   int32_t singleton_tap = 1 << filter_config->prec_bits;
   int32_t singleton_tap_dual = 0;

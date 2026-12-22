@@ -951,7 +951,7 @@ void av2_determine_sc_tools_with_encoding(AV2_COMP *cpi, const int q_orig) {
   }
   // When cm->seg.enabled is false, cm->seg.enable_ext_seg is reset as 0,
   // and whoever using cm->seg.enable_ext_seg later causes mismatch.
-  // Hence settting this before segfeatures_copy().
+  // Hence setting this before segfeatures_copy().
   cm->seg.enable_ext_seg = cm->seq_params.enable_ext_seg;
   segfeatures_copy(&cm->cur_frame->seg, &cm->seg);
   cm->cur_frame->seg.enabled = cm->seg.enabled;

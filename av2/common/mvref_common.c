@@ -2228,7 +2228,7 @@ static AVM_INLINE void setup_ref_mv_list(
   int drl_dr_single_pr_count = 0;
 
   /*
-   * The constuction of the DRL after CWG-E021 was adopted:
+   * The construction of the DRL after CWG-E021 was adopted:
    *
    * 1) Adjacent SMVP search; up to 9 blocks.
    * 2) TMVP search; up to 5 blocks.
@@ -3081,7 +3081,7 @@ static INLINE int get_blk_id_k(int this_col, int tmvp_proc_sizel2) {
   return (this_col >> tmvp_proc_sizel2) % 3;
 }
 
-// Check if the mv intersects with exisiting trajectories, and if yes, update
+// Check if the mv intersects with existing trajectories, and if yes, update
 // the trajectories.
 static INLINE void check_traj_intersect(AV2_COMMON *cm,
                                         MV_REFERENCE_FRAME start_frame,
@@ -4650,7 +4650,7 @@ void av2_find_warp_delta_base_candidates(
   }
 }
 
-// check if the the derive MV is inside of frame boundary
+// check if the derive MV is inside of frame boundary
 // return false if the MV is outside of the frame boundary
 bool is_warp_candidate_inside_of_frame(const AV2_COMMON *cm,
                                        const MACROBLOCKD *xd, int_mv cand_mv) {

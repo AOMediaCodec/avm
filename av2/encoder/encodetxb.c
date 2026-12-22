@@ -2933,7 +2933,7 @@ static INLINE void update_skip(int *accu_rate, int64_t accu_dist, int *eob,
   }
 }
 
-// This funtion returns the rate saving if the parity of current
+// This function returns the rate saving if the parity of current
 // DC coefficient is hidden.
 static AVM_FORCE_INLINE int rate_save(const LV_MAP_COEFF_COST *txb_costs,
                                       const LV_MAP_COEFF_COST *txb_costs_ph,
@@ -2976,7 +2976,7 @@ typedef struct {
   int scan_idx;
 } tune_cand;
 
-// This funtion calculates the cost change if the parity of DC position
+// This function calculates the cost change if the parity of DC position
 // is tuned and hidden.
 static AVM_FORCE_INLINE void cost_hide_par(
     const tran_low_t qcoeff, const tran_low_t dqcoeff, const tran_low_t tcoeff,

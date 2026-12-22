@@ -36,7 +36,7 @@ typedef struct {
 typedef struct {
   TokenExtra *start;
   unsigned int count;
-  // start chroma is the pointer intial location of
+  // start chroma is the pointer initial location of
   // palette information for chroma.
   // count chroma will store number of
   // palette information (at sample level) stored for chroma.

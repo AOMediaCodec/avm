@@ -1681,7 +1681,7 @@ static int rc_pick_q_and_bounds_no_stats(const AV2_COMP *cpi, int width,
          rc->avg_frame_qindex[INTER_FRAME] < active_worst_quality)
             ? rc->avg_frame_qindex[INTER_FRAME]
             : rc->avg_frame_qindex[KEY_FRAME];
-    // For constrained quality dont allow Q less than the cq level
+    // For constrained quality don't allow Q less than the cq level
     if (rc_mode == AVM_CQ) {
       if (q < qp) q = qp;
       active_best_quality = get_gf_active_quality(
@@ -2239,7 +2239,7 @@ static int get_active_best_quality(const AV2_COMP *const cpi,
 
 /*!\brief Picks q and q bounds given rate control parameters in \c cpi->rc.
  *
- * Handles the the general cases not covered by
+ * Handles the general cases not covered by
  * \ref rc_pick_q_and_bounds_no_stats_cbr() and
  * \ref rc_pick_q_and_bounds_no_stats()
  *
@@ -2779,8 +2779,8 @@ void av2_rc_update_framerate(AV2_COMP *cpi, int width, int height) {
   // The baseline for this aligns with HW implementations that
   // can support decode of 1080P content up to a bitrate of MAX_MB_RATE bits
   // per 16x16 MB (averaged over a frame). However this limit is extended if
-  // a very high rate is given on the command line or the the rate cannnot
-  // be acheived because of a user specificed max q (e.g. when the user
+  // a very high rate is given on the command line or the rate cannot
+  // be achieved because of a user specified max q (e.g. when the user
   // specifies lossless encode.
   vbr_max_bits =
       (int)(((int64_t)rc->avg_frame_bandwidth * oxcf->rc_cfg.vbrmax_section) /
@@ -2862,7 +2862,7 @@ static void vbr_rate_correction(AV2_COMP *cpi, int *this_frame_target) {
   }
 
   // Fast redistribution of bits arising from massive local undershoot.
-  // Dont do it for kf,arf,gf or overlay frames, and never inflate
+  // Don't do it for kf,arf,gf or overlay frames, and never inflate
   // INTNL_ARF_UPDATE reference frames in capped-CQ mode.
   rc->frame_level_fast_extra_bits = 0;
   if (!frame_is_kf_gf_arf(cpi) && !rc->is_src_frame_alt_ref &&

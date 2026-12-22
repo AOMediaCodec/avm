@@ -1727,7 +1727,7 @@ static void write_pb_mv_precision(const AV2_COMMON *const cm,
   // One binary symbol is used to signal if the precision is same as the most
   // probable precision.
   // mpp_flag == 1 indicates that the precision is same as the most probable
-  // precision in current implementaion, the most probable precision is same as
+  // precision in current implementation, the most probable precision is same as
   // the maximum precision value of the block.
   const int mpp_flag_context = av2_get_mpp_flag_context(cm, xd);
   const int mpp_flag =
@@ -2739,7 +2739,7 @@ static AVM_INLINE PARTITION_TYPE write_partition(
   bool do_split = p != PARTITION_NONE;
   bool implied_do_split;
   if (is_do_split_implied(partition_allowed, &implied_do_split)) {
-    // BRU inactive won't go futher implied partition
+    // BRU inactive won't go further implied partition
     if (!bru_is_sb_active(cm, mi_col, mi_row)) {
       do_split = false;
     } else
@@ -2835,7 +2835,7 @@ static AVM_INLINE void write_modes_sb(
   PARTITION_TYPE partition = ptree->partition;
   BLOCK_SIZE subsize = get_partition_subsize(bsize, partition);
   // special treatment for bru boundary inactive SBs
-  //  there are possible that the bsize is chagned
+  //  there are possible that the bsize is changed
   if (!bru_is_sb_active(cm, mi_col, mi_row)) {
     const int grid_idx = mi_row * mi_params->mi_stride + mi_col;
     xd->mi = mi_params->mi_grid_base + grid_idx;
@@ -6783,7 +6783,7 @@ static int av2_pack_bitstream_internal(AV2_COMP *const cpi, uint8_t *dst,
       // Write multiple OPS OBUs, one for each OPS
       for (int ops_idx = 0; ops_idx < num_ops && ops_idx < MAX_NUM_OPS_ID;
            ops_idx++) {
-        // use the xlayer id from the OPS struture
+        // use the xlayer id from the OPS structure
         int xlayer_id = obu_xlayer;
         cm->ops = &cpi->ops_list[xlayer_id][ops_idx];
         struct OperatingPointSet *ops = &cpi->ops_list[xlayer_id][ops_idx];

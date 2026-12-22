@@ -301,7 +301,7 @@ void av2_setup_src_planes(MACROBLOCK *x, const YV12_BUFFER_CONFIG *src,
  * \param[in]     cpi         Top level encoder instance structure
  * \param[in,out] td          Thread data structure
  * \param[in,out] x           Macro block level data for this block.
- * \param[in]     tile_info   Tile infromation / identification
+ * \param[in]     tile_info   Tile information / identification
  * \param[in]     mi_row      Block row (in "MI_SIZE" units) index
  * \param[in]     mi_col      Block column (in "MI_SIZE" units) index
  * \param[out]    num_planes  Number of image planes (e.g. Y,U,V)
@@ -1891,10 +1891,10 @@ void av2_encode_sb_row(AV2_COMP *cpi, ThreadData *td, int tile_row,
                 cm->mib_size_log2 + MI_SIZE_LOG2, num_planes);
   tplist[sb_row_in_tile].start = tok;
 
-  /* tok chroma takes a pointer after one channel length assoicated with
+  /* tok chroma takes a pointer after one channel length associated with
     storage of palette information. tok parameter will be associated with luma
     channel. tok chroma is associated with chroma channel.
-    Only in key frames tok chroma will be used to store palette infomation of
+    Only in key frames tok chroma will be used to store palette information of
     chroma.
    */
   const int intra_sdp_enabled = is_sdp_enabled_in_keyframe(cm);

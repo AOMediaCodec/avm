@@ -70,7 +70,7 @@ void extend_ccso_tile_border(const int tile_height, const int tile_width,
                         tile_height, d, d, d, d);
 }
 
-/* Derive the quantized index, later it can be used for retriving offset values
+/* Derive the quantized index, later it can be used for retrieving offset values
  * from the look-up table */
 void cal_filter_support(int *rec_luma_idx, const uint16_t *rec_y,
                         const int quant_step_size, const int inv_quant_step,

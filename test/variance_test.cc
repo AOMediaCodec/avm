@@ -482,8 +482,6 @@ void MainTestClass<FunctionType>::MaxTestSse() {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-using std::get;
-using std::make_tuple;
 using std::tuple;
 
 template <typename FunctionType>

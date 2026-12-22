@@ -89,7 +89,7 @@ static void write_obu_header_with_stream_id(uint8_t *const dst,
                                             ObuHeader *obu_header,
                                             int stream_id) {
   struct avm_write_bit_buffer wb = { dst, 0 };
-  avm_wb_write_bit(&wb, 1);                                 // extention flag
+  avm_wb_write_bit(&wb, 1);                                 // extension flag
   avm_wb_write_literal(&wb, obu_header->type, 5);           // obu_type
   avm_wb_write_literal(&wb, obu_header->obu_tlayer_id, 2);  // obu_temporal
   avm_wb_write_literal(&wb, obu_header->obu_mlayer_id, 3);  // obu_mlayer
