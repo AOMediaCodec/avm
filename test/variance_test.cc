@@ -1444,8 +1444,16 @@ const VarianceParams kArrayHBDVariance_avx2[] = {
   VarianceParams(5, 3, &avm_highbd_12_variance32x8_avx2, 12),
   VarianceParams(4, 6, &avm_highbd_12_variance16x64_avx2, 12),
   VarianceParams(6, 4, &avm_highbd_12_variance64x16_avx2, 12),
+  VarianceParams(2, 4, &avm_highbd_12_variance4x16_avx2, 12),
+  VarianceParams(4, 2, &avm_highbd_12_variance16x4_avx2, 12),
+  VarianceParams(2, 3, &avm_highbd_12_variance4x8_avx2, 12),
+  VarianceParams(3, 2, &avm_highbd_12_variance8x4_avx2, 12),
   VarianceParams(6, 3, &avm_highbd_12_variance64x8_avx2, 12),
   VarianceParams(3, 6, &avm_highbd_12_variance8x64_avx2, 12),
+  VarianceParams(2, 6, &avm_highbd_12_variance4x64_avx2, 12),
+  VarianceParams(6, 2, &avm_highbd_12_variance64x4_avx2, 12),
+  VarianceParams(2, 5, &avm_highbd_12_variance4x32_avx2, 12),
+  VarianceParams(5, 2, &avm_highbd_12_variance32x4_avx2, 12),
 };
 
 INSTANTIATE_TEST_SUITE_P(AVX2, AvxHBDVarianceTest,
