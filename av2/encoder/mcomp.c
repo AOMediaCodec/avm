@@ -2147,7 +2147,7 @@ static INLINE void exhaustive_mesh_search_row_horiz(
   }
 
   if (c <= col_hi) {
-    for (i = 0; i < col_hi - c; ++i) {
+    for (i = 0; i <= col_hi - c; ++i) {
       const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
       unsigned int sad = get_mvpred_sad(
           ms_params, src, get_buf_from_fullmv(ref, &mv), ref->stride);
@@ -2291,7 +2291,7 @@ static int exhaustive_mesh_search(FULLPEL_MV start_mv,
                   }
                 }
               } else {
-                for (i = 0; i < part_end_col - c; ++i) {
+                for (i = 0; i <= part_end_col - c; ++i) {
                   const FULLPEL_MV mv = { start_mv.row + r,
                                           start_mv.col + c + i };
                   unsigned int sad =
@@ -2363,7 +2363,7 @@ static int exhaustive_mesh_search(FULLPEL_MV start_mv,
             }
           }
         } else {
-          for (i = 0; i < end_col - c; ++i) {
+          for (i = 0; i <= end_col - c; ++i) {
             const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
             unsigned int sad = get_mvpred_sad(
                 ms_params, src, get_buf_from_fullmv(ref, &mv), ref_stride);
