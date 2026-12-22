@@ -1,0 +1,64 @@
+# Reusable workflow that sets common variables for self-hosted jobs (GitHub doesn't support referencing env vars
+# for setting runners or container image; see https://github.com/orgs/community/discussions/26324) and selects
+# the container registry with automatic fallback.
+# Runs on self-hosted (without a container) so it can probe the VPC-internal AWS registry directly.
+name: Common Vars
+on:
+  workflow_call:
+    outputs:
+      runner:
+        description: "Runner label for self-hosted Linux jobs"
+        value: ${{ jobs.vars.outputs.runner }}
+      container-image:
+        description: "Selected container image URI"
+        value: ${{ jobs.vars.outputs.container-image }}
+      timeout-minutes:
+        description: "Default timeout in minutes for self-hosted jobs"
+        value: ${{ jobs.vars.outputs.timeout-minutes }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  vars:
+    name: Select registry
+    runs-on: self-hosted
+    timeout-minutes: 5
+    outputs:
+      runner: self-hosted
+      container-image: ${{ steps.select-image.outputs.container-image }}
+      timeout-minutes: 660
+    steps:
+      - name: Select container registry
+        id: select-image
+        run: |
+          IMAGE_REPO="aomediacodec/aom-testing/ubuntu2404"
+          IMAGE_TAG="20260116205104"
+          PRIMARY_REGISTRY="docker-registry-internal.aom-infra.org"
+          BACKUP_REGISTRY="registry.gitlab.com"
+          MANIFEST_URL="https://${PRIMARY_REGISTRY}/v2/${IMAGE_REPO}/manifests/${IMAGE_TAG}"
+
+          if err=$(curl --silent --show-error --fail --head \
+                        --connect-timeout 5 --max-time 10 \
+                        --retry 1 --retry-delay 2 --retry-all-errors \
+                        -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
+                        -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
+                        -H "Accept: application/vnd.oci.image.manifest.v1+json" \
+                        -H "Accept: application/vnd.oci.image.index.v1+json" \
+                        "${MANIFEST_URL}" 2>&1 >/dev/null); then
+            REGISTRY="${PRIMARY_REGISTRY}"
+            echo "Primary AWS registry is healthy; using ${REGISTRY}"
+          else
+            REGISTRY="${BACKUP_REGISTRY}"
+            err_summary=$(echo "${err}" | tr -d '\r' | tail -n 1)
+            echo "${err}"
+            echo "::warning title=AWS Docker registry unavailable::Failed to reach ${PRIMARY_REGISTRY} after 1 retry (${err_summary:-unknown error}); falling back to ${BACKUP_REGISTRY}. Maintainers: check the docker-registry EC2 instance in AWS us-east-1."
+            {
+              echo "> [!WARNING]"
+              echo "> Primary AWS Docker registry (\`${PRIMARY_REGISTRY}\`) failed health check after 1 retry (\`${err_summary:-unknown error}\`)."
+              echo "> Falling back to \`${BACKUP_REGISTRY}\` for this run. Maintainers: check the \`docker-registry\` EC2 instance in AWS \`us-east-1\`."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+          echo "container-image=${REGISTRY}/${IMAGE_REPO}:${IMAGE_TAG}" >> "${GITHUB_OUTPUT}"
