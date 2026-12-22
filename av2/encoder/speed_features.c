@@ -393,7 +393,7 @@ static void set_good_speed_feature_framesize_dependent(
 static void set_good_speed_features_lowdelay_framesize_independent(
     AV2_COMP *const cpi, SPEED_FEATURES *const sf, int speed) {
   // TODO: implement low-delay speed features
-  (void)cpi;
+  const AV2_COMMON *const cm = &cpi->common;
 
   // These two-pass speedups do not pay off in low delay.
   sf->part_sf.wet_pass_reuse_dry_refs_on_skip = 0;
@@ -410,6 +410,15 @@ static void set_good_speed_features_lowdelay_framesize_independent(
     sf->inter_sf.disable_bawp = 1;
     sf->tx_sf.enable_trellis_deadzone_boost = true;
     sf->rd_sf.enable_tcq_coeff_opt_threshold = true;
+    if (!av2_is_strong_scc(cpi)) {
+      // Pyramid levels >= 4: where the dry pass searches NEWMV on the other
+      // references, the full-pel search stays within 4 pels of its start
+      // vector.
+      if (cm->current_frame.pyramid_level >= 4)
+        sf->mv_sf.dry_pass_other_ref_search_range = 4;
+      // The dry pass limits the chroma search of every intra candidate.
+      sf->intra_sf.dry_pass_limit_intra_chroma_search = 1;
+    }
   }
 }
 
@@ -1726,6 +1735,7 @@ static AVM_INLINE void init_mv_sf(MV_SPEED_FEATURES *mv_sf) {
   mv_sf->warp_mv_refine_early_term = false;
   mv_sf->fast_motion_estimation_on_block_256 = 0;
   mv_sf->fast_mv_search = 0;
+  mv_sf->dry_pass_other_ref_search_range = 0;
 }
 
 static AVM_INLINE void init_flexmv_sf(
@@ -1863,6 +1873,7 @@ static AVM_INLINE void init_intra_sf(INTRA_MODE_SPEED_FEATURES *intra_sf) {
   intra_sf->intrabc_max_rd_cands = -1;
   intra_sf->intrabc_skip_int_qtr_rd = false;
   intra_sf->reuse_intra_mode_cache_on_revisit = false;
+  intra_sf->dry_pass_limit_intra_chroma_search = 0;
 
   intra_sf->disable_smooth_intra = 0;
 }

@@ -758,6 +758,12 @@ typedef struct MV_SPEED_FEATURES {
   // fast search algorithms if they are called through
   // av2_single_motion_search() function
   int fast_mv_search;
+
+  // Dry pass of the fast two-pass partition search: the full-pel NEWMV search
+  // on a reference other than the best ranked one covers at most this many
+  // pels around its start vector. The wet pass searches the normal range.
+  // 0: off.
+  int dry_pass_other_ref_search_range;
 } MV_SPEED_FEATURES;
 
 /*!\cond */
@@ -1392,6 +1398,11 @@ typedef struct INTRA_MODE_SPEED_FEATURES {
   // False: Full intra search on revisited blocks.
   // True: Restricted intra search on revisited blocks.
   bool reuse_intra_mode_cache_on_revisit;
+
+  // Dry pass of the fast two-pass partition search: the chroma search of
+  // every intra candidate of an inter frame only tries UV_SMOOTH_PRED,
+  // UV_DC_PRED and CfL with derived alpha. The wet pass does not change.
+  int dry_pass_limit_intra_chroma_search;
 } INTRA_MODE_SPEED_FEATURES;
 
 typedef struct TX_SPEED_FEATURES {
