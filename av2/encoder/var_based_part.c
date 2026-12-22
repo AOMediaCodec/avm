@@ -679,6 +679,11 @@ static inline void set_vbp_thresholds(AV2_COMP *cpi, int64_t thresholds[],
         }
       }
     }
+    // Bias camera inter blocks away from 16x16->8x8 VBP splits.
+    if (cpi->sf.rt_sf.motion_part_refine_nonrd &&
+        thresholds[4] < (INT64_MAX >> 2)) {
+      thresholds[4] <<= 2;
+    }
   }
 }
 
@@ -1341,8 +1346,8 @@ static void compute_visible_sb_zero_mv_sad(
 // 2: borderline to refine per coding block) on U and V planes for non-RD
 // inter mode search.
 static void set_color_sensitivity_sb(
-    AV2_COMP *cpi, MACROBLOCK *x, const TileInfo *tile, BLOCK_SIZE bsize,
-    int mi_row, int mi_col, unsigned int y_sad, FULLPEL_MV full_mv,
+    AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize, int mi_row, int mi_col,
+    unsigned int y_sad, FULLPEL_MV full_mv,
     const unsigned int zero_mv_y_sad[INTER_REFS_PER_FRAME],
     unsigned int uv_sad_out[2], bool *uv_sad_valid_out) {
   const AV2_COMMON *const cm = &cpi->common;
@@ -1425,31 +1430,6 @@ static void set_color_sensitivity_sb(
     return;
   }
 
-  // Under symmetric block-uniform chroma sensitivity (mode >= 3),
-  // compute_sym_color_sensitivity_nonrd() ORs color_sensitivity_sb_nonrd
-  // across active_refs[] (which always includes a usable x->vbp_ref_frame).
-  // Any chroma plane already marked active (1) on x->vbp_ref_frame therefore
-  // dominates all secondary references on interior SBs, so skip redundant
-  // secondary SADs. Guard to interior SBs because border SBs can later clear
-  // color_sensitivity_sb_nonrd[] after compute_visible_sb_zero_mv_sad().
-  const bool is_interior_sb =
-      (mi_col + mi_size_wide[bsize] <= tile->mi_col_end) &&
-      (mi_row + mi_size_high[bsize] <= tile->mi_row_end);
-  bool skip_alt_plane[2] = { false, false };
-  if (is_interior_sb && cpi->sf.rt_sf.use_color_sensitivity_nonrd >= 3 &&
-      x->vbp_ref_frame >= 0 &&
-      x->vbp_ref_frame < cm->ref_frames_info.num_total_refs &&
-      x->vbp_ref_frame < INTER_REFS_PER_FRAME &&
-      (cm->ref_frame_flags & (1 << x->vbp_ref_frame)) &&
-      !(cm->bru.enabled && x->vbp_ref_frame == cm->bru.update_ref_idx) &&
-      get_ref_frame_yv12_buf(cm, x->vbp_ref_frame) != NULL) {
-    skip_alt_plane[0] = (x->color_sensitivity_sb_nonrd[0] == 1);
-    skip_alt_plane[1] = (x->color_sensitivity_sb_nonrd[1] == 1);
-    if (skip_alt_plane[0] && skip_alt_plane[1]) {
-      return;
-    }
-  }
-
   // Evaluate zero-MV chroma sensitivity on all usable secondary DPB references
   // (including pure-chroma changes where luma source_sad_level == kZeroSad).
   for (MV_REFERENCE_FRAME rf = 0;
@@ -1487,7 +1467,6 @@ static void set_color_sensitivity_sb(
     }
 
     for (int plane = AVM_PLANE_U; plane < num_planes; ++plane) {
-      if (skip_alt_plane[plane - 1]) continue;
       const struct macroblock_plane *const p = &x->plane[plane];
       const struct macroblockd_plane *const pd = &xd->plane[plane];
       const BLOCK_SIZE bs =
@@ -1615,8 +1594,8 @@ void av2_choose_var_based_partitioning(AV2_COMP *cpi,
     bool uv_sad_valid = false;
     if (cpi->sf.rt_sf.use_nonrd_pickmode &&
         cpi->sf.rt_sf.use_color_sensitivity_nonrd) {
-      set_color_sensitivity_sb(cpi, x, tile, cm->seq_params.sb_size, mi_row,
-                               mi_col, y_sad, full_mv, zero_mv_y_sad, uv_sad,
+      set_color_sensitivity_sb(cpi, x, cm->seq_params.sb_size, mi_row, mi_col,
+                               y_sad, full_mv, zero_mv_y_sad, uv_sad,
                                &uv_sad_valid);
     }
 

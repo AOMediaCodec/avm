@@ -39,6 +39,11 @@ static AVM_INLINE void clamp_mv_for_nonrd(MV *mv, const MACROBLOCKD *xd) {
   clamp_mv(mv, &mv_limits);
 }
 
+// Returns the luma AC quantizer step size in 8-bit pixel units (1x scale).
+static AVM_INLINE int64_t av2_luma_qstep_px_nonrd(int32_t ac_q, int bd) {
+  return AVMMAX(ROUND_POWER_OF_TWO(ac_q, QUANT_TABLE_BITS) >> (bd - 5), 1);
+}
+
 // Caps square transform sizes for av2_block_yrd() while preserving rectangular
 // transform sizes (which have enum values >= TX_SIZES) so they fall back to
 // model RD instead of being mapped to a square transform size.
@@ -294,6 +299,18 @@ void av2_block_yrd_nonrd(const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *this_rdc,
                          PRIMARY_TX_TYPE primary_tx_type, int base_rate,
                          int64_t rd_thresh, int64_t known_sse,
                          bool reuse_src_diff);
+
+/*!\brief Selects luma TX partition, primary TX type, and per-TU skip flags
+ * for the winning <= 32x32 inter block in non-RD mode search.
+ *
+ * When \p yv12_mb is NULL, sets up reference plane pointers from \p mbmi.
+ *
+ * \ingroup nonrd_mode_search
+ */
+void av2_select_tx_for_winner_inter_nonrd(
+    const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
+    const struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE],
+    PICK_MODE_CONTEXT *ctx);
 
 /*!\brief Selects the best CCTX type for the winning non-RD mode.
  *

@@ -1759,10 +1759,16 @@ typedef struct macroblock {
   //! True while encoding children of a non-RD chroma-detail split.
   bool in_chroma_split_nonrd;
   //! When true, non-RD mode search defers CCTX selection to the partitioner so
-  //! blocks that will split for chroma detail skip av2_txfm_uvrd().
+  //! blocks that will split skip av2_txfm_uvrd().
   bool defer_cctx_select_nonrd;
-  //! Saved block rdmult when CCTX selection was deferred (-1 if not deferred).
-  int deferred_cctx_rdmult_nonrd;
+  //! When true, non-RD inter mode search defers winner TX selection to the
+  //! partitioner so 32x32 blocks that split skip winner TX search.
+  bool defer_winner_tx_nonrd;
+  //! True when non-RD inter mode search deferred winner TX selection.
+  bool deferred_winner_tx_nonrd;
+  //! Saved block rdmult when CCTX or winner TX selection was deferred (-1 if
+  //! not deferred).
+  int deferred_winner_rdmult_nonrd;
   /*! Simple motion search buffers. */
   SimpleMotionDataBufs *sms_bufs;
   /*! \brief Determines what encoding decision should be reused. */

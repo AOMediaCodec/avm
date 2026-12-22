@@ -1720,9 +1720,9 @@ typedef struct REALTIME_SPEED_FEATURES {
   //       otherwise.
   bool hybrid_intra_pickmode_nonrd;
 
-  // Preserve zero-motion-search secondary and long-term reference candidates
-  // (NEARMV/GLOBALMV on vbp_ref_frame and cyclic-refresh secondary/LTR refs)
-  // and tighten kZeroSad early-termination bounds in non-RD inter mode search:
+  // Preserve zero-motion-search secondary-reference candidates (DRL-0
+  // non-NEWMV on skipped blocks, skipping Hadamard YRD) and tighten kZeroSad
+  // early-termination bounds in non-RD inter mode search:
   // 0: Disabled
   // 1: Enabled
   int nonrd_preserve_sec_ref_zeromv;
@@ -1734,9 +1734,6 @@ typedef struct REALTIME_SPEED_FEATURES {
   // 2: Apply 4:2:0 luma-to-chroma SAD scaling across all camera variance/motion
   //    regimes and populate unchecked U/V RD stats on non-skipped winning inter
   //    modes before intra comparison
-  // 3: Same as 2, but aggregates superblock sensitivity across all active
-  //    references into a single block-uniform decision so every inter candidate
-  //    evaluates the same chroma planes
   int use_color_sensitivity_nonrd;
 
   // Skip NEWMV motion search on stationary or spatially flat screen-content
@@ -1750,6 +1747,13 @@ typedef struct REALTIME_SPEED_FEATURES {
   // transforms of the block. Only used for nonrd partitioning and screen
   // content at speed >= 8.
   bool split_for_chroma_detail;
+
+  // Motion-aware non-RD partition refinement for camera inter frames at
+  // speed >= 8: biases variance-based partitioning away from 16x16->8x8
+  // splits, re-merges <= 32x32 blocks matched by a causal neighbor MV within a
+  // quantizer-scaled skip-floor SSE bound, and on >= 360p selectively splits
+  // coded 32x32 inter blocks with localized 16x16 prediction error.
+  bool motion_part_refine_nonrd;
 
   // Post-pickmode luma TX partition and primary TX type search (with
   // chroma-inherited TX guard) for winning <= 32x32 inter blocks in non-RD

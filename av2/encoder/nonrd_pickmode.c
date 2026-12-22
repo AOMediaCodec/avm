@@ -91,15 +91,6 @@ static AVM_INLINE bool is_boosted_segment_nonrd(const AV2_COMP *cpi,
           segment_id == CR_SEGMENT_ID_BOOST2);
 }
 
-// Returns the luma AC quantizer step size in 8-bit pixel units (1x scale).
-static AVM_INLINE int64_t get_luma_qstep_px_nonrd(const MACROBLOCK *x) {
-  const MACROBLOCKD *const xd = &x->e_mbd;
-  const struct macroblock_plane *const p = &x->plane[AVM_PLANE_Y];
-  return AVMMAX(
-      ROUND_POWER_OF_TWO(p->dequant_QTX[1], QUANT_TABLE_BITS) >> (xd->bd - 5),
-      1);
-}
-
 // Returns the transform partition that splits 64-length transforms into
 // 32-length transforms. 64-length transforms zero out coefficients outside the
 // 32x32 low-frequency corner (blurring sharp edges and text) and disallow IDTX.
@@ -139,7 +130,8 @@ static TX_PARTITION_TYPE calculate_inter_tx_partition_nonrd(
   const MACROBLOCKD *const xd = &x->e_mbd;
   const int max_q = MAXQ_FOR_GIVEN_BIT_DEPTH(xd->bd);
   const int qband = clamp((x->qindex * 4) / (max_q + 1), 0, 3);
-  const int64_t qstep_px = get_luma_qstep_px_nonrd(x);
+  const int64_t qstep_px =
+      av2_luma_qstep_px_nonrd(x->plane[AVM_PLANE_Y].dequant_QTX[1], xd->bd);
   const int64_t qstep_sq = qstep_px * qstep_px;
   const int64_t var = AVMMIN((int64_t)pred_var, pred_sse);
   const bool boosted = is_boosted_segment_nonrd(cpi, xd->mi[0]->segment_id);
@@ -809,7 +801,7 @@ static int select_inter_tx_part_winner_nonrd(
   const uint16_t none_raw_eob = p->eobs[0];
 
   const int min_eob_s1 = is_lowres ? 3 : (bsize >= BLOCK_32X32 ? 16 : 8);
-  const int min_eob_nondct = is_lowres ? 3 : 4;
+  const int min_eob_nondct = is_lowres ? 3 : 12;
   bool test_splits = (none_raw_eob >= min_eob_s1);
   bool none_both_hi = false;
   int r_ac = 0, c_ac = 0;
@@ -972,7 +964,7 @@ static int select_inter_tx_part_winner_nonrd(
 // Selects luma TX partition (NONE/HORZ/VERT/SPLIT), per-TU primary TX type
 // (DCT_DCT/V_DCT/H_DCT/IDTX), and per-TU skip flags for the winning inter
 // block (<= 32x32), after restore_winning_mode_context().
-static void select_tx_for_winner_inter_nonrd(
+void av2_select_tx_for_winner_inter_nonrd(
     const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
     const struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE],
     PICK_MODE_CONTEXT *ctx) {
@@ -1015,9 +1007,20 @@ static void select_tx_for_winner_inter_nonrd(
   const MV_REFERENCE_FRAME rf0 = mbmi->ref_frame[0];
   const MV_REFERENCE_FRAME rf1 = mbmi->ref_frame[1];
   const bool is_comp = has_second_ref(mbmi);
-  for (int i = 0; i < num_planes; ++i) {
-    xd->plane[i].pre[0] = yv12_mb[rf0][i];
-    if (is_comp) xd->plane[i].pre[1] = yv12_mb[rf1][i];
+  if (yv12_mb != NULL) {
+    for (int i = 0; i < num_planes; ++i) {
+      xd->plane[i].pre[0] = yv12_mb[rf0][i];
+      if (is_comp) xd->plane[i].pre[1] = yv12_mb[rf1][i];
+    }
+  } else {
+    set_ref_ptrs(cm, xd, rf0, rf1);
+    for (int ref = 0; ref < 1 + is_comp; ++ref) {
+      const YV12_BUFFER_CONFIG *const cfg =
+          get_ref_frame_yv12_buf(cm, mbmi->ref_frame[ref]);
+      av2_setup_pre_planes(xd, ref, cfg, xd->mi_row, xd->mi_col,
+                           xd->block_ref_scale_factors[ref], num_planes,
+                           &mbmi->chroma_ref_info);
+    }
   }
 
   struct macroblock_plane *const p = &x->plane[AVM_PLANE_Y];
@@ -1082,7 +1085,7 @@ static void select_tx_for_winner_inter_nonrd(
   memcpy(ta_cur, ta_orig, sizeof(ENTROPY_CONTEXT) * mi_width);
   memcpy(tl_cur, tl_orig, sizeof(ENTROPY_CONTEXT) * mi_height);
 
-  const int min_eob_for_nondct = is_lowres ? 3 : 4;
+  const int min_eob_for_nondct = is_lowres ? 3 : 12;
   bool any_nondct = false;
   int64_t total_y_gain = 0;
   int64_t tu0_y_gain = 0;
@@ -1528,8 +1531,7 @@ static AVM_INLINE bool should_prune_inter_ac_var_nonrd(
 }
 
 static bool combined_motion_search(const AV2_COMP *cpi, MACROBLOCK *x,
-                                   BLOCK_SIZE bsize, bool block_has_color,
-                                   bool is_primary_ref, FULLPEL_MV pred_sad_fmv,
+                                   BLOCK_SIZE bsize, FULLPEL_MV pred_sad_fmv,
                                    int_mv *tmp_mv, int *rate_mv) {
   const AV2_COMMON *const cm = &cpi->common;
   MACROBLOCKD *const xd = &x->e_mbd;
@@ -1574,16 +1576,14 @@ static bool combined_motion_search(const AV2_COMP *cpi, MACROBLOCK *x,
       /*fine_search_interval=*/0);
   full_pel_lower_mv_precision(&start_mv, mbmi->pb_mv_precision);
 
-  // Gate FAST_DIAMOND on camera motion/source_sad and chroma sensitivity so
-  // low-SAD, well-predicted, non-color-sensitive blocks use local radius-2
-  // search while high-SAD, poorly-predicted, strong-color, scene-change, and
-  // screen blocks keep multi-scale DIAMOND/BIGDIA. Note: block_has_color is
-  // only populated when use_color_sensitivity_nonrd >= 3 (false otherwise).
+  // Gate FAST_DIAMOND on camera motion/source_sad so low-SAD, well-predicted
+  // blocks use local radius-2 search while high-SAD, poorly-predicted,
+  // scene-change, and screen blocks keep multi-scale DIAMOND/BIGDIA.
   const MV_REFERENCE_FRAME rf0 = mbmi->ref_frame[0];
   const int num_pels = block_size_wide[bsize] * block_size_high[bsize];
   if (!is_screen_content_nonrd(cpi) && !cm->seq_params.enable_flex_mvres &&
-      !cpi->rc.high_source_sad && (!block_has_color || !is_primary_ref) &&
-      x->source_sad_level < kHighSad && x->pred_mv_sad[rf0] < INT_MAX) {
+      !cpi->rc.high_source_sad && x->source_sad_level < kHighSad &&
+      x->pred_mv_sad[rf0] < INT_MAX) {
     const int pred_sad = resolve_pred_mv_sad_nonrd(
         cpi, x, bsize, rf0, &xd->plane[AVM_PLANE_Y].pre[0], pred_sad_fmv);
     if (pred_sad <= (num_pels << 4)) {
@@ -1735,8 +1735,8 @@ static int set_default_interp_filter_nonrd(const AV2_COMMON *cm,
 static void search_filter_ref_nonrd(
     const AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *this_rdc,
     unsigned int *pred_var, BLOCK_SIZE bsize, bool allow_filter_search,
-    InterpFilter fallback_fltr, bool block_has_color, uint16_t *orig_dst_buf,
-    int orig_dst_stride, uint16_t **cand_slot_ptr, uint16_t **scratch_slot_ptr,
+    InterpFilter fallback_fltr, uint16_t *orig_dst_buf, int orig_dst_stride,
+    uint16_t **cand_slot_ptr, uint16_t **scratch_slot_ptr,
     bool *cand_in_slot_out, int block_rate_base, int64_t best_blk_rd,
     int64_t best_y_sse, int *model_rate_out, int64_t *model_dist_out) {
   const AV2_COMMON *const cm = &cpi->common;
@@ -1805,10 +1805,8 @@ static void search_filter_ref_nonrd(
                                       pd->dst.stride, &sse_u);
     const int64_t sse = (int64_t)sse_u;
     if (do_int_filter_select) {
-      const int num_fltrs = (!is_screen_content_nonrd(cpi) &&
-                             (cpi->rc.high_source_sad || block_has_color))
-                                ? 3
-                                : 2;
+      const int num_fltrs =
+          (!is_screen_content_nonrd(cpi) && cpi->rc.high_source_sad) ? 3 : 2;
       InterpFilter best_f = kFilters[0];
       if (x->rdmult >= (1 << AV2_PROB_COST_SHIFT)) {
         filter_rate = INT_MAX;
@@ -1869,12 +1867,9 @@ static void search_filter_ref_nonrd(
 
   for (int i = 0; i < 3; ++i) {
     // Prune MULTITAP_SHARP on screen content (where force_multitap_sharp
-    // already handles BRU/OPFL/TIP) and on non-scene-change, non-color camera
-    // blocks when EIGHTTAP_SMOOTH already beats or ties EIGHTTAP_REGULAR.
-    // Note: block_has_color is only populated when
-    // use_color_sensitivity_nonrd >= 3 (false otherwise).
-    if (i == 2 && (is_scr || (!cpi->rc.high_source_sad && !block_has_color &&
-                              sse_reg >= sse_sm))) {
+    // already handles BRU/OPFL/TIP) and on non-scene-change camera blocks when
+    // EIGHTTAP_SMOOTH already beats or ties EIGHTTAP_REGULAR.
+    if (i == 2 && (is_scr || (!cpi->rc.high_source_sad && sse_reg >= sse_sm))) {
       break;
     }
     mbmi->interp_fltr = kFilters[i];
@@ -2046,55 +2041,6 @@ static void set_color_sensitivity_nonrd(
   }
 }
 
-// Aggregates superblock chroma sensitivity across all active references into a
-// single block-uniform decision so every inter candidate evaluates the same
-// chroma planes.
-static void compute_sym_color_sensitivity_nonrd(
-    const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
-    const int *active_refs, int num_active_refs, const bool *ref_mv_ready,
-    const struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE],
-    const FULLPEL_MV pred_sad_fmv[INTER_REFS_PER_FRAME], uint8_t out_sens[2]) {
-  uint8_t agg[2] = { 0, 0 };
-  MV_REFERENCE_FRAME refine_rf[2] = { NONE_FRAME, NONE_FRAME };
-  for (int r = 0; r < num_active_refs; ++r) {
-    const MV_REFERENCE_FRAME rf = active_refs[r];
-    const uint8_t *const s = (rf == x->vbp_ref_frame)
-                                 ? x->color_sensitivity_sb_nonrd
-                                 : x->color_sensitivity_sb_alt_nonrd[rf];
-    for (int p = 0; p < 2; ++p) {
-      if (s[p] == 1) {
-        agg[p] = 1;
-      } else if (s[p] == 2 && agg[p] == 0) {
-        agg[p] = 2;
-        refine_rf[p] = rf;
-      }
-    }
-  }
-  uint8_t refined[INTER_REFS_PER_FRAME][2];
-  bool refined_ready[INTER_REFS_PER_FRAME] = { false };
-  for (int p = 0; p < 2; ++p) {
-    if (agg[p] != 2) {
-      out_sens[p] = agg[p];
-      continue;
-    }
-    const MV_REFERENCE_FRAME rf = refine_rf[p];
-    if (rf < 0 || rf >= INTER_REFS_PER_FRAME || !ref_mv_ready[rf]) {
-      // Fall back conservatively instead of eagerly running ref-MV setup on a
-      // secondary reference before primary-reference early termination.
-      out_sens[p] = 1;
-      continue;
-    }
-    if (!refined_ready[rf]) {
-      refined[rf][0] = 1;
-      refined[rf][1] = 1;
-      set_color_sensitivity_nonrd(cpi, x, bsize, rf, yv12_mb, pred_sad_fmv,
-                                  refined[rf]);
-      refined_ready[rf] = true;
-    }
-    out_sens[p] = refined[rf][p];
-  }
-}
-
 static void block_uvrd_nonrd_thresh(const AV2_COMP *cpi, MACROBLOCK *x,
                                     RD_STATS *this_rdc_uv, int *skippable_uv,
                                     BLOCK_SIZE bsize, bool use_color_sens,
@@ -2199,6 +2145,10 @@ static void block_uvrd_nonrd_thresh(const AV2_COMP *cpi, MACROBLOCK *x,
       sse = (int64_t)sse_u;
       const int64_t var = AVMMIN((int64_t)var_u, sse);
       model_rd_uv_plane_nonrd(x, plane, bs, sse, var, &plane_rate, &plane_dist);
+      // Match camera luma YRD 3/4 rate scaling so chroma/luma RD stay balanced.
+      if (!is_screen_content_nonrd(cpi)) {
+        plane_rate = (plane_rate * 3) >> 2;
+      }
       plane_skip = (plane_rate == 0);
     }
 
@@ -2860,7 +2810,8 @@ static void estimate_intra_mode_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
   if (best_rdc->rdcost < INT64_MAX && is_inter_mode(best_mbmi->mode)) {
     const int64_t num_pels =
         (int64_t)block_size_wide[bsize] * block_size_high[bsize];
-    const int64_t qstep_px = get_luma_qstep_px_nonrd(x);
+    const int64_t qstep_px =
+        av2_luma_qstep_px_nonrd(x->plane[AVM_PLANE_Y].dequant_QTX[1], xd->bd);
     const int64_t qstep_sq = qstep_px * qstep_px;
     const int64_t skip_dist_thresh =
         is_screen ? AVMMIN(num_pels << 6, num_pels * qstep_sq)
@@ -3533,7 +3484,7 @@ void av2_nonrd_pick_intra_mode(AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_cost,
   restore_winning_mode_context(cm, x, bsize, ctx, rd_cost, &best_rdc,
                                &best_mbmi, best_skip);
   if (x->defer_cctx_select_nonrd) {
-    x->deferred_cctx_rdmult_nonrd = x->rdmult;
+    x->deferred_winner_rdmult_nonrd = x->rdmult;
   } else {
     av2_select_cctx_for_winner_nonrd(cpi, x, bsize, ctx);
   }
@@ -3876,6 +3827,7 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
   int_mv frame_mv[MB_MODE_COUNT][INTER_REFS_PER_FRAME];
   struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE];
   bool ref_mv_ready[INTER_REFS_PER_FRAME] = { false };
+  bool ref_newmv_ready[INTER_REFS_PER_FRAME] = { false };
   FULLPEL_MV pred_sad_fmv[INTER_REFS_PER_FRAME] = { { 0, 0 } };
 
   for (int rf = 0;
@@ -3942,6 +3894,7 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
     av2_find_best_ref_mvs_from_stack(x, cm, cpi, mbmi, rf0, frame_mv, yv12_mb,
                                      bsize, &pred_sad_fmv[rf0]);
     ref_mv_ready[rf0] = true;
+    ref_newmv_ready[rf0] = true;
   }
 
   // Build candidate list:
@@ -4014,7 +3967,8 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
   // stops the search of secondary references and NEWMV: scaling by qstep_px^2
   // keeps the early-skip threshold near quantization MSE across all bitrates
   // and bit depths instead of stopping early at high quality.
-  const int64_t qstep_px = get_luma_qstep_px_nonrd(x);
+  const int64_t qstep_px =
+      av2_luma_qstep_px_nonrd(x->plane[AVM_PLANE_Y].dequant_QTX[1], xd->bd);
   const int64_t qstep_sq = qstep_px * qstep_px;
   const int64_t base_skip_dist_thresh =
       is_screen ? AVMMIN(num_pels << 6, num_pels * qstep_sq)
@@ -4071,18 +4025,6 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
       sf->part_sf.partition_search_type == VAR_BASED_PARTITION &&
       !cpi->partition_search_skippable_frame &&
       is_inter_ref_frame(x->vbp_ref_frame) && !lossless;
-  const bool use_sym_color_sens =
-      use_color_sens && sf->rt_sf.use_color_sensitivity_nonrd >= 3;
-
-  uint8_t sym_uv_sens[2] = { 0, 0 };
-  // Intentionally populated only when use_color_sensitivity_nonrd >= 3.
-  bool block_has_color = false;
-  if (use_sym_color_sens && num_active_refs > 0) {
-    compute_sym_color_sensitivity_nonrd(cpi, x, bsize, active_refs,
-                                        num_active_refs, ref_mv_ready, yv12_mb,
-                                        pred_sad_fmv, sym_uv_sens);
-    block_has_color = (sym_uv_sens[0] != 0 || sym_uv_sens[1] != 0);
-  }
 
   // Hoist block-constant inter MB_MODE_INFO fields, skip context, and 64x64 TX
   // unit count outside the candidate loop.
@@ -4141,22 +4083,15 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
             best_rdc.dist <= (skip_dist_thresh << 1)) {
           continue;
         }
-        const bool is_aq_cr = (cpi->oxcf.q_cfg.aq_mode == CYCLIC_REFRESH_AQ);
-        const bool has_lt_ref = (lt_ref >= 0 && lt_ref < INTER_REFS_PER_FRAME);
+        // Keep DRL-0 non-NEWMV secondary-reference candidates on camera frames
+        // instead of pruning them on skip_dist_thresh.
         const bool preserve_sec_zmv =
             sf->rt_sf.nonrd_preserve_sec_ref_zeromv && !is_screen;
-        const int64_t sec_skip_thresh =
-            (preserve_sec_zmv && (is_aq_cr || has_lt_ref) && this_mode != NEWMV)
-                ? (skip_dist_thresh >> 1)
-                : skip_dist_thresh;
-        const bool keep_special_zmv =
-            preserve_sec_zmv ? ((rf0 == x->vbp_ref_frame ||
-                                 (rf0 == lt_ref &&
-                                  best_rdc.dist > (skip_dist_thresh >> 1))) &&
-                                this_mode != NEWMV && drl_idx == 0)
-                             : (rf0 == x->vbp_ref_frame && x->sb_me_partition &&
-                                this_mode == NEARMV && drl_idx == 0);
-        if (best_rdc.dist <= sec_skip_thresh && !keep_special_zmv) {
+        const bool keep_special_zmv = rf0 == x->vbp_ref_frame &&
+                                      x->sb_me_partition &&
+                                      this_mode == NEARMV && drl_idx == 0;
+        if ((!preserve_sec_zmv || this_mode == NEWMV || drl_idx > 0) &&
+            best_rdc.dist <= skip_dist_thresh && !keep_special_zmv) {
           continue;
         }
       } else if (this_mode == NEWMV && x->source_sad_level <= kLowSad &&
@@ -4165,9 +4100,13 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
       }
     }
 
-    if (is_screen && !is_comp && this_mode == NEWMV && rf0 != active_refs[0] &&
+    // Skip NEWMV on non-primary, non-VBP references when the best luma
+    // distortion is already bounded (also preserving lt_ref on >= 360p camera).
+    if (!is_comp && this_mode == NEWMV && rf0 != active_refs[0] &&
         rf0 != x->vbp_ref_frame && best_rdc.rdcost < INT64_MAX &&
-        best_y_dist <= (skip_dist_thresh << 2)) {
+        best_y_dist <= (skip_dist_thresh << 2) &&
+        (is_screen ||
+         ((int64_t)cm->width * cm->height >= 640 * 360 && rf0 != lt_ref))) {
       continue;
     }
 
@@ -4187,11 +4126,11 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
         continue;
       }
       if (s1 == INT64_MAX) {
-        // Below skip_dist_thresh >> 1, single-ref secondary candidates are
-        // skipped by sec_skip_thresh. At moderate/high QP (8-bit-equivalent
-        // base_qindex >= 110), still allow a 0/0 compound candidate on those
-        // skipped blocks; skip at lower QP where skip_dist_thresh is already
-        // tight and extra chroma-only non-skip blocks trigger CDEF work.
+        // When a single-ref secondary candidate was skipped before populating
+        // near0_sse, still allow a 0/0 compound candidate on skipped blocks at
+        // moderate/high QP (8-bit-equivalent base_qindex >= 110); skip at lower
+        // QP where skip_dist_thresh is already tight and extra chroma-only
+        // non-skip blocks trigger CDEF work.
         const int bd_offset = MAXQ_FOR_GIVEN_BIT_DEPTH(xd->bd) - MAXQ_8_BITS;
         const int q_base = AVMMAX(0, cm->quant_params.base_qindex - bd_offset);
         if (!best_skip_y || best_rdc.dist > skip_dist_thresh || q_base < 110 ||
@@ -4251,13 +4190,34 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
       continue;
     }
 
-    if (!ref_mv_ready[rf0]) {
-      av2_find_best_ref_mvs_from_stack(x, cm, cpi, mbmi, rf0, frame_mv, yv12_mb,
-                                       bsize, &pred_sad_fmv[rf0]);
-      ref_mv_ready[rf0] = true;
+    if (!ref_mv_ready[rf0] || (this_mode == NEWMV && !ref_newmv_ready[rf0])) {
+      if (!ref_mv_ready[rf0] && !use_color_sens && this_mode != NEWMV &&
+          best_skip_y && best_rdc.rdcost < INT64_MAX &&
+          best_rdc.dist <= skip_dist_thresh) {
+        // Skip the NEWMV starting-MV SAD scan when evaluating non-NEWMV
+        // secondary-reference candidates on already-skipped blocks.
+        const YV12_BUFFER_CONFIG *const yv12 = get_ref_frame_yv12_buf(cm, rf0);
+        const struct scale_factors *const ref_sf =
+            get_ref_scale_factors_const(cm, rf0);
+        assert(yv12 != NULL);
+        av2_setup_pred_block(xd, yv12_mb[rf0], yv12, ref_sf, ref_sf,
+                             num_planes);
+        av2_populate_ref_mv_stack_nonrd(cm, x, mbmi, rf0);
+        const int_mv gmv0 = mbmi_ext->global_mvs[rf0];
+        frame_mv[GLOBALMV][rf0] = gmv0;
+        frame_mv[NEARMV][rf0] = (mbmi_ext->ref_mv_count[rf0] > 0)
+                                    ? mbmi_ext->ref_mv_stack[rf0][0].this_mv
+                                    : gmv0;
+        ref_mv_ready[rf0] = true;
+      } else {
+        av2_find_best_ref_mvs_from_stack(x, cm, cpi, mbmi, rf0, frame_mv,
+                                         yv12_mb, bsize, &pred_sad_fmv[rf0]);
+        ref_mv_ready[rf0] = true;
+        ref_newmv_ready[rf0] = true;
+      }
     }
     if (is_comp && !ref_mv_ready[rf1]) {
-      if (!use_color_sens || use_sym_color_sens) {
+      if (!use_color_sens) {
         // Compound candidates run after all single-ref candidates and do not
         // need the NEWMV starting-MV SAD scan or pred_mv_sad[rf1].
         av2_populate_ref_mv_stack_nonrd(cm, x, mbmi, rf1);
@@ -4373,9 +4333,8 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
     if (!is_comp) {
       if (this_mode == NEWMV) {
         int_mv tmp_mv = frame_mv[NEWMV][rf0];
-        if (!combined_motion_search(cpi, x, bsize, block_has_color,
-                                    rf0 == active_refs[0], pred_sad_fmv[rf0],
-                                    &tmp_mv, &rate_mv)) {
+        if (!combined_motion_search(cpi, x, bsize, pred_sad_fmv[rf0], &tmp_mv,
+                                    &rate_mv)) {
           continue;
         }
         if (best_rdc.rdcost < INT64_MAX &&
@@ -4428,7 +4387,7 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
         !is_comp && (rf0 == active_refs[0] || rf0 == x->vbp_ref_frame);
     search_filter_ref_nonrd(
         cpi, x, &filter_rdc, &pred_var, bsize, allow_filter_search,
-        best_pri_fltr, block_has_color, orig_dst_buf, orig_dst_stride,
+        best_pri_fltr, orig_dst_buf, orig_dst_stride,
         use_pred_cache ? &cand_pred_slot : NULL,
         use_pred_cache ? &scratch_pred_slot : NULL, &cand_in_slot,
         rate_mode_base + rate_mv + min_skip_cost, best_rdc.rdcost, best_y_sse,
@@ -4462,19 +4421,30 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
       continue;
     }
 
-    // When a compound candidate lowers SSE below an already-skipped single-ref
-    // winner within skip_dist_thresh, keep luma skipped directly instead of
-    // running TX partitioning and Hadamard YRD.
-    const bool force_skip_comp_y =
-        is_comp && !lossless && best_skip_y && best_rdc.rdcost < INT64_MAX &&
-        best_rdc.dist <= skip_dist_thresh && (filter_rdc.sse << 4) < best_y_sse;
+    // On camera blocks already skipped within skip_dist_thresh, prune secondary
+    // non-NEWMV candidates that cannot beat the winner as skipped and skip TX
+    // partitioning / Hadamard YRD on the rest (matching compound force-skip).
+    const bool sec_skip_cand =
+        !is_comp && sf->rt_sf.nonrd_preserve_sec_ref_zeromv && !is_screen &&
+        !lossless && rf0 != active_refs[0] && this_mode != NEWMV &&
+        best_skip_y && best_rdc.rdcost < INT64_MAX &&
+        best_rdc.dist <= skip_dist_thresh;
+    if (sec_skip_cand && RDCOST(x->rdmult, base_rate_y, filter_rdc.sse << 4) >=
+                             best_rdc.rdcost) {
+      continue;
+    }
+    const bool force_skip_y =
+        sec_skip_cand ||
+        (is_comp && !lossless && best_skip_y && best_rdc.rdcost < INT64_MAX &&
+         best_rdc.dist <= skip_dist_thresh &&
+         (filter_rdc.sse << 4) < best_y_sse);
     TX_PARTITION_TYPE cand_tx_partition = TX_PARTITION_NONE;
     TX_SIZE cand_coded_tx_size = inter_tx_size;
     TX_SIZE cand_yrd_tx_size = inter_tx_size;
     RD_STATS this_rdc_y;
     int is_skippable_y = 0;
     PRIMARY_TX_TYPE tx_type_y = DCT_DCT;
-    if (force_skip_comp_y) {
+    if (force_skip_y) {
       av2_init_rd_stats(&this_rdc_y);
       this_rdc_y.sse = filter_rdc.sse << 4;
       this_rdc_y.dist = this_rdc_y.sse;
@@ -4589,10 +4559,7 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
       continue;
     }
 
-    if (use_sym_color_sens) {
-      x->color_sensitivity_nonrd[0] = sym_uv_sens[0];
-      x->color_sensitivity_nonrd[1] = sym_uv_sens[1];
-    } else if (use_color_sens) {
+    if (use_color_sens) {
       if (!ref_color_sens_ready[rf0]) {
         set_color_sensitivity_nonrd(cpi, x, bsize, rf0, yv12_mb, pred_sad_fmv,
                                     ref_color_sens[rf0]);
@@ -4907,10 +4874,15 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
     x->reuse_inter_pred_y = 1;
   }
   if (sf->rt_sf.nonrd_winner_inter_tx_search && !is_screen && !best_skip_y) {
-    select_tx_for_winner_inter_nonrd(cpi, x, bsize, yv12_mb, ctx);
+    if (x->defer_winner_tx_nonrd) {
+      x->deferred_winner_tx_nonrd = true;
+      x->deferred_winner_rdmult_nonrd = x->rdmult;
+    } else {
+      av2_select_tx_for_winner_inter_nonrd(cpi, x, bsize, yv12_mb, ctx);
+    }
   }
   if (x->defer_cctx_select_nonrd) {
-    x->deferred_cctx_rdmult_nonrd = x->rdmult;
+    x->deferred_winner_rdmult_nonrd = x->rdmult;
   } else {
     av2_select_cctx_for_winner_nonrd(cpi, x, bsize, ctx);
   }
