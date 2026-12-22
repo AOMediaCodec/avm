@@ -1282,6 +1282,10 @@ typedef struct INTERP_FILTER_SPEED_FEATURES {
   // Skip model RD evaluation of chroma planes during interpolation filter
   // search. Enabled for speed >= 1.
   int skip_model_rd_uv;
+
+  // Do not search the interpolation filter on the current frame: every block
+  // keeps the default filter.
+  int skip_interp_filter_search;
 } INTERP_FILTER_SPEED_FEATURES;
 
 typedef struct INTRA_MODE_SPEED_FEATURES {

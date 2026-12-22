@@ -1851,6 +1851,7 @@ static AVM_INLINE void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
 static AVM_INLINE void init_interp_sf(INTERP_FILTER_SPEED_FEATURES *interp_sf) {
   interp_sf->use_interp_filter = 0;
   interp_sf->skip_model_rd_uv = 0;
+  interp_sf->skip_interp_filter_search = 0;
 }
 
 static AVM_INLINE void init_intra_sf(INTRA_MODE_SPEED_FEATURES *intra_sf) {
@@ -2961,6 +2962,24 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
   set_speed_feature_params(cpi);
 }
 
+// Low delay, cpu-used >= 7: speed features of the inter frames that depend on
+// the base qindex of the frame. The thresholds are in the 8-bit qindex scale.
+static void set_low_delay_qindex_features(AV2_COMP *cpi, int speed) {
+  const AV2_COMMON *const cm = &cpi->common;
+  SPEED_FEATURES *const sf = &cpi->sf;
+  if (cpi->oxcf.mode != GOOD || speed < 7 ||
+      cpi->oxcf.gf_cfg.lag_in_frames != 0 || frame_is_intra_only(cm))
+    return;
+  const int qindex = get_qindex_8bit_equiv(cm->quant_params.base_qindex,
+                                           cm->seq_params.bit_depth);
+
+  // Pyramid levels >= 4, without strong screen content: the blocks keep the
+  // default interpolation filter, so that the frame does not signal filters.
+  if (qindex >= 120 && cm->current_frame.pyramid_level >= 4 &&
+      !av2_is_strong_scc(cpi))
+    sf->interp_sf.skip_interp_filter_search = 1;
+}
+
 // Override some speed features based on qindex
 void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
   AV2_COMMON *const cm = &cpi->common;
@@ -3210,6 +3229,7 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
 
   set_inter_frame_speed_features(cpi, speed);
   set_faster_speed_features(cpi, speed);
+  set_low_delay_qindex_features(cpi, speed);
 
   if (cpi->oxcf.mode == GOOD && speed >= 8 && !frame_is_intra_only(cm)) {
     const int is_leaf =
