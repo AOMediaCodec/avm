@@ -4157,6 +4157,11 @@ static void prune_rect_partitions(AV2_COMP *const cpi, ThreadData *td,
   const int mi_row = blk_params->mi_row, mi_col = blk_params->mi_col;
   const BLOCK_SIZE bsize = blk_params->bsize;
 
+  // Blocks larger than max_partition_size must split down to
+  // max_partition_size; av2_prune_partitions_by_max_min_bsize() already chose
+  // the required split direction.
+  if (!is_bsize_geq(x->sb_enc.max_partition_size, bsize)) return;
+
   if (cpi->sf.part_sf.partition_pruning_with_mlp &&
       av2_partition_ml_pruning_active(x, part_search_state->forced_partition) &&
       part_search_state->partition_allowed[PARTITION_NONE] &&
@@ -6467,6 +6472,7 @@ bool av2_rd_pick_partition(
       forced_partition != PARTITION_NONE &&
       AVMMIN(block_size_wide[bsize], block_size_high[bsize]) >=
           INTRA_WET_PASS_NONE_MIN_SIDE &&
+      is_bsize_geq(x->sb_enc.max_partition_size, bsize) &&
       part_search_state.partition_allowed[PARTITION_NONE]) {
     part_search_state.try_none_with_forced_split = true;
   }
@@ -6679,9 +6685,11 @@ BEGIN_PARTITION_SEARCH:
 
 #if CONFIG_ML_PART_SPLIT
   int next_force_prune_flags[NUM_RECT_PARTS][MAX_PRUNE_TYPES] = { { 0 } };
-  // Don't prune if this is the second attempt to find a valid partition.
+  // Don't prune if this is the second attempt to find a valid partition or if
+  // the block exceeds max_partition_size and must split down to it.
   if (part_search_state.forced_partition == PARTITION_INVALID &&
-      !x->must_find_valid_partition && is_partition_point(bsize)) {
+      !x->must_find_valid_partition && is_partition_point(bsize) &&
+      is_bsize_geq(x->sb_enc.max_partition_size, bsize)) {
     const bool intra_two_pass =
         frame_is_intra_only(cm) && av2_two_pass_part_enabled(&cpi->sf.part_sf);
     if (!intra_two_pass ||

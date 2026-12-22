@@ -153,6 +153,7 @@ if(NOT BUILD_SHARED_LIBS)
       "${AVM_ROOT}/test/multiple_sequence_header_test.cc"
       "${AVM_ROOT}/test/ops_test.cc"
       "${AVM_ROOT}/test/output_order_test.cc"
+      "${AVM_ROOT}/test/partition_size_test.cc"
       "${AVM_ROOT}/test/quant_test.cc"
       "${AVM_ROOT}/test/qm_test.cc"
       "${AVM_ROOT}/test/ras_frame_pruning_test.cc"
