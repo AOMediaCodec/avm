@@ -141,13 +141,6 @@ void av2_fill_mode_rates(AV2_COMMON *const cm, ModeCosts *mode_costs,
     }
   }
 
-  if (cm->current_frame.skip_mode_info.skip_mode_flag) {
-    for (i = 0; i < SKIP_MODE_CONTEXTS; ++i) {
-      av2_cost_tokens_from_cdf(mode_costs->skip_mode_cost[i],
-                               fc->skip_mode_cdfs[i], 2, NULL);
-    }
-  }
-
   for (i = 0; i < SKIP_CONTEXTS; ++i) {
     av2_cost_tokens_from_cdf(mode_costs->skip_txfm_cost[i],
                              fc->skip_txfm_cdfs[i], 2, NULL);
@@ -393,6 +386,13 @@ void av2_fill_mode_rates(AV2_COMMON *const cm, ModeCosts *mode_costs,
                            CCTX_TYPES, NULL);
 
   if (!frame_is_intra_only(cm)) {
+    // Populate unconditionally on inter frames because
+    // av2_initialize_rd_consts() runs before skip_mode_flag is finalized.
+    for (i = 0; i < SKIP_MODE_CONTEXTS; ++i) {
+      av2_cost_tokens_from_cdf(mode_costs->skip_mode_cost[i],
+                               fc->skip_mode_cdfs[i], 2, NULL);
+    }
+
     for (i = 0; i < COMP_INTER_CONTEXTS; ++i) {
       av2_cost_tokens_from_cdf(mode_costs->comp_inter_cost[i],
                                fc->comp_inter_cdf[i], 2, NULL);
@@ -1409,9 +1409,19 @@ void av2_initialize_rd_consts(AV2_COMP *cpi) {
     av2_fill_mv_costs(cm->fc, cm->features.cur_frame_force_integer_mv,
                       cm->features.fr_mv_precision, mv_costs);
 
-  if (cm->features.allow_intrabc && !is_stat_generation_stage(cpi)) {
-    av2_alloc_dv_joint_shell_cost(cm, &cpi->td);
-    fill_dv_costs(&x->dv_costs, cm->fc, mv_costs);
+  if (!is_stat_generation_stage(cpi)) {
+    if (cpi->oxcf.cost_upd_freq.coeff == COST_UPD_TILE) {
+      av2_fill_coeff_costs(&x->coeff_costs, cm->fc, av2_num_planes(cm));
+    }
+
+    if (cpi->oxcf.cost_upd_freq.mode == COST_UPD_TILE) {
+      av2_fill_mode_rates(cm, &x->mode_costs, cm->fc);
+    }
+
+    if (cm->features.allow_intrabc) {
+      av2_alloc_dv_joint_shell_cost(cm, &cpi->td);
+      fill_dv_costs(&x->dv_costs, cm->fc, mv_costs);
+    }
   }
 }
 

@@ -1289,11 +1289,11 @@ void av2_set_cost_upd_freq(AV2_COMP *cpi, ThreadData *td,
   const int num_planes = av2_num_planes(cm);
   MACROBLOCK *const x = &td->mb;
   MACROBLOCKD *const xd = &x->e_mbd;
+  (void)mi_row;
 
   switch (cpi->oxcf.cost_upd_freq.coeff) {
-    case COST_UPD_TILE:  // Tile level
-      if (mi_row != tile_info->mi_row_start) break;
-      AVM_FALLTHROUGH_INTENDED;
+    case COST_UPD_TILE:  // Tile level (initialized in av2_initialize_rd_consts)
+      break;
     case COST_UPD_SBROW:  // SB row level in tile
       if (mi_col != tile_info->mi_col_start) break;
       AVM_FALLTHROUGH_INTENDED;
@@ -1307,9 +1307,8 @@ void av2_set_cost_upd_freq(AV2_COMP *cpi, ThreadData *td,
   }
 
   switch (cpi->oxcf.cost_upd_freq.mode) {
-    case COST_UPD_TILE:  // Tile level
-      if (mi_row != tile_info->mi_row_start) break;
-      AVM_FALLTHROUGH_INTENDED;
+    case COST_UPD_TILE:  // Tile level (initialized in av2_initialize_rd_consts)
+      break;
     case COST_UPD_SBROW:  // SB row level in tile
       if (mi_col != tile_info->mi_col_start) break;
       AVM_FALLTHROUGH_INTENDED;
@@ -1319,10 +1318,9 @@ void av2_set_cost_upd_freq(AV2_COMP *cpi, ThreadData *td,
     default: assert(0);
   }
   switch (cpi->oxcf.cost_upd_freq.mv) {
-    case COST_UPD_OFF: break;
-    case COST_UPD_TILE:  // Tile level
-      if (mi_row != tile_info->mi_row_start) break;
-      AVM_FALLTHROUGH_INTENDED;
+    case COST_UPD_OFF:
+    case COST_UPD_TILE:  // Tile level (initialized in av2_initialize_rd_consts)
+      break;
     case COST_UPD_SBROW:  // SB row level in tile
       if (mi_col != tile_info->mi_col_start) break;
       AVM_FALLTHROUGH_INTENDED;

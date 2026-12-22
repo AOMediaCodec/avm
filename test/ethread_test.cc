@@ -561,6 +561,78 @@ AV2_INSTANTIATE_TEST_SUITE(AVxEncoderMvCostUpdTileRtThreadTest,
                            ::testing::Values(8), ::testing::Values(1),
                            ::testing::Values(0), ::testing::Values(0));
 
+// Verifies that real-time row-MT (--row-mt=1) produces bit-exact output vs
+// single-threaded encoding when coeff/mode cost tables use COST_UPD_TILE.
+class AVxEncoderRtRowMtCostInitThreadTest : public AVxEncoderLrGdfThreadTest {
+ protected:
+  void SetUp() override {
+    ASSERT_EQ(AVM_CODEC_OK,
+              codec_->DefaultEncoderConfig(&cfg_, AVM_USAGE_REALTIME));
+    SetMode(encoding_mode_);
+    cfg_.g_usage = AVM_USAGE_REALTIME;
+    cfg_.g_lag_in_frames = 0;
+    cfg_.rc_end_usage = AVM_CBR;
+    cfg_.rc_target_bitrate = 500;
+    cfg_.kf_max_dist = 90000;
+    cfg_.enable_tcq = 0;
+  }
+
+  void PreEncodeFrameHook(::libavm_test::VideoSource * /*video*/,
+                          ::libavm_test::Encoder *encoder) override {
+    if (!encoder_initialized_) {
+      SetTileSize(encoder);
+      encoder->Control(AVME_SET_CPUUSED, set_cpu_used_);
+      encoder->Control(AV2E_SET_ROW_MT, row_mt_);
+      encoder->Control(AV2E_SET_AQ_MODE, 3);
+      encoder->Control(AV2E_SET_MAX_REFERENCE_FRAMES, 3);
+      encoder->Control(AV2E_SET_ENABLE_EXPLICIT_REF_FRAME_MAP, 0);
+      encoder->SetOption("dpb-size", "3");
+      encoder_initialized_ = true;
+    }
+  }
+
+  void FramePktHook(const avm_codec_cx_pkt_t *pkt,
+                    ::libavm_test::DxDataIterator *dec_iter) override {
+    if (pkt->kind == AVM_CODEC_CX_FRAME_PKT) {
+      const auto *const buf =
+          reinterpret_cast<const uint8_t *>(pkt->data.frame.buf);
+      bitstream_.insert(bitstream_.end(), buf, buf + pkt->data.frame.sz);
+    }
+    AVxEncoderLrGdfThreadTest::FramePktHook(pkt, dec_iter);
+  }
+
+  void DoRtRowMtCostInitTest() {
+    ::libavm_test::YUVVideoSource video(
+        "niklas_640_480_30.yuv", AVM_IMG_FMT_I420, 640, 480, 30, 1, 0, 10);
+    std::vector<size_t> size_enc_1, size_enc_4;
+    std::vector<std::string> md5_enc_1, md5_enc_4;
+    std::vector<std::string> md5_dec_1, md5_dec_4;
+    bitstream_.clear();
+    ASSERT_NO_FATAL_FAILURE(
+        EncodeWithThreads(&video, 1, &size_enc_1, &md5_enc_1, &md5_dec_1));
+    const std::vector<uint8_t> bitstream_1 = bitstream_;
+    ASSERT_EQ(size_enc_1.size(), 10u);
+    bitstream_.clear();
+    ASSERT_NO_FATAL_FAILURE(
+        EncodeWithThreads(&video, 4, &size_enc_4, &md5_enc_4, &md5_dec_4));
+    ASSERT_EQ(size_enc_1, size_enc_4);
+    ASSERT_EQ(md5_enc_1, md5_enc_4);
+    ASSERT_EQ(md5_dec_1, md5_dec_4);
+    ASSERT_EQ(bitstream_1, bitstream_);
+  }
+
+  std::vector<uint8_t> bitstream_;
+};
+
+TEST_P(AVxEncoderRtRowMtCostInitThreadTest, EncoderResultTest) {
+  DoRtRowMtCostInitTest();
+}
+
+AV2_INSTANTIATE_TEST_SUITE(AVxEncoderRtRowMtCostInitThreadTest,
+                           ::testing::Values(::libavm_test::kOnePassGood),
+                           ::testing::Values(7, 8), ::testing::Values(0),
+                           ::testing::Values(0), ::testing::Values(1));
+
 // Synthetic 1088x1088 natural-like moving pattern for testing
 // SIMPLE_MOTION_DATA_TREE state isolation across superblocks and into
 // subsequent keyframes at speed >= 5 without external test vectors.
