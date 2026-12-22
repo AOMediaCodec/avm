@@ -1584,6 +1584,9 @@ static avm_codec_err_t set_encoder_config(AV2EncoderConfig *oxcf,
 
   const int is_vbr = cfg->rc_end_usage == AVM_VBR;
   oxcf->profile = cfg->g_profile;
+#if !CONFIG_MULTITHREAD
+  if (cfg->g_threads > 1) cfg->g_threads = 1;
+#endif  // !CONFIG_MULTITHREAD
   oxcf->max_threads = (int)cfg->g_threads;
   switch (cfg->g_usage) {
     case AVM_USAGE_REALTIME: oxcf->mode = REALTIME; break;

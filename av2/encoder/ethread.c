@@ -2112,17 +2112,9 @@ static int intrabc_hash_worker_hook(void *arg1, void *arg2) {
 
 bool av2_build_intrabc_hash_tables_mt(AV2_COMP *cpi, int num_workers) {
   MultiThreadInfo *const mt_info = &cpi->mt_info;
-#if CONFIG_MULTITHREAD
-  if (mt_info->workers == NULL || mt_info->num_workers <= 1) {
-    num_workers = 1;
-  } else {
-    num_workers = AVMMIN(num_workers, mt_info->num_workers);
-    num_workers = AVMMIN(num_workers, MAX_INTRABC_HASH_TABLES);
-    num_workers = AVMMAX(num_workers, 1);
-  }
-#else
-  num_workers = 1;
-#endif  // CONFIG_MULTITHREAD
+  assert(mt_info->workers != NULL);
+  assert(num_workers > 1 && num_workers <= mt_info->num_workers);
+  assert(num_workers <= MAX_INTRABC_HASH_TABLES);
   IntraBCHashWorkerData worker_data[MAX_INTRABC_HASH_TABLES];
   for (int i = 0; i < num_workers; ++i) {
     worker_data[i].start = i;

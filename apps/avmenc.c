@@ -1117,8 +1117,9 @@ static int parse_stream_params(struct AvxEncoderConfig *global,
       config->cfg.g_threads = arg_parse_uint(&arg);
 #if !CONFIG_MULTITHREAD
       if (config->cfg.g_threads > 1) {
-        die("Error: --threads=%d is not supported when CONFIG_MULTITHREAD = "
-            "0.\n",
+        warn(
+            "--threads=%u is not supported with CONFIG_MULTITHREAD=0; "
+            "valid values > 1 are clamped to 1.",
             config->cfg.g_threads);
       }
 #endif

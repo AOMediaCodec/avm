@@ -3278,8 +3278,19 @@ static void gdf_run_jobs(AV2_COMP *cpi, GdfStripeBuf *bufs, int num_bufs,
   // With BRU the filter can raise errors, so it must run on one thread.
   assert(num_bufs <= 1 || !cpi->oxcf.tool_cfg.enable_bru);
   const int num_workers = AVMMIN(num_bufs, queue.num_jobs);
-  const int ok = av2_run_workers(cpi->mt_info.workers, num_workers,
-                                 gdf_job_worker, &queue, bufs, sizeof(*bufs));
+  int ok = 1;
+  if (num_workers > 1) {
+    ok = av2_run_workers(cpi->mt_info.workers, num_workers, gdf_job_worker,
+                         &queue, bufs, sizeof(*bufs));
+  } else {
+    for (int i = 0; i < queue.num_jobs; ++i) {
+      if (errors) {
+        gdf_search_job(cpi, bufs, rows, &queue.jobs[i], errors);
+      } else {
+        gdf_filter_job(cm, bufs, rows, &queue.jobs[i]);
+      }
+    }
+  }
 #if CONFIG_MULTITHREAD
   pthread_mutex_destroy(&queue.mutex);
 #endif

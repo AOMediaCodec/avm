@@ -1066,10 +1066,17 @@ void av2_cdef_search(const YV12_BUFFER_CONFIG *frame,
   for (int i = 0; i < num_scratch; i++) {
     scratch[i].unfiltered_mse = 0;
   }
-  // With one thread av2_run_workers() calls the hook directly.
-  const int had_error = !av2_run_workers(workers, use_mt ? num_workers : 1,
-                                         cdef_search_worker_hook, &search_ctx,
-                                         scratch, sizeof(*scratch));
+  int had_error = 0;
+  if (use_mt) {
+    had_error = !av2_run_workers(workers, num_workers, cdef_search_worker_hook,
+                                 &search_ctx, scratch, sizeof(*scratch));
+  } else {
+    av2_zero(scratch->dir);
+    av2_zero(scratch->var);
+    for (int i = 0; i < sb_count; ++i) {
+      cdef_search_filter_block(&search_ctx, scratch, i);
+    }
+  }
   uint64_t unfiltered_mse = 0;
   for (int i = 0; i < num_scratch; i++) {
     unfiltered_mse += scratch[i].unfiltered_mse;
