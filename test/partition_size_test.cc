@@ -13,6 +13,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <string>
 #include <vector>
 
 #include "config/avm_config.h"
@@ -124,15 +126,56 @@ class InternalDecoderGuard {
 #endif
 };
 
-std::vector<uint8_t> EncodeSingleIntraFrame(unsigned int width,
-                                            unsigned int height, int cpu_used,
-                                            int qp, int min_partition_size,
-                                            int max_partition_size,
-                                            avm_superblock_size_t sb_size,
-                                            int use_ml_erp_pruning) {
+class EncoderGuard {
+ public:
+  EncoderGuard() = default;
+
+  ~EncoderGuard() {
+    if (initialized_) {
+      EXPECT_EQ(avm_codec_destroy(&ctx_), AVM_CODEC_OK);
+    }
+  }
+
+  EncoderGuard(const EncoderGuard &) = delete;
+  EncoderGuard &operator=(const EncoderGuard &) = delete;
+
+  avm_codec_err_t Init(avm_codec_iface_t *iface, const avm_codec_enc_cfg_t *cfg,
+                       avm_codec_flags_t flags) {
+    const avm_codec_err_t res = avm_codec_enc_init(&ctx_, iface, cfg, flags);
+    initialized_ = (res == AVM_CODEC_OK);
+    return res;
+  }
+
+  avm_codec_err_t Destroy() {
+    if (!initialized_) return AVM_CODEC_OK;
+    initialized_ = false;
+    return avm_codec_destroy(&ctx_);
+  }
+
+  avm_codec_ctx_t *ctx() { return &ctx_; }
+
+ private:
+  avm_codec_ctx_t ctx_ = {};
+  bool initialized_ = false;
+};
+
+struct AvmImageDeleter {
+  void operator()(avm_image_t *img) const { avm_img_free(img); }
+};
+
+void EncodeSingleIntraFrame(unsigned int width, unsigned int height,
+                            int cpu_used, int qp, int min_partition_size,
+                            int max_partition_size,
+                            avm_superblock_size_t sb_size,
+                            int use_ml_erp_pruning,
+                            std::vector<uint8_t> *bitstream) {
+  ASSERT_NE(bitstream, nullptr);
+  bitstream->clear();
+
   avm_codec_iface_t *const iface = avm_codec_av2_cx();
+  ASSERT_NE(iface, nullptr);
   avm_codec_enc_cfg_t cfg;
-  EXPECT_EQ(avm_codec_enc_config_default(iface, &cfg, AVM_USAGE_GOOD_QUALITY),
+  ASSERT_EQ(avm_codec_enc_config_default(iface, &cfg, AVM_USAGE_GOOD_QUALITY),
             AVM_CODEC_OK);
   cfg.g_w = width;
   cfg.g_h = height;
@@ -140,64 +183,58 @@ std::vector<uint8_t> EncodeSingleIntraFrame(unsigned int width,
   cfg.g_lag_in_frames = 0;
   cfg.rc_end_usage = AVM_Q;
 
-  avm_codec_ctx_t enc;
-  EXPECT_EQ(avm_codec_enc_init(&enc, iface, &cfg, 0), AVM_CODEC_OK);
-  if (use_ml_erp_pruning >= 0) {
-    EXPECT_EQ(avm_codec_set_option(&enc, "use-ml-erp-pruning",
-                                   use_ml_erp_pruning == 0 ? "0" : "2"),
-              AVM_CODEC_OK);
-  }
-  EXPECT_EQ(avm_codec_control(&enc, AVME_SET_CPUUSED, cpu_used), AVM_CODEC_OK);
-  EXPECT_EQ(avm_codec_control(&enc, AVME_SET_QP, qp), AVM_CODEC_OK);
-  EXPECT_EQ(
-      avm_codec_control(&enc, AV2E_SET_MIN_PARTITION_SIZE, min_partition_size),
-      AVM_CODEC_OK);
-  EXPECT_EQ(
-      avm_codec_control(&enc, AV2E_SET_MAX_PARTITION_SIZE, max_partition_size),
-      AVM_CODEC_OK);
-  EXPECT_EQ(avm_codec_control(&enc, AV2E_SET_SUPERBLOCK_SIZE, sb_size),
+  EncoderGuard enc;
+  ASSERT_EQ(enc.Init(iface, &cfg, 0), AVM_CODEC_OK);
+  ASSERT_EQ(avm_codec_set_option(enc.ctx(), "use-ml-erp-pruning",
+                                 std::to_string(use_ml_erp_pruning).c_str()),
+            AVM_CODEC_OK);
+  ASSERT_EQ(avm_codec_control(enc.ctx(), AVME_SET_CPUUSED, cpu_used),
+            AVM_CODEC_OK);
+  ASSERT_EQ(avm_codec_control(enc.ctx(), AVME_SET_QP, qp), AVM_CODEC_OK);
+  ASSERT_EQ(avm_codec_control(enc.ctx(), AV2E_SET_MIN_PARTITION_SIZE,
+                              min_partition_size),
+            AVM_CODEC_OK);
+  ASSERT_EQ(avm_codec_control(enc.ctx(), AV2E_SET_MAX_PARTITION_SIZE,
+                              max_partition_size),
+            AVM_CODEC_OK);
+  ASSERT_EQ(avm_codec_control(enc.ctx(), AV2E_SET_SUPERBLOCK_SIZE, sb_size),
             AVM_CODEC_OK);
 
-  avm_image_t *const img =
-      avm_img_alloc(nullptr, AVM_IMG_FMT_I420, width, height, 1);
-  EXPECT_NE(img, nullptr);
-  if (img != nullptr) {
-    for (unsigned int r = 0; r < height; ++r) {
-      uint8_t *const row =
-          img->planes[AVM_PLANE_Y] + r * img->stride[AVM_PLANE_Y];
-      for (unsigned int c = 0; c < width; ++c) {
-        row[c] = static_cast<uint8_t>(100 + ((r + c) & 7));
-      }
+  std::unique_ptr<avm_image_t, AvmImageDeleter> img(
+      avm_img_alloc(nullptr, AVM_IMG_FMT_I420, width, height, 1));
+  ASSERT_NE(img, nullptr);
+  for (unsigned int r = 0; r < height; ++r) {
+    uint8_t *const row =
+        img->planes[AVM_PLANE_Y] + r * img->stride[AVM_PLANE_Y];
+    for (unsigned int c = 0; c < width; ++c) {
+      row[c] = static_cast<uint8_t>(100 + ((r + c) & 7));
     }
-    for (int p = AVM_PLANE_U; p <= AVM_PLANE_V; ++p) {
-      for (unsigned int r = 0; r < height / 2; ++r) {
-        std::memset(img->planes[p] + r * img->stride[p], 128, width / 2);
-      }
+  }
+  for (int p = AVM_PLANE_U; p <= AVM_PLANE_V; ++p) {
+    for (unsigned int r = 0; r < height / 2; ++r) {
+      std::memset(img->planes[p] + r * img->stride[p], 128, width / 2);
     }
   }
 
-  std::vector<uint8_t> bitstream;
   auto drain = [&]() {
     avm_codec_iter_t iter = nullptr;
     const avm_codec_cx_pkt_t *pkt;
-    while ((pkt = avm_codec_get_cx_data(&enc, &iter)) != nullptr) {
+    while ((pkt = avm_codec_get_cx_data(enc.ctx(), &iter)) != nullptr) {
       if (pkt->kind == AVM_CODEC_CX_FRAME_PKT) {
         const auto *buf = static_cast<const uint8_t *>(pkt->data.frame.buf);
-        bitstream.assign(buf, buf + pkt->data.frame.sz);
+        bitstream->assign(buf, buf + pkt->data.frame.sz);
       }
     }
   };
 
-  EXPECT_EQ(avm_codec_encode(&enc, img, 0, 1, 0), AVM_CODEC_OK)
-      << avm_codec_error_detail(&enc);
+  ASSERT_EQ(avm_codec_encode(enc.ctx(), img.get(), 0, 1, 0), AVM_CODEC_OK)
+      << avm_codec_error_detail(enc.ctx());
   drain();
-  EXPECT_EQ(avm_codec_encode(&enc, nullptr, 0, 0, 0), AVM_CODEC_OK)
-      << avm_codec_error_detail(&enc);
+  ASSERT_EQ(avm_codec_encode(enc.ctx(), nullptr, 0, 0, 0), AVM_CODEC_OK)
+      << avm_codec_error_detail(enc.ctx());
   drain();
 
-  avm_img_free(img);
-  EXPECT_EQ(avm_codec_destroy(&enc), AVM_CODEC_OK);
-  return bitstream;
+  ASSERT_EQ(enc.Destroy(), AVM_CODEC_OK);
 }
 
 void ExpectDecodedBlocksWithinMaxPartitionSize(
@@ -253,13 +290,13 @@ TEST(PartitionSizeTest, IntraTwoPassRespectsMaxPartitionSize) {
   };
   const TestCase kCases[] = {
     { 8, 8, AVM_SUPERBLOCK_SIZE_64X64, 0 },
-    { 8, 8, AVM_SUPERBLOCK_SIZE_64X64, -1 },
+    { 8, 8, AVM_SUPERBLOCK_SIZE_64X64, 2 },
     { 8, 16, AVM_SUPERBLOCK_SIZE_64X64, 0 },
-    { 8, 16, AVM_SUPERBLOCK_SIZE_64X64, -1 },
+    { 8, 16, AVM_SUPERBLOCK_SIZE_64X64, 2 },
     { 8, 32, AVM_SUPERBLOCK_SIZE_64X64, 0 },
-    { 8, 32, AVM_SUPERBLOCK_SIZE_64X64, -1 },
+    { 8, 32, AVM_SUPERBLOCK_SIZE_64X64, 2 },
     { 8, 32, AVM_SUPERBLOCK_SIZE_128X128, 0 },
-    { 8, 32, AVM_SUPERBLOCK_SIZE_128X128, -1 },
+    { 8, 32, AVM_SUPERBLOCK_SIZE_128X128, 2 },
   };
   for (const auto &tc : kCases) {
     SCOPED_TRACE(::testing::Message()
@@ -267,11 +304,13 @@ TEST(PartitionSizeTest, IntraTwoPassRespectsMaxPartitionSize) {
                  << " max=" << tc.max_partition_size
                  << " sb_size=" << static_cast<int>(tc.sb_size)
                  << " ml_erp=" << tc.use_ml_erp_pruning);
-    const std::vector<uint8_t> bitstream = EncodeSingleIntraFrame(
+    std::vector<uint8_t> bitstream;
+    ASSERT_NO_FATAL_FAILURE(EncodeSingleIntraFrame(
         /*width=*/176, /*height=*/144, /*cpu_used=*/5, /*qp=*/250,
         tc.min_partition_size, tc.max_partition_size, tc.sb_size,
-        tc.use_ml_erp_pruning);
-    ExpectDecodedBlocksWithinMaxPartitionSize(bitstream, tc.max_partition_size);
+        tc.use_ml_erp_pruning, &bitstream));
+    ASSERT_NO_FATAL_FAILURE(ExpectDecodedBlocksWithinMaxPartitionSize(
+        bitstream, tc.max_partition_size));
   }
 }
 

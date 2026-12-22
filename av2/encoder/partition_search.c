@@ -6644,12 +6644,6 @@ bool av2_rd_pick_partition(
                                        &part_search_state, pc_tree);
   }
 
-  // Pruning: eliminating partition types leading to coding block sizes
-  // outside the min and max bsize limitations set from the encoder.
-  av2_prune_partitions_by_max_min_bsize(
-      &x->sb_enc, bsize, blk_params->has_rows && blk_params->has_cols,
-      &part_search_state);
-
   // Partition search
 BEGIN_PARTITION_SEARCH:
 
@@ -6682,6 +6676,14 @@ BEGIN_PARTITION_SEARCH:
     part_search_state.prune_partition[PARTITION_SPLIT] = false;
 #endif  // CONFIG_ML_PART_SPLIT
   }
+
+  // Pruning: eliminating partition types leading to coding block sizes
+  // outside the min and max bsize limitations set from the encoder.
+  // Applied after BEGIN_PARTITION_SEARCH and the must_find_valid_partition
+  // reset so retries still enforce min/max_partition_size.
+  av2_prune_partitions_by_max_min_bsize(
+      &x->sb_enc, bsize, blk_params->has_rows && blk_params->has_cols,
+      &part_search_state);
 
 #if CONFIG_ML_PART_SPLIT
   int next_force_prune_flags[NUM_RECT_PARTS][MAX_PRUNE_TYPES] = { { 0 } };
