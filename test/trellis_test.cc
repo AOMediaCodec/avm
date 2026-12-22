@@ -213,7 +213,7 @@ static void generate_random_cost_tables(libavm_test::ACMRandom *rng,
     }
   }
   // Precompute some base_costs for trellis, interleaved for quick access.
-  // Look-up take to retrive data from precomputed cost array
+  // Look-up take to retrieve data from precomputed cost array
   static const uint8_t trel_abslev[15][4] = {
     { 2, 1, 1, 2 },  // qIdx=1
     { 2, 3, 1, 2 },  // qidx=2

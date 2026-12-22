@@ -1117,8 +1117,9 @@ static int parse_stream_params(struct AvxEncoderConfig *global,
       config->cfg.g_threads = arg_parse_uint(&arg);
 #if !CONFIG_MULTITHREAD
       if (config->cfg.g_threads > 1) {
-        die("Error: --threads=%d is not supported when CONFIG_MULTITHREAD = "
-            "0.\n",
+        warn(
+            "--threads=%u is not supported with CONFIG_MULTITHREAD=0; "
+            "valid values > 1 are clamped to 1.",
             config->cfg.g_threads);
       }
 #endif
@@ -2180,7 +2181,7 @@ int main(int argc, const char **argv_) {
 
     /* If input file does not specify bit-depth but input-bit-depth parameter
      * exists, assume that to be the input bit-depth. However, if the
-     * input-bit-depth paramter does not exist, assume the input bit-depth
+     * input-bit-depth parameter does not exist, assume the input bit-depth
      * to be the same as the codec bit-depth.
      */
     if (!input.bit_depth) {

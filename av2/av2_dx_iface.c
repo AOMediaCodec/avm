@@ -111,6 +111,9 @@ static avm_codec_err_t decoder_init(avm_codec_ctx_t *ctx) {
 
     if (ctx->config.dec) {
       priv->cfg = *ctx->config.dec;
+#if !CONFIG_MULTITHREAD
+      if (priv->cfg.threads > 1) priv->cfg.threads = 1;
+#endif  // !CONFIG_MULTITHREAD
       ctx->config.dec = &priv->cfg;
     }
     priv->num_grain_image_frame_buffers = 0;
@@ -925,8 +928,8 @@ static size_t check_frame_unit_data(struct AV2Decoder *pbi, const uint8_t *data,
 // unwanted obus MUST BE already discarded up to the random access point in
 // read_frame(). decoder_decode() drops only leading frames. If the decoder
 // drops layers or extracts layers, that happens before decoder_decode()
-// At this point, all the neccessary out-of-band obus MUST BE included in data.
-// "data" fed here is complete. From this point, all the neccessary obus are
+// At this point, all the necessary out-of-band obus MUST BE included in data.
+// "data" fed here is complete. From this point, all the necessary obus are
 // present, every layers are decoded only leading frames are dropped.
 // random accessibility and validity of bitstream are not checked here.
 static avm_codec_err_t decoder_decode(avm_codec_alg_priv_t *ctx,
@@ -1112,7 +1115,7 @@ static avm_codec_err_t decoder_decode(avm_codec_alg_priv_t *ctx,
     pbi->current_mlayer_id = mlayer_id;
     pbi->current_tlayer_id = tlayer_id;
 
-    // droping leading obus if neccessary
+    // dropping leading obus if necessary
     // pbi->random_accessed is set when random_access_point_count reaches
     // random_access_point_index
     const bool has_leading_frame =

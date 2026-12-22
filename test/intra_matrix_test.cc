@@ -179,7 +179,7 @@ class ResampleOutputTest : public FunctionEquivalenceTest<ResampleOutputFunc> {
       case 16: return 4;
       case 32: return 5;
       case 64: return 6;
-      default: EXPECT_TRUE(false) << "Invalid block size"; return 0;
+      default: ADD_FAILURE() << "Invalid block size"; return 0;
     }
   }
 

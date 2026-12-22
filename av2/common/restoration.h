@@ -188,7 +188,8 @@ typedef struct {
    */
   int base_qindex;
   /*!
-   * The class-id that classifcation related processing should be restricted to.
+   * The class-id that classification related processing should be restricted
+   * to.
    */
   int wiener_class_id_restrict;
   /*!

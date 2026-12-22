@@ -67,7 +67,7 @@ extern "C" {
 
 #define NOISE_ESTIMATION_EDGE_THRESHOLD 50
 // Estimates noise level from a given frame using a single plane (Y, U, or V).
-// This is an adaptation of the mehtod in the following paper:
+// This is an adaptation of the method in the following paper:
 // Shen-Chuan Tai, Shih-Ming Yang, "A fast method for image noise
 // estimation using Laplacian operator and adaptive edge detection",
 // Proc. 3rd International Symposium on Communications, Control and
@@ -92,9 +92,10 @@ double av2_estimate_noise_from_single_plane(const YV12_BUFFER_CONFIG *frame,
  * of 0. More concretely, 0 indicates the first LOOKAHEAD frame, which is the
  * second frame in the pre-fetched buffer. Another example: if we want to filter
  * the 17-th frame, which is an ARF, the lookahead index is 15 instead of 16.
- * Futhermore, negative number is used for key frame in one-pass mode, where key
- * frame is filtered with the frames before it instead of after it. For example,
- * -15 means to filter the 17-th frame, which is a key frame in one-pass mode.
+ * Furthermore, negative number is used for key frame in one-pass mode, where
+ * key frame is filtered with the frames before it instead of after it. For
+ * example, -15 means to filter the 17-th frame, which is a key frame in
+ * one-pass mode.
  *
  * \ingroup src_frame_proc
  * \param[in]   cpi                        Top level encoder instance structure

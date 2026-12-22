@@ -33,7 +33,7 @@ extern "C" {
 #define FP_MIB_SIZE_LOG2 2
 
 /*!
- * \brief The stucture of acummulated frame stats in the first pass.
+ * \brief The structure of accumulated frame stats in the first pass.
  */
 typedef struct {
   /*!
@@ -44,7 +44,7 @@ typedef struct {
   /*!
    * Weight assigned to this frame (or total weight for the collection of
    * frames) currently based on intra factor and brightness factor. This is used
-   * to distribute bits betweeen easier and harder frames.
+   * to distribute bits between easier and harder frames.
    */
   double weight;
   /*!

@@ -43,7 +43,7 @@ void alloc_gdf_buffers(GdfInfo *gi);
  */
 void free_gdf_buffers(GdfInfo *gi);
 
-/*!\brief Function to print paramters of GDF
+/*!\brief Function to print parameters of GDF
  */
 void gdf_print_info(AV2_COMMON *cm, char *info, int poc);
 

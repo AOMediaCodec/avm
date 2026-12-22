@@ -1509,8 +1509,11 @@ static AVM_INLINE void scan_blk_mbmi(
   if (is_inside(tile, mi_col, mi_row, &mi_pos)) {
     const MB_MODE_INFO *const candidate =
         xd->mi[mi_pos.row * xd->mi_stride + mi_pos.col];
+    const int cand_mi_row = xd->mi_row + mi_pos.row;
+    const int cand_mi_col = xd->mi_col + mi_pos.col;
     const SUBMB_INFO *const submi =
-        xd->submi[mi_pos.row * xd->mi_stride + mi_pos.col];
+        &cm->mi_params.mi_alloc_sub[get_alloc_mi_idx(&cm->mi_params,
+                                                     cand_mi_row, cand_mi_col)];
 
     uint16_t weight = ADJACENT_SMVP_WEIGHT;
     // Don't add weight to (-1,-1) which is in the outer area
@@ -1521,9 +1524,6 @@ static AVM_INLINE void scan_blk_mbmi(
     if (col_offset < -1) {
       weight = OTHER_SMVP_WEIGHT;
     }
-
-    const int cand_mi_row = xd->mi_row + mi_pos.row;
-    const int cand_mi_col = xd->mi_col + mi_pos.col;
 
     if (warp_param_stack && valid_num_warp_candidates &&
         max_num_of_warp_candidates) {
@@ -2228,7 +2228,7 @@ static AVM_INLINE void setup_ref_mv_list(
   int drl_dr_single_pr_count = 0;
 
   /*
-   * The constuction of the DRL after CWG-E021 was adopted:
+   * The construction of the DRL after CWG-E021 was adopted:
    *
    * 1) Adjacent SMVP search; up to 9 blocks.
    * 2) TMVP search; up to 5 blocks.
@@ -3081,7 +3081,7 @@ static INLINE int get_blk_id_k(int this_col, int tmvp_proc_sizel2) {
   return (this_col >> tmvp_proc_sizel2) % 3;
 }
 
-// Check if the mv intersects with exisiting trajectories, and if yes, update
+// Check if the mv intersects with existing trajectories, and if yes, update
 // the trajectories.
 static INLINE void check_traj_intersect(AV2_COMMON *cm,
                                         MV_REFERENCE_FRAME start_frame,
@@ -4495,56 +4495,67 @@ void av2_update_ref_mv_bank(const AV2_COMMON *const cm, MACROBLOCKD *const xd,
   (void)cm;
 }
 
-void assign_warpmv(const AV2_COMMON *cm, SUBMB_INFO **submi, BLOCK_SIZE bsize,
+void assign_warpmv(const AV2_COMMON *cm, BLOCK_SIZE bsize,
                    WarpedMotionParams *wm_params, int mi_row, int mi_col,
                    int ref) {
   assert(wm_params->invalid == 0);
-  const int bw = mi_size_wide[bsize];
-  const int bh = mi_size_high[bsize];
-  const int p_x_mis = AVMMIN(bw, cm->mi_params.mi_cols - mi_col) * MI_SIZE;
-  const int p_y_mis = AVMMIN(bh, cm->mi_params.mi_rows - mi_row) * MI_SIZE;
-  const int p_row = mi_row * MI_SIZE;
-  const int p_col = mi_col * MI_SIZE;
-  const int mi_stride = cm->mi_params.mi_stride;
-  for (int i = p_row; i < p_row + p_y_mis; i += 8) {
-    for (int j = p_col; j < p_col + p_x_mis; j += 8) {
-      const int32_t src_x = j + 4;
-      const int32_t src_y = i + 4;
-
+  const CommonModeInfoParams *const mi_params = &cm->mi_params;
+  const int row_end = AVMMIN(mi_row + mi_size_high[bsize], mi_params->mi_rows);
+  const int col_end = AVMMIN(mi_col + mi_size_wide[bsize], mi_params->mi_cols);
+  const int mi_alloc_size_1dl = mi_size_wide_log2[mi_params->mi_alloc_bsize];
+  const int alloc_stride = mi_params->mi_alloc_stride;
+  for (int r = mi_row; r < row_end; r += 2) {
+    const int y_inside = AVMMIN(2, row_end - r);
+    const int y_start = r >> mi_alloc_size_1dl;
+    const int y_end = (r + y_inside - 1) >> mi_alloc_size_1dl;
+    const int32_t src_y = r * MI_SIZE + 4;
+    for (int c = mi_col; c < col_end; c += 2) {
+      const int32_t src_x = c * MI_SIZE + 4;
       const int32_t submv_x_hp = get_subblk_offset_x_hp(
           wm_params->wmmat, src_x, src_y, 1 << WARPEDMODEL_PREC_BITS);
       const int32_t submv_y_hp = get_subblk_offset_y_hp(
           wm_params->wmmat, src_x, src_y, 1 << WARPEDMODEL_PREC_BITS);
 
-      int mi_y = (i - p_row) / MI_SIZE;
-      int mi_x = (j - p_col) / MI_SIZE;
       const int mv_row =
           ROUND_POWER_OF_TWO_SIGNED(submv_y_hp, WARPEDMODEL_PREC_BITS - 3);
       const int mv_col =
           ROUND_POWER_OF_TWO_SIGNED(submv_x_hp, WARPEDMODEL_PREC_BITS - 3);
-      submi[mi_y * mi_stride + mi_x]->mv[ref].as_mv.row =
-          clamp(mv_row, MV_LOW + 1, MV_UPP - 1);
-      submi[mi_y * mi_stride + mi_x]->mv[ref].as_mv.col =
-          clamp(mv_col, MV_LOW + 1, MV_UPP - 1);
+      int_mv mv;
+      mv.as_mv.row = clamp(mv_row, MV_LOW + 1, MV_UPP - 1);
+      mv.as_mv.col = clamp(mv_col, MV_LOW + 1, MV_UPP - 1);
 
-      span_submv(cm, (submi + mi_y * mi_stride + mi_x), mi_row + mi_y,
-                 mi_col + mi_x, BLOCK_8X8, ref);
+      const int x_inside = AVMMIN(2, col_end - c);
+      const int x_start = c >> mi_alloc_size_1dl;
+      const int x_end = (c + x_inside - 1) >> mi_alloc_size_1dl;
+      for (int y = y_start; y <= y_end; ++y) {
+        SUBMB_INFO *const alloc_row =
+            mi_params->mi_alloc_sub + y * alloc_stride;
+        for (int x = x_start; x <= x_end; ++x) {
+          alloc_row[x].mv[ref] = mv;
+        }
+      }
     }
   }
 }
 
-void span_submv(const AV2_COMMON *cm, SUBMB_INFO **submi, int mi_row,
-                int mi_col, BLOCK_SIZE bsize, int ref) {
+void reset_submv(const AV2_COMMON *cm, int mi_row, int mi_col,
+                 BLOCK_SIZE bsize) {
+  const CommonModeInfoParams *const mi_params = &cm->mi_params;
   const int bw = mi_size_wide[bsize];
   const int bh = mi_size_high[bsize];
-  const int x_inside_boundary = AVMMIN(bw, cm->mi_params.mi_cols - mi_col);
-  const int y_inside_boundary = AVMMIN(bh, cm->mi_params.mi_rows - mi_row);
-  const int stride = cm->mi_params.mi_stride;
-  for (int y = 0; y < y_inside_boundary; y++) {
-    for (int x = 0; x < x_inside_boundary; x++) {
-      if (x == 0 && y == 0) continue;
-      submi[y * stride + x]->mv[ref] = submi[0]->mv[ref];
-    }
+  const int x_inside_boundary = AVMMIN(bw, mi_params->mi_cols - mi_col);
+  const int y_inside_boundary = AVMMIN(bh, mi_params->mi_rows - mi_row);
+  if (x_inside_boundary <= 0 || y_inside_boundary <= 0) return;
+  const int mi_alloc_size_1dl = mi_size_wide_log2[mi_params->mi_alloc_bsize];
+  const int y_start = mi_row >> mi_alloc_size_1dl;
+  const int y_end = (mi_row + y_inside_boundary - 1) >> mi_alloc_size_1dl;
+  const int x_start = mi_col >> mi_alloc_size_1dl;
+  const int x_end = (mi_col + x_inside_boundary - 1) >> mi_alloc_size_1dl;
+  const int width = x_end - x_start + 1;
+  const int alloc_stride = mi_params->mi_alloc_stride;
+  for (int y = y_start; y <= y_end; ++y) {
+    memset(&mi_params->mi_alloc_sub[y * alloc_stride + x_start], 0,
+           width * sizeof(*mi_params->mi_alloc_sub));
   }
 }
 
@@ -4650,7 +4661,7 @@ void av2_find_warp_delta_base_candidates(
   }
 }
 
-// check if the the derive MV is inside of frame boundary
+// check if the derive MV is inside of frame boundary
 // return false if the MV is outside of the frame boundary
 bool is_warp_candidate_inside_of_frame(const AV2_COMMON *cm,
                                        const MACROBLOCKD *xd, int_mv cand_mv) {

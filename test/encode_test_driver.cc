@@ -93,7 +93,7 @@ void EncoderTest::SetMode(TestMode mode) {
   switch (mode) {
     case kOnePassGood:
     case kTwoPassGood: break;
-    default: ASSERT_TRUE(false) << "Unexpected mode " << mode;
+    default: FAIL() << "Unexpected mode " << mode;
   }
   mode_ = mode;
   if (mode == kTwoPassGood)
@@ -231,7 +231,7 @@ void EncoderTest::RunLoop(VideoSource *video) {
           switch (pkt->kind) {
             case AVM_CODEC_CX_FRAME_NULL_PKT:
               has_cxdata = true;
-              if (decoder.get() != NULL && DoDecode()) {
+              if (decoder != NULL && DoDecode()) {
                 if (!HandleDecodeResult(res_dec, decoder.get())) break;
                 has_dxdata = true;
               }
@@ -242,7 +242,7 @@ void EncoderTest::RunLoop(VideoSource *video) {
               break;
             case AVM_CODEC_CX_FRAME_PKT:
               has_cxdata = true;
-              if (decoder.get() != NULL && DoDecode()) {
+              if (decoder != NULL && DoDecode()) {
                 if (DoDecodeInvisible()) {
                   res_dec = decoder->DecodeFrame(
                       (const uint8_t *)pkt->data.frame.buf, pkt->data.frame.sz);

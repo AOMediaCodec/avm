@@ -31,7 +31,7 @@ extern "C" {
 #define CR_MAX_RATE_TARGET_RATIO 4.0
 
 /*!
- * \brief The stucture of CYCLIC_REFRESH.
+ * \brief The structure of CYCLIC_REFRESH.
  * \ingroup cyclic_refresh
  */
 struct CYCLIC_REFRESH {

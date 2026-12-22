@@ -301,7 +301,7 @@ void av2_setup_src_planes(MACROBLOCK *x, const YV12_BUFFER_CONFIG *src,
  * \param[in]     cpi         Top level encoder instance structure
  * \param[in,out] td          Thread data structure
  * \param[in,out] x           Macro block level data for this block.
- * \param[in]     tile_info   Tile infromation / identification
+ * \param[in]     tile_info   Tile information / identification
  * \param[in]     mi_row      Block row (in "MI_SIZE" units) index
  * \param[in]     mi_col      Block column (in "MI_SIZE" units) index
  * \param[out]    num_planes  Number of image planes (e.g. Y,U,V)
@@ -781,25 +781,34 @@ static AVM_INLINE void perform_two_partition_passes(
   }
 }
 
+// The dry pass's mode info for this unsplit node if the dry pass coded it as
+// one inter block of the same size, or NULL.
+static AVM_INLINE const MB_MODE_INFO *get_dry_pass_inter_none_mbmi(
+    const AV2_COMMON *cm, const PARTITION_TREE *part_tree, int min_side_px) {
+  const BLOCK_SIZE bsize = part_tree->bsize;
+  if (AVMMAX(block_size_wide[bsize], block_size_high[bsize]) < min_side_px) {
+    return NULL;
+  }
+  const CommonModeInfoParams *const mi_params = &cm->mi_params;
+  if (part_tree->mi_row >= mi_params->mi_rows ||
+      part_tree->mi_col >= mi_params->mi_cols) {
+    return NULL;
+  }
+  const MB_MODE_INFO *const mbmi = mi_params->mi_grid_base[get_mi_grid_idx(
+      mi_params, part_tree->mi_row, part_tree->mi_col)];
+  if (!mbmi || mbmi->sb_type[PLANE_TYPE_Y] != bsize) return NULL;
+  if (!is_inter_ref_frame(mbmi->ref_frame[0])) return NULL;
+  return mbmi;
+}
+
 // Whether the dry pass coded this unsplit node as one inter block of the same
 // size with no residual (or skip mode).
 static AVM_INLINE int is_dry_pass_skip_none(const AV2_COMMON *cm,
                                             const PARTITION_TREE *part_tree,
                                             int min_side_px) {
-  const BLOCK_SIZE bsize = part_tree->bsize;
-  if (AVMMAX(block_size_wide[bsize], block_size_high[bsize]) < min_side_px) {
-    return 0;
-  }
-  const CommonModeInfoParams *const mi_params = &cm->mi_params;
-  if (part_tree->mi_row >= mi_params->mi_rows ||
-      part_tree->mi_col >= mi_params->mi_cols) {
-    return 0;
-  }
-  const MB_MODE_INFO *const mbmi = mi_params->mi_grid_base[get_mi_grid_idx(
-      mi_params, part_tree->mi_row, part_tree->mi_col)];
-  if (!mbmi || mbmi->sb_type[PLANE_TYPE_Y] != bsize) return 0;
-  if (!is_inter_ref_frame(mbmi->ref_frame[0])) return 0;
-  return mbmi->skip_txfm[PLANE_TYPE_Y] || mbmi->skip_mode;
+  const MB_MODE_INFO *const mbmi =
+      get_dry_pass_inter_none_mbmi(cm, part_tree, min_side_px);
+  return mbmi && (mbmi->skip_txfm[PLANE_TYPE_Y] || mbmi->skip_mode);
 }
 
 /*!\brief Mark the small nodes of the dry-pass tree as "search again".
@@ -869,6 +878,35 @@ static AVM_INLINE void set_min_none_to_invalid(PARTITION_TREE *part_tree,
   }
 }
 
+// Lists the kept dry-pass skip blocks, whose refs the wet pass reuses.
+static void collect_dry_pass_reuse_blocks(const AV2_COMMON *cm, MACROBLOCK *x,
+                                          const PARTITION_TREE *t,
+                                          int min_side_px) {
+  if (!t) return;
+  if (t->partition == PARTITION_NONE) {
+    // Collected after the small blocks are cleared, so every block here is at
+    // least the trust size and the list cannot fill up.
+    assert(x->two_pass.num_dry_reuse_blocks < TWO_PASS_DRY_RD_GRID);
+    if (x->two_pass.num_dry_reuse_blocks >= TWO_PASS_DRY_RD_GRID) return;
+    const MB_MODE_INFO *const mbmi =
+        get_dry_pass_inter_none_mbmi(cm, t, min_side_px);
+    if (!mbmi || (!mbmi->skip_txfm[PLANE_TYPE_Y] && !mbmi->skip_mode)) {
+      return;
+    }
+    DRY_PASS_BLOCK *const b =
+        &x->two_pass.dry_reuse_blocks[x->two_pass.num_dry_reuse_blocks++];
+    b->mi_row = t->mi_row;
+    b->mi_col = t->mi_col;
+    b->bsize = t->bsize;
+    b->ref_frame[0] = mbmi->ref_frame[0];
+    b->ref_frame[1] = mbmi->ref_frame[1];
+    return;
+  }
+  for (int i = 0; i < 4; i++) {
+    collect_dry_pass_reuse_blocks(cm, x, t->sub_tree[i], min_side_px);
+  }
+}
+
 // Above this qindex the schedule uses a larger dry-pass floor and a
 // smaller wet-pass re-split cutoff.
 #define TWO_PASS_QP_SCHEDULE_HIGH_QP_THRESH 200
@@ -929,9 +967,14 @@ static AVM_INLINE void perform_two_pass_partition_search(
   if (is_intra_only && fast_two_pass) {
     resplit_max_side = intra_resplit_max_side(cpi, qindex_8b);
   } else {
-    if (fast_two_pass) dry_floor = two_pass_dry_pass_floor(qindex_8b);
-    if (fast_two_pass)
-      resplit_max_side = two_pass_resplit_max_side_px(qindex_8b);
+    if (fast_two_pass) {
+      dry_floor = two_pass_dry_pass_floor(qindex_8b);
+      const int resplit_override =
+          cpi->sf.part_sf.inter_two_pass_resplit_max_side;
+      resplit_max_side = resplit_override >= 0
+                             ? resplit_override
+                             : two_pass_resplit_max_side_px(qindex_8b);
+    }
   }
 
   // First pass to estimate partition structures
@@ -944,10 +987,24 @@ static AVM_INLINE void perform_two_pass_partition_search(
   x->sb_enc.min_partition_size = eff_dry_floor;
   // Drop the previous superblock's dry-pass rd records. The recorded rdcosts
   // are in the dry pass's rdmult units, which the wet pass must not recompute.
-  if (fast_two_pass) av2_zero(x->unit_dry_rd);
-  x->dry_static_256 = false;
+  if (fast_two_pass) av2_zero(x->two_pass.unit_dry_rd);
+  x->two_pass.dry_static_256 = false;
+  // Trust the dry-pass shape for >= (eff_dry_floor << 1) blocks; re-search
+  // smaller ones. The trust boundary moves with the dry-pass floor.
+  const BLOCK_SIZE trust_min_bsize = (eff_dry_floor == BLOCK_256X256)
+                                         ? BLOCK_256X256
+                                         : get_larger_sqr_bsize(eff_dry_floor);
+  // The wet pass searches the blocks below trust_min_bsize again, so the dry
+  // pass can search them more lightly.
+  const bool dry_pass_lite = fast_two_pass && !is_intra_only &&
+                             cpi->sf.part_sf.dry_pass_lite_below_trust > 0;
+  x->two_pass.dry_pass_lite_below = dry_pass_lite ? trust_min_bsize : BLOCK_4X4;
+  // Keep intra in the lighter search until a larger block of this superblock
+  // says otherwise.
+  x->two_pass.dry_pass_lite_parent_intra = true;
   perform_one_partition_pass(cpi, td, tile_data, tp, tp_chroma, mi_row, mi_col,
                              SB_DRY_PASS, NULL, 0);
+  x->two_pass.dry_pass_lite_below = BLOCK_4X4;
   PARTITION_TREE *part_ref = xd->sbi->ptree_root[0];
   // Set this to NULL otherwise part_ref will get freed in the second pass.
   xd->sbi->ptree_root[0] = NULL;
@@ -957,14 +1014,16 @@ static AVM_INLINE void perform_two_pass_partition_search(
        cm->current_frame.pyramid_level >= WET_PASS_KEEP_SKIP_MIN_PYRAMID_LEVEL)
           ? cm
           : NULL;
-  // Trust the dry-pass shape for >= (eff_dry_floor << 1) blocks; re-search
-  // smaller ones. The trust boundary moves with the dry-pass floor.
-  const BLOCK_SIZE trust_min_bsize = (eff_dry_floor == BLOCK_256X256)
-                                         ? BLOCK_256X256
-                                         : get_larger_sqr_bsize(eff_dry_floor);
+  const int keep_skip_min_side =
+      cpi->sf.part_sf.wet_pass_keep_skip_none_min_side;
+  const bool reuse_dry_mode =
+      keep_skip_cm && cpi->sf.part_sf.wet_pass_reuse_dry_refs_on_skip;
+  x->two_pass.num_dry_reuse_blocks = 0;
   set_min_none_to_invalid(part_ref, trust_min_bsize, resplit_max_side,
-                          keep_skip_cm,
-                          cpi->sf.part_sf.wet_pass_keep_skip_none_min_side);
+                          keep_skip_cm, keep_skip_min_side);
+  if (reuse_dry_mode) {
+    collect_dry_pass_reuse_blocks(cm, x, part_ref, keep_skip_min_side);
+  }
 
   // Second pass. Fast reuses the dry pass's simple motion searches;
   // conservative starts clean. The wet pass runs init_encode_rd_sb() at its
@@ -976,6 +1035,7 @@ static AVM_INLINE void perform_two_pass_partition_search(
   av2_restore_sb_state(&sb_fp_stats, cpi, td, tile_data, mi_row, mi_col);
   perform_one_partition_pass(cpi, td, tile_data, tp, tp_chroma, mi_row, mi_col,
                              SB_WET_PASS, &multi_pass_params, fast_two_pass);
+  x->two_pass.num_dry_reuse_blocks = 0;
 
   av2_free_ptree_recursive(part_ref);
 }
@@ -1392,7 +1452,7 @@ static AVM_INLINE void bridge_frame_decode_partition(
     const int mi_grid_idx = get_mi_grid_idx(&cm->mi_params, mi_row, mi_col);
     const int mi_alloc_idx = get_alloc_mi_idx(&cm->mi_params, mi_row, mi_col);
     cm->mi_params.mi_grid_base[mi_grid_idx] =
-        &cm->mi_params.mi_alloc[mi_alloc_idx];
+        get_mi_alloc_entry(&cm->mi_params, mi_alloc_idx);
     // 'xd->mi' should point to an offset in 'mi_grid_base';
     xd->mi = cm->mi_params.mi_grid_base + mi_grid_idx;
     xd->mi[0]->sb_type[xd->tree_type == CHROMA_PART] = bsize;
@@ -1561,6 +1621,39 @@ static AVM_INLINE void bridge_frame_decode_partition_sb(
       (is_intra_sdp_enabled ? xd->sbi->ptree_root[1] : NULL));
 }
 
+static AVM_INLINE void reset_sb_mi_grid(
+    const CommonModeInfoParams *const mi_params, BLOCK_SIZE sb_size, int mi_row,
+    int mi_col) {
+  const int sb_size_mi = mi_size_wide[sb_size];
+  const int mi_stride = mi_params->mi_stride;
+  MB_MODE_INFO **row_ptr =
+      mi_params->mi_grid_base + get_mi_grid_idx(mi_params, mi_row, mi_col);
+  for (int r = 0; r < sb_size_mi; ++r, row_ptr += mi_stride) {
+    memset(row_ptr, 0, sb_size_mi * sizeof(*row_ptr));
+  }
+}
+
+static AVM_INLINE void reset_sb_mi_grid_border(
+    const CommonModeInfoParams *const mi_params, BLOCK_SIZE sb_size, int mi_row,
+    int mi_col) {
+  const int sb_size_mi = mi_size_wide[sb_size];
+  const int x_inside = AVMMIN(sb_size_mi, mi_params->mi_cols - mi_col);
+  const int y_inside = AVMMIN(sb_size_mi, mi_params->mi_rows - mi_row);
+  if (x_inside == sb_size_mi && y_inside == sb_size_mi) return;
+  const int mi_stride = mi_params->mi_stride;
+  MB_MODE_INFO **row_ptr =
+      mi_params->mi_grid_base + get_mi_grid_idx(mi_params, mi_row, mi_col);
+  if (x_inside < sb_size_mi) {
+    const int x_rem = sb_size_mi - x_inside;
+    for (int r = 0; r < y_inside; ++r) {
+      memset(row_ptr + r * mi_stride + x_inside, 0, x_rem * sizeof(*row_ptr));
+    }
+  }
+  for (int r = y_inside; r < sb_size_mi; ++r) {
+    memset(row_ptr + r * mi_stride, 0, sb_size_mi * sizeof(*row_ptr));
+  }
+}
+
 /*!\brief Encode a superblock row by breaking it into superblocks
  *
  * \ingroup partition_search
@@ -1671,6 +1764,7 @@ static AVM_INLINE void encode_sb_row(AV2_COMP *cpi, ThreadData *td,
     // support SB let it go to RD but restrict
     assert(xd->sbi->sb_active_mode == cur_sb_active_mode);
     if (cm->bridge_frame_info.is_bridge_frame) {
+      reset_sb_mi_grid(&cm->mi_params, sb_size, mi_row, mi_col);
       CHROMA_REF_INFO chroma_ref_info;
       av2_reset_ptree_in_sbi(xd->sbi, xd->tree_type);
       xd->sbi->ptree_root[av2_get_sdp_idx(xd->tree_type)]->partition =
@@ -1702,6 +1796,7 @@ static AVM_INLINE void encode_sb_row(AV2_COMP *cpi, ThreadData *td,
     } else
       // use for lpf only, use causal restriction only
       if (cm->bru.enabled && (cur_sb_active_mode != BRU_ACTIVE_SB)) {
+        reset_sb_mi_grid_border(&cm->mi_params, sb_size, mi_row, mi_col);
         CHROMA_REF_INFO chroma_ref_info;
         // xd->sbi->ptree_root[av2_get_sdp_idx(xd->tree_type)]
         av2_reset_ptree_in_sbi(xd->sbi, xd->tree_type);
@@ -1738,6 +1833,7 @@ static AVM_INLINE void encode_sb_row(AV2_COMP *cpi, ThreadData *td,
         av2_reset_entropy_context(xd, cm->seq_params.sb_size,
                                   av2_num_planes(cm));
       } else {
+        reset_sb_mi_grid(&cm->mi_params, sb_size, mi_row, mi_col);
         // Encode the superblock. The TIP unit memo lives for this superblock
         // only; bridge frames and inactive BRU superblocks build no TIP units.
         x->tip_unit_hooks =
@@ -1886,10 +1982,10 @@ void av2_encode_sb_row(AV2_COMP *cpi, ThreadData *td, int tile_row,
                 cm->mib_size_log2 + MI_SIZE_LOG2, num_planes);
   tplist[sb_row_in_tile].start = tok;
 
-  /* tok chroma takes a pointer after one channel length assoicated with
+  /* tok chroma takes a pointer after one channel length associated with
     storage of palette information. tok parameter will be associated with luma
     channel. tok chroma is associated with chroma channel.
-    Only in key frames tok chroma will be used to store palette infomation of
+    Only in key frames tok chroma will be used to store palette information of
     chroma.
    */
   const int intra_sdp_enabled = is_sdp_enabled_in_keyframe(cm);
@@ -2519,7 +2615,18 @@ static void build_intrabc_hash_tables(AV2_COMP *cpi) {
   intrabc_hash_info->table_rows = table_rows;
 
   const int num_workers = AVMMIN(mt_info->num_workers, num_tables);
-  if (!av2_build_intrabc_hash_tables_mt(cpi, num_workers)) {
+  bool build_ok = true;
+  if (num_workers > 1) {
+    build_ok = av2_build_intrabc_hash_tables_mt(cpi, num_workers);
+  } else {
+    for (int i = 0; i < num_tables; ++i) {
+      if (!av2_build_intrabc_hash_table(cpi, i)) {
+        build_ok = false;
+        break;
+      }
+    }
+  }
+  if (!build_ok) {
     av2_hash_tables_destroy(intrabc_hash_info);
     avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
                        "Error adding data to intrabc_hash_table");
@@ -2549,14 +2656,9 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
   const DELTAQ_MODE deltaq_mode = oxcf->q_cfg.deltaq_mode;
   int i;
 
-  // Whole-frame BRU skip frames emit no tile payload and run no in-loop
-  // filters; skip the full-frame mode-info and tx_skip memset in non-RD mode.
-  if (!(cpi->sf.rt_sf.use_nonrd_pickmode && cm->bru.enabled &&
-        cm->bru.frame_inactive_flag)) {
-    mi_params->setup_mi(mi_params);
-  }
+  mi_params->setup_mi(mi_params);
 
-  set_mi_offsets(mi_params, xd, 0, 0, 0, 0);
+  set_mi_offsets(mi_params, xd, 0, 0);
 
   av2_zero(*td->counts);
   av2_zero(rdc->comp_pred_diff);
@@ -2668,10 +2770,6 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
   av2_frame_init_quantizer(cpi);
   av2_initialize_rd_consts(cpi);
   av2_set_sad_per_bit(cpi, &x->mv_costs, quant_params->base_qindex);
-
-  if (!cpi->sf.rt_sf.use_nonrd_pickmode) {
-    av2_reset_txk_skip_array(cm);
-  }
 
   init_encode_frame_mb_context(cpi);
   set_default_interp_skip_flags(cm, &cpi->interp_search_flags);

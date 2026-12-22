@@ -672,7 +672,7 @@ typedef struct CropWindow {
   int conf_win_bottom_offset;
 } CropWindow;
 
-// Tile Info Syntax stucture: parses the tile information
+// Tile Info Syntax structure: parses the tile information
 // in the Sequence header and Multi Frame Header
 // Different from CommonTilesParams which is used to process the tiles
 typedef struct TileInfoSyntax {
@@ -965,7 +965,7 @@ typedef struct OperatingPointSet {
   // NOTE: One instance of OperatingPointSet per OPS OBU
   // This needs to be stored in ops_list[xlayer_id][ops_id]
   // If an OPS with a duplicate ID is received, then it will
-  // overwrite the exisiting slot in the list.
+  // overwrite the existing slot in the list.
 
   int valid;
   int obu_xlayer_id;
@@ -1576,6 +1576,17 @@ struct CommonModeInfoParams {
    */
   MB_MODE_INFO *mi_alloc;
   /*!
+   * Per-element generation stamps for lazy zero-initialization of 'mi_alloc'
+   * in the encoder (NULL in the decoder). When 'mi_alloc_gen_id != 0', an
+   * entry at 'mi_alloc[idx]' is zeroed on first access in the current frame
+   * if 'mi_alloc_gen[idx] != mi_alloc_gen_id'.
+   */
+  uint16_t *mi_alloc_gen;
+  /*!
+   * Current frame generation id for 'mi_alloc_gen' (0 disables lazy zeroing).
+   */
+  uint16_t mi_alloc_gen_id;
+  /*!
    * An array of SUBMB_INFO structs for every 'mi_alloc_bsize' sized block
    * in the frame.
    */
@@ -1603,10 +1614,6 @@ struct CommonModeInfoParams {
    * - Some pointers can be NULL (for example, for blocks outside visible area).
    */
   MB_MODE_INFO **mi_grid_base;
-  /*!
-   * Grid of pointers to 4x4 SUBMB_INFO structs allocated in 'mi_alloc_sub'.
-   */
-  SUBMB_INFO **submi_grid_base;
   /*!
    * Number of allocated elements in 'mi_grid_base' (and 'tx_type_map' also).
    */
@@ -2062,7 +2069,7 @@ typedef struct BRU_Info {
    */
   int enabled;
   /*!
-   * referece idx that recon will be updated to
+   * reference idx that recon will be updated to
    */
   int update_ref_idx;  // indicate which ref buf is to be updated
   /*!
@@ -2080,7 +2087,7 @@ typedef struct BRU_Info {
   /*!
    * Store frame context of bru ref_frame
    */
-  FRAME_CONTEXT update_ref_fc;  // to store reference fc befor swap
+  FRAME_CONTEXT update_ref_fc;  // to store reference fc before swap
   /*!
    * Store frame score computed in av2_get_ref_frames
    */
@@ -2176,7 +2183,7 @@ struct quantization_matrix_set {
    */
   int quantizer_matrix_allocated;
   /*!
-   * Indicates number of vaild planes for the quantization matrices
+   * Indicates number of valid planes for the quantization matrices
    */
   int quantizer_matrix_num_planes;
 };
@@ -2223,24 +2230,24 @@ component
    */
   int scaling_shift;  // values : 8..11
   /*!
-   * the number of auto-regressive coeffi cients for luma and chroma
+   * the number of auto-regressive coefficients for luma and chroma
    */
   int ar_coeff_lag;  // values:  0..3
 
   /*!
-   * auto-regressive coeffi cients used for the Y plane.
+   * auto-regressive coefficients used for the Y plane.
    */
   int ar_coeffs_y[24];
   /*!
-   * auto-regressive coeffi cients used for the U plane.
+   * auto-regressive coefficients used for the U plane.
    */
   int ar_coeffs_cb[25];
   /*!
-   * auto-regressive coeffi cients used for the V plane.
+   * auto-regressive coefficients used for the V plane.
    */
   int ar_coeffs_cr[25];
   /*!
-   * the range of the auto-regressive coeffi cients
+   * the range of the auto-regressive coefficients
    */
   int ar_coeff_shift;  // values : 6..9
   /*!
@@ -3810,6 +3817,29 @@ static INLINE void fetch_spatial_neighbors_with_line_buffer(MACROBLOCKD *xd) {
   }
 }
 
+// Sets block position, tile-edge availability, and spatial neighbor pointers
+// on `xd`. Requires `xd->mi` and `xd->mi_stride` to be set by the caller.
+static INLINE void set_spatial_neighbors(const AV2_COMMON *const cm,
+                                         MACROBLOCKD *xd,
+                                         const TileInfo *const tile, int mi_row,
+                                         int bh, int mi_col, int bw) {
+  xd->mi_row = mi_row;
+  xd->mi_col = mi_col;
+
+  // Are edges available for intra prediction?
+  xd->up_available = (mi_row > tile->mi_row_start);
+  xd->left_available = (mi_col > tile->mi_col_start);
+
+  xd->above_mbmi = xd->up_available ? xd->mi[-xd->mi_stride] : NULL;
+  xd->left_mbmi = xd->left_available ? xd->mi[-1] : NULL;
+  xd->above_right_mbmi =
+      xd->up_available ? xd->mi[-xd->mi_stride + bw - 1] : NULL;
+  xd->bottom_left_mbmi =
+      xd->left_available ? xd->mi[-1 + xd->mi_stride * (bh - 1)] : NULL;
+
+  fetch_spatial_neighbors(xd, cm->mib_size);
+}
+
 static INLINE void set_mi_row_col(const AV2_COMMON *const cm, MACROBLOCKD *xd,
                                   const TileInfo *const tile, int mi_row,
                                   int bh, int mi_col, int bw, int mi_rows,
@@ -3820,46 +3850,17 @@ static INLINE void set_mi_row_col(const AV2_COMMON *const cm, MACROBLOCKD *xd,
   xd->mb_to_left_edge = -GET_MV_SUBPEL((mi_col * MI_SIZE));
   xd->mb_to_right_edge = GET_MV_SUBPEL((mi_cols - bw - mi_col) * MI_SIZE);
 
-  xd->mi_row = mi_row;
-  xd->mi_col = mi_col;
-
   xd->tile.mi_col_start = tile->mi_col_start;
   xd->tile.mi_col_end = tile->mi_col_end;
   xd->tile.mi_row_start = tile->mi_row_start;
   xd->tile.mi_row_end = tile->mi_row_end;
 
-  // Are edges available for intra prediction?
-  xd->up_available = (mi_row > tile->mi_row_start);
-  xd->left_available = (mi_col > tile->mi_col_start);
+  set_spatial_neighbors(cm, xd, tile, mi_row, bh, mi_col, bw);
   xd->chroma_up_available = xd->up_available;
   xd->chroma_left_available = xd->left_available;
 
   xd->tile.tile_active_mode = tile->tile_active_mode;
   xd->mi[0]->sb_active_mode = xd->sbi ? xd->sbi->sb_active_mode : BRU_ACTIVE_SB;
-  if (xd->up_available) {
-    xd->above_mbmi = xd->mi[-xd->mi_stride];
-  } else {
-    xd->above_mbmi = NULL;
-  }
-
-  if (xd->left_available) {
-    xd->left_mbmi = xd->mi[-1];
-  } else {
-    xd->left_mbmi = NULL;
-  }
-
-  if (xd->up_available) {
-    xd->above_right_mbmi = xd->mi[-xd->mi_stride + bw - 1];
-  } else {
-    xd->above_right_mbmi = NULL;
-  }
-  if (xd->left_available) {
-    xd->bottom_left_mbmi = xd->mi[-1 + xd->mi_stride * (bh - 1)];
-  } else {
-    xd->bottom_left_mbmi = NULL;
-  }
-
-  fetch_spatial_neighbors(xd, cm->mib_size);
   fetch_spatial_neighbors_with_line_buffer(xd);
 
   if (chroma_ref_info) {
@@ -4227,33 +4228,36 @@ static INLINE int get_alloc_mi_idx(const CommonModeInfoParams *const mi_params,
   return mi_alloc_row * mi_params->mi_alloc_stride + mi_alloc_col;
 }
 
+// Returns a pointer to mi_alloc[mi_alloc_idx], lazily zeroing the entry on its
+// first access in the current frame when generation-based reset is enabled
+// (mi_alloc_gen_id != 0, encoder only; no-op in the decoder where
+// mi_alloc_gen_id stays 0).
+static INLINE MB_MODE_INFO *get_mi_alloc_entry(
+    const CommonModeInfoParams *const mi_params, int mi_alloc_idx) {
+  MB_MODE_INFO *const mi = &mi_params->mi_alloc[mi_alloc_idx];
+#if CONFIG_AV2_ENCODER
+  if (mi_params->mi_alloc_gen_id != 0) {
+    assert(mi_params->mi_alloc_gen != NULL);
+    if (mi_params->mi_alloc_gen[mi_alloc_idx] != mi_params->mi_alloc_gen_id) {
+      memset(mi, 0, sizeof(*mi));
+      mi_params->mi_alloc_gen[mi_alloc_idx] = mi_params->mi_alloc_gen_id;
+    }
+  }
+#endif
+  return mi;
+}
+
 // For this partition block, set pointers in mi_params->mi_grid_base and xd->mi.
 static INLINE void set_mi_offsets(const CommonModeInfoParams *const mi_params,
-                                  MACROBLOCKD *const xd, int mi_row, int mi_col,
-                                  int x_inside_boundary,
-                                  int y_inside_boundary) {
+                                  MACROBLOCKD *const xd, int mi_row,
+                                  int mi_col) {
   // 'mi_grid_base' should point to appropriate memory in 'mi'.
   const int mi_grid_idx = get_mi_grid_idx(mi_params, mi_row, mi_col);
   const int mi_alloc_idx = get_alloc_mi_idx(mi_params, mi_row, mi_col);
-  mi_params->mi_grid_base[mi_grid_idx] = &mi_params->mi_alloc[mi_alloc_idx];
+  mi_params->mi_grid_base[mi_grid_idx] =
+      get_mi_alloc_entry(mi_params, mi_alloc_idx);
   // 'xd->mi' should point to an offset in 'mi_grid_base';
   xd->mi = mi_params->mi_grid_base + mi_grid_idx;
-  mi_params->submi_grid_base[mi_grid_idx] =
-      &mi_params->mi_alloc_sub[mi_alloc_idx];
-  xd->submi = mi_params->submi_grid_base + mi_grid_idx;
-  // Point the other units of the block to their entries, as
-  // get_alloc_mi_idx() locates them. The first unit is set above.
-  const int mi_alloc_size_1dl = mi_size_wide_log2[mi_params->mi_alloc_bsize];
-  for (int y = 0; y < y_inside_boundary; y++) {
-    SUBMB_INFO *const alloc_row =
-        mi_params->mi_alloc_sub +
-        ((mi_row + y) >> mi_alloc_size_1dl) * mi_params->mi_alloc_stride;
-    for (int x = 0; x < x_inside_boundary; x++) {
-      if (x == 0 && y == 0) continue;
-      xd->submi[y * mi_params->mi_stride + x] =
-          alloc_row + ((mi_col + x) >> mi_alloc_size_1dl);
-    }
-  }
   // 'xd->tx_type_map' should point to an offset in 'mi_params->tx_type_map'.
   if (xd->tree_type != CHROMA_PART) {
     xd->tx_type_map = mi_params->tx_type_map + mi_grid_idx;
@@ -4274,7 +4278,8 @@ static INLINE void set_blk_offsets(const CommonModeInfoParams *const mi_params,
       get_mi_grid_idx(mi_params, mi_row + blk_row, mi_col + blk_col);
   const int mi_alloc_idx =
       get_alloc_mi_idx(mi_params, mi_row + blk_row, mi_col + blk_col);
-  mi_params->mi_grid_base[mi_grid_idx] = &mi_params->mi_alloc[mi_alloc_idx];
+  mi_params->mi_grid_base[mi_grid_idx] =
+      get_mi_alloc_entry(mi_params, mi_alloc_idx);
   // 'xd->mi' should point to an offset in 'mi_grid_base';
   xd->mi[mi_params->mi_stride * blk_row + blk_col] =
       mi_params->mi_grid_base[mi_grid_idx];
@@ -4325,7 +4330,7 @@ static INLINE void av2_reset_refmv_bank(const AV2_COMMON *const cm,
       if (cm->bridge_frame_info.is_bridge_frame) {
         const int mi_alloc_idx = get_alloc_mi_idx(
             mi_params, sb_mi_row - 1, sb_mi_col + col_aligned_to_8x8);
-        candidate = &mi_params->mi_alloc[mi_alloc_idx];
+        candidate = get_mi_alloc_entry(mi_params, mi_alloc_idx);
       } else {
         candidate = mi_params->mi_grid_base[mi_grid_idx];
       }
@@ -4424,7 +4429,7 @@ static AVM_INLINE bool is_luma_chroma_share_same_partition(
   }
   // intra sdp logic - If the first two splits of luma prtition from 64X64
   // block is in the opposite direction chroma will use luma partition.
-  // otherwise chroma will have a seperate tree
+  // otherwise chroma will have a separate tree
   for (int idx = 0; idx < 4; idx++) {
     const PARTITION_TREE *sub_tree = ptree_luma->sub_tree[idx];
     if (sub_tree && sub_tree->partition != PARTITION_INVALID) {
@@ -4436,7 +4441,7 @@ static AVM_INLINE bool is_luma_chroma_share_same_partition(
   return true;
 }
 
-// This function is the basic partition comparision for decide if CFL can be
+// This function is the basic partition comparison for decide if CFL can be
 // allowed for all the children for a chroma blocks starting from 64X64 in
 // chroma tree in key frames current_partition refers to the current chrom
 // partition luma partition is the collocated luma partition When luma and cfl
@@ -6025,7 +6030,7 @@ static INLINE uint64_t derive_output_order_idx(AV2_COMMON *cm,
   return ((max_mlayer_id + 1) * display_order) + mlayer_id;
 }
 
-// This function intializes ci_params for the mlayer[mlayer_id] to default
+// This function initializes ci_params for the mlayer[mlayer_id] to default
 // values.
 static INLINE void av2_initialize_ci_params(ContentInterpretation *ci_params) {
   ci_params->ci_chroma_sample_position[0] = AVM_CSP_UNSPECIFIED;

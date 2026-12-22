@@ -192,7 +192,7 @@ static TX_MODE select_tx_mode(
 // partition search, which only needs a rough shape ranking.
 static INLINE void set_dry_pass_txfm_params(const AV2_COMMON *cm,
                                             MACROBLOCK *x) {
-  if (!x->apply_dry_pass_shortcuts) return;
+  if (!x->two_pass.apply_dry_pass_shortcuts) return;
   TxfmSearchParams *txfm_params = &x->txfm_search_params;
   txfm_params->use_default_intra_tx_type = 1;
   txfm_params->use_default_inter_tx_type = 1;

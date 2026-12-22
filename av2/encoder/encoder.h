@@ -293,7 +293,7 @@ typedef struct {
    */
   bool enable_fsc;
   /*!
-   * Flag to indicate if the intra IDTX is eanbled
+   * Flag to indicate if the intra IDTX is enabled
    */
   bool enable_idtx_intra;
   /*!
@@ -524,14 +524,14 @@ typedef struct {
   int drop_frames_water_mark;
   /*!
    * under_shoot_pct indicates the tolerance of the VBR algorithm to
-   * undershoot and is used as a trigger threshold for more agressive
-   * adaptation of Q. It's value can range from 0-100.
+   * undershoot and is used as a trigger threshold for more aggressive
+   * adaptation of Q. Its value can range from 0-100.
    */
   int under_shoot_pct;
   /*!
    * over_shoot_pct indicates the tolerance of the VBR algorithm to overshoot
-   * and is used as a trigger threshold for more agressive adaptation of Q.
-   * It's value can range from 0-1000.
+   * and is used as a trigger threshold for more aggressive adaptation of Q.
+   * Its value can range from 0-1000.
    */
   int over_shoot_pct;
   /*!
@@ -1186,7 +1186,7 @@ typedef struct AV2EncoderConfig {
 #if CONFIG_DENOISE
   // Indicates the noise level.
   float noise_level;
-  // Indicates the the denoisers block size.
+  // Indicates the denoisers block size.
   int noise_block_size;
 #endif
 
@@ -2375,7 +2375,7 @@ static INLINE void av2_reset_resize_dyn_gop(ResizeDynState *s, uint8_t denom,
 /*!\endcond */
 
 /*!
- * \brief Refrence frame distance related variables.
+ * \brief Reference frame distance related variables.
  */
 typedef struct {
   /*!
@@ -3243,7 +3243,7 @@ typedef struct AV2_COMP {
   int deltaq_used;
 
   /*!
-   * Refrence frame distance related variables.
+   * Reference frame distance related variables.
    */
   RefFrameDistanceInfo ref_frame_dist_info;
 
@@ -3889,12 +3889,8 @@ static INLINE int get_mi_ext_idx(const int mi_row, const int mi_col,
 static INLINE void set_mode_info_offsets(
     const CommonModeInfoParams *const mi_params,
     const MBMIExtFrameBufferInfo *const mbmi_ext_info, MACROBLOCK *const x,
-    MACROBLOCKD *const xd, int mi_row, int mi_col, const int mi_width,
-    const int mi_height) {
-  const int x_inside_boundary = AVMMIN(mi_width, mi_params->mi_cols - mi_col);
-  const int y_inside_boundary = AVMMIN(mi_height, mi_params->mi_rows - mi_row);
-  set_mi_offsets(mi_params, xd, mi_row, mi_col, x_inside_boundary,
-                 y_inside_boundary);
+    MACROBLOCKD *const xd, int mi_row, int mi_col) {
+  set_mi_offsets(mi_params, xd, mi_row, mi_col);
   const int ext_idx = get_mi_ext_idx(mi_row, mi_col, mi_params->mi_alloc_bsize,
                                      mbmi_ext_info->stride);
   x->mbmi_ext_frame = mbmi_ext_info->frame_base + ext_idx;

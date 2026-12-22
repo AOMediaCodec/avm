@@ -950,8 +950,6 @@ TEST_P(GDFCompSseTest, DISABLED_Speed) {
   }
 }
 
-using std::make_tuple;
-
 #if defined(_WIN64) || !defined(_MSC_VER) || defined(__clang__)
 
 #if HAVE_AVX2

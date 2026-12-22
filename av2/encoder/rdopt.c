@@ -2381,7 +2381,7 @@ static AVM_INLINE int handle_simple_translation_mode(
     // The dry pass only ranks partitions and never writes the bitstream, so
     // it keeps the unadjusted MV and only takes the sign cost refund below.
     const int skip_adjust = cpi->sf.inter_sf.mvd_sign_derive_prune_level >= 1 &&
-                            x->apply_dry_pass_shortcuts;
+                            x->two_pass.apply_dry_pass_shortcuts;
     if (need_mv_adjustment(xd, cm, x, mbmi, bsize, mv_diff, ref_mvs,
                            mbmi->pb_mv_precision, &num_signaled_mvd,
                            &start_signaled_mvd_idx, &num_nonzero_mvd) &&
@@ -3058,7 +3058,7 @@ static AVM_INLINE int evaluate_motion_mode_trial(
   // Dispatch to per-motion-mode handler
   if (mbmi->motion_mode == SIMPLE_TRANSLATION) {
     if (cpi->sf.inter_sf.mvd_sign_derive_prune_level >= 2 &&
-        ctx->enable_tx_prune && !x->apply_dry_pass_shortcuts &&
+        ctx->enable_tx_prune && !x->two_pass.apply_dry_pass_shortcuts &&
         prune_mvd_sign_adjust_by_model_rd(cpi, x, bsize, mbmi, ctx,
                                           top_motion_mode_model_rd))
       return -1;
@@ -3446,7 +3446,7 @@ static int64_t motion_mode_rd(
   int modes_to_search;
   if (base_mbmi.mode == WARPMV || base_mbmi.mode == WARP_NEWMV) {
     modes_to_search = allowed_motion_modes;
-  } else if (x->apply_dry_pass_shortcuts) {
+  } else if (x->two_pass.apply_dry_pass_shortcuts) {
     modes_to_search = cfg->motion_mode_mask;
   } else {
     modes_to_search = select_modes_to_search(
@@ -3508,7 +3508,7 @@ static int64_t motion_mode_rd(
     } else {
       int warp_ref_idx_limit = get_warp_ref_idx_limit(xd, &base_mbmi, mbmi_ext);
       // Dry pass: try only one warp reference candidate.
-      if (x->apply_dry_pass_shortcuts) {
+      if (x->two_pass.apply_dry_pass_shortcuts) {
         warp_ref_idx_limit = AVMMIN(warp_ref_idx_limit, cfg->warp_ref_idx_cap);
       }
       if (base_mbmi.mode == WARPMV) {
@@ -3523,7 +3523,7 @@ static int64_t motion_mode_rd(
                  allow_warp_inter_intra(&base_mbmi) && !is_low_delay_enc);
         int warpmv_with_mvd_limit = 2;
         // Dry pass: try only the first option of each extra warp choice.
-        if (x->apply_dry_pass_shortcuts) {
+        if (x->two_pass.apply_dry_pass_shortcuts) {
           warp_inter_intra_limit = cfg->warp_inter_intra_cap;
           warpmv_with_mvd_limit = cfg->warpmv_with_mvd_cap;
         }
@@ -3543,7 +3543,7 @@ static int64_t motion_mode_rd(
           WarpStage1Best stage1 = { -1, INT64_MAX, 0 };
           for (int warp_ref_idx = 0; warp_ref_idx < warp_ref_idx_limit;
                warp_ref_idx++) {
-            // Search warp interintra in winner mode for remaing wrl indices
+            // Search warp interintra in winner mode for remaining wrl indices
             // if warp interintra is selected in rough mode
             if (cpi->sf.inter_sf.enable_warp_inter_intra_in_winner &&
                 (eval_motion_mode != (warp_inter_intra && warp_ref_idx < 2)))
@@ -3604,7 +3604,7 @@ static int64_t motion_mode_rd(
         ctx.prev_best_models = &prev_best_models;
         int warp_precision_limit = NUM_WARP_PRECISION_MODES;
         // Dry pass: try only the first warp precision.
-        if (x->apply_dry_pass_shortcuts)
+        if (x->two_pass.apply_dry_pass_shortcuts)
           warp_precision_limit = cfg->warp_precision_cap;
         const int prune_level = cpi->sf.inter_sf.prune_warp_delta_modes;
         const unsigned int pyr_level = cm->current_frame.pyramid_level;
@@ -4209,8 +4209,9 @@ static uint64_t ref_mv_idx_to_search(AV2_COMP *const cpi, MACROBLOCK *x,
     return good_indices;
   if (!have_nearmv_in_inter_mode(this_mode)) {
     if (!prune_drl) return good_indices;
-    return x->apply_dry_pass_shortcuts ? mask_lowest_bit(good_indices)
-                                       : mask_lowest_two_bits(good_indices);
+    return x->two_pass.apply_dry_pass_shortcuts
+               ? mask_lowest_bit(good_indices)
+               : mask_lowest_two_bits(good_indices);
   }
   if (num_pels_log2_lookup[bsize] <= 6) return good_indices;
   // Do not prune when there is internal resizing. TODO(elliottk) fix this
@@ -4321,7 +4322,7 @@ static INLINE int get_bawp_mode_count(const AV2_COMMON *cm, const MACROBLOCK *x,
   if (bawp_mode_count && av2_allow_explicit_bawp(mbmi))
     bawp_mode_count += EXPLICIT_BAWP_SCALE_CNT;
   // Dry pass: cap BAWP flag (0 => BAWP off).
-  if (x->apply_dry_pass_shortcuts)
+  if (x->two_pass.apply_dry_pass_shortcuts)
     bawp_mode_count = AVMMIN(bawp_mode_count, cfg->bawp_cap);
   return bawp_mode_count;
 }
@@ -4638,7 +4639,7 @@ static int skip_repeated_newmv(
                                        COMPACT_INDEX1_NRS(mbmi->ref_frame[1]) };
   const int is_adaptive_mvd = enable_adaptive_mvd_resolution(cm, mbmi);
 
-  // We can-not change the ref_mv_idx of best_mbmi becasue motion mode is tied
+  // We can-not change the ref_mv_idx of best_mbmi because motion mode is tied
   // with ref_mv_idx
   if (is_warp_mode(best_mbmi->motion_mode)) return 0;
   if (mbmi->use_amvd) return 0;
@@ -4870,7 +4871,7 @@ static int process_compound_inter_mode(
   }
   // Dry pass: restrict compound types. Only applied when CWP is CWP_EQUAL,
   // since WEDGE is invalid otherwise.
-  if (x->apply_dry_pass_shortcuts && get_cwp_idx(mbmi) == CWP_EQUAL) {
+  if (x->two_pass.apply_dry_pass_shortcuts && get_cwp_idx(mbmi) == CWP_EQUAL) {
     mode_search_mask = cfg->compound_type_mask;
   }
   const int num_planes = av2_num_planes(cm);
@@ -5824,7 +5825,7 @@ static AVM_INLINE int get_cwp_loop_num(const AV2_COMP *cpi, const MACROBLOCK *x,
                                        const PredictorSearchState *search_state,
                                        int is_cwp_cand,
                                        int nonzero_ref_mv_idx) {
-  if (x->apply_dry_pass_shortcuts) return cfg->cwp_loop_cap;
+  if (x->two_pass.apply_dry_pass_shortcuts) return cfg->cwp_loop_cap;
   if (!is_cwp_cand) return 1;
   // CWP is only allowed for NEAR_NEARMV and the joint MVD modes.
   const int is_joint_mvd = is_joint_mvd_coding_mode(this_mode);
@@ -5983,7 +5984,7 @@ static void handle_compound_inter_prediction(
     // 2. Refine MV Search (scale_index = 0, CWP = EQUAL, refinemv_loop = 1)
     // =========================================================================
     const int eval_refinemv =
-        !(x->apply_dry_pass_shortcuts && cfg->refinemv_cap < 1) &&
+        !(x->two_pass.apply_dry_pass_shortcuts && cfg->refinemv_cap < 1) &&
         switchable_refinemv_flag(cm, mbmi) &&
         !cpi->sf.inter_sf.disable_switchable_refinemv &&
         !(cpi->sf.inter_sf.prune_refinemv_by_ref_idx &&
@@ -6001,7 +6002,7 @@ static void handle_compound_inter_prediction(
     // Reuse the count from above. The evaluation above can make CWP_EQUAL the
     // best candidate, which stops the search for non-zero ref_mv_idx.
     int cwp_loop_num = cwp_loop_num_pre;
-    if (!x->apply_dry_pass_shortcuts && nonzero_ref_mv_idx &&
+    if (!x->two_pass.apply_dry_pass_shortcuts && nonzero_ref_mv_idx &&
         *search_state->best_cwp_idx == CWP_EQUAL)
       cwp_loop_num = 1;
 
@@ -6058,7 +6059,8 @@ static void handle_compound_inter_prediction(
     // =========================================================================
     for (int scale_index = 1; scale_index < jmvd_scaling_factor_num;
          ++scale_index) {
-      if (x->apply_dry_pass_shortcuts && scale_index > cfg->jmvd_scale_cap)
+      if (x->two_pass.apply_dry_pass_shortcuts &&
+          scale_index > cfg->jmvd_scale_cap)
         continue;
       if (is_joint_amvd) {
         if (scale_index > JOINT_AMVD_SCALE_FACTOR_CNT - 1) continue;
@@ -6133,7 +6135,7 @@ static void handle_compound_inter_prediction(
                                best_precision_rd_so_far);
 
       const int eval_refinemv_scaled =
-          !(x->apply_dry_pass_shortcuts && cfg->refinemv_cap < 1) &&
+          !(x->two_pass.apply_dry_pass_shortcuts && cfg->refinemv_cap < 1) &&
           switchable_refinemv_flag(cm, mbmi) &&
           !cpi->sf.inter_sf.disable_switchable_refinemv &&
           !(cpi->sf.inter_sf.prune_refinemv_by_ref_idx &&
@@ -6331,7 +6333,7 @@ static int64_t handle_inter_mode(
     }
   }
   // Dry pass: look at no more than 2 reference MV candidates per reference.
-  if (x->apply_dry_pass_shortcuts) {
+  if (x->two_pass.apply_dry_pass_shortcuts) {
     ref_set[0] = AVMMIN(ref_set[0], cfg->ref_mv_set_cap);
     ref_set[1] = AVMMIN(ref_set[1], cfg->ref_mv_set_cap);
   }
@@ -6466,8 +6468,11 @@ static int64_t handle_inter_mode(
       continue;
 
     assert(pb_mv_precision <= mbmi->max_mv_precision);
-    // Dry pass: try only the top N MV precisions.
-    if (x->apply_dry_pass_shortcuts &&
+    // Dry pass: try only the top N MV precisions (only when PB MV precision
+    // search is active, since integer-MV SCC frames have max_mv_precision
+    // below the top index; apply_dry_pass_shortcuts already excludes
+    // must_find_valid_partition retries).
+    if (is_pb_mv_prec_active && x->two_pass.apply_dry_pass_shortcuts &&
         precision_dx < precision_def->num_precisions - cfg->precisions_from_top)
       break;
 
@@ -7478,7 +7483,8 @@ void av2_rd_pick_intra_mode_sb(const struct AV2_COMP *cpi, ThreadData *td,
 
   if (rd_cost->rate != INT_MAX && rd_cost->rdcost < best_rd)
     best_rd = rd_cost->rdcost;
-  int skip_ibc_search = frame_is_intra_only(cm) && x->apply_dry_pass_shortcuts;
+  int skip_ibc_search =
+      frame_is_intra_only(cm) && x->two_pass.apply_dry_pass_shortcuts;
   if (!skip_ibc_search) {
     int all_intra = (cpi->oxcf.kf_cfg.key_freq_max == 0) &&
                     (cpi->oxcf.kf_cfg.key_freq_min == 0);
@@ -7584,7 +7590,7 @@ static INLINE void init_mbmi(MB_MODE_INFO *mbmi, PREDICTION_MODE curr_mode,
  * This function performs a rate distortion search to find the best skip mode
  * and compare the existing best mode
  *
- * Nothing is returned. The best mode is saved within the funtion
+ * Nothing is returned. The best mode is saved within the function
  */
 static AVM_INLINE void rd_pick_skip_mode(
     InterModeSearchState *search_state, const AV2_COMP *cpi, MACROBLOCK *x,
@@ -7622,7 +7628,8 @@ static AVM_INLINE void rd_pick_skip_mode(
 
   if ((!cpi->oxcf.ref_frm_cfg.enable_onesided_comp ||
        ((!cpi->sf.inter_sf.enable_skip_mode_wet_pass_ld ||
-         x->apply_dry_pass_shortcuts || cpi->oxcf.gf_cfg.lag_in_frames != 0) &&
+         x->two_pass.apply_dry_pass_shortcuts ||
+         cpi->oxcf.gf_cfg.lag_in_frames != 0) &&
         cpi->sf.inter_sf.disable_onesided_comp)) &&
       cpi->all_one_sided_refs) {
     return;
@@ -7815,11 +7822,11 @@ static AVM_INLINE MB_MODE_INFO *get_winner_mode_stats(
   MACROBLOCKD *xd = &x->e_mbd;
   if (is_warp_mode(winner_mbmi->motion_mode)) {
     if (!winner_mbmi->wm_params[0].invalid)
-      assign_warpmv(cm, xd->submi, bsize, &winner_mbmi->wm_params[0],
-                    xd->mi_row, xd->mi_col, 0);
+      assign_warpmv(cm, bsize, &winner_mbmi->wm_params[0], xd->mi_row,
+                    xd->mi_col, 0);
     if (!winner_mbmi->wm_params[1].invalid)
-      assign_warpmv(cm, xd->submi, bsize, &winner_mbmi->wm_params[1],
-                    xd->mi_row, xd->mi_col, 1);
+      assign_warpmv(cm, bsize, &winner_mbmi->wm_params[1], xd->mi_row,
+                    xd->mi_col, 1);
   }
   return winner_mbmi;
 }
@@ -7848,7 +7855,7 @@ static AVM_INLINE void refine_winner_mode_tx(
   // wasted precision: the dry-pass overrides would re-collapse the search
   // back to MODE_EVAL-quality anyway, and the prediction/residual/tx-size
   // rebuild it performs first is pure overhead.
-  if (x->apply_dry_pass_shortcuts) return;
+  if (x->two_pass.apply_dry_pass_shortcuts) return;
 
   // Set params for winner mode evaluation
   set_mode_eval_params(cpi, x, WINNER_MODE_EVAL);
@@ -8263,8 +8270,9 @@ static AVM_INLINE void set_params_rd_pick_inter_mode(
       // In the partition search dry pass, compound modes are capped to
       // dry_pass_cfg->ref_rank_cap, so populating the reference MV stack for
       // higher-ranked compound pairs is wasted work.
-      if (x->apply_dry_pass_shortcuts && (rf[0] > dry_pass_cfg->ref_rank_cap ||
-                                          rf[1] > dry_pass_cfg->ref_rank_cap)) {
+      if (x->two_pass.apply_dry_pass_shortcuts &&
+          (rf[0] > dry_pass_cfg->ref_rank_cap ||
+           rf[1] > dry_pass_cfg->ref_rank_cap)) {
         continue;
       }
 
@@ -8613,7 +8621,7 @@ static int inter_mode_search_order_independent_skip(
         av2_set_ref_frame(rf, r);
         if (rf[0] == ref_type || rf[1] == ref_type) {
           // Found a not skipped compound ref mode which contains current
-          // single ref. So this single ref can't be skipped completly
+          // single ref. So this single ref can't be skipped completely
           // Just skip it's motion mode search, still try it's simple
           // transition mode.
           skip_motion_mode = 1;
@@ -9480,7 +9488,7 @@ static void av2_evaluate_intra_modes_in_inter_frame(
     InterModeSearchState *search_state, RD_STATS *rd_cost,
     unsigned int intra_ref_frame_cost, int is_intra_mode_allowed,
     const DryPassCfg *dry_pass_cfg) {
-  const bool apply_dry_pass_shortcuts = x->apply_dry_pass_shortcuts;
+  const bool apply_dry_pass_shortcuts = x->two_pass.apply_dry_pass_shortcuts;
   const AV2_COMMON *const cm = &cpi->common;
   const SPEED_FEATURES *const sf = &cpi->sf;
   MACROBLOCKD *const xd = &x->e_mbd;
@@ -9629,7 +9637,9 @@ static void av2_evaluate_intra_modes_in_inter_frame(
                   bsize > BLOCK_16X16)) &&
                 mode_idx != DC_PRED)
               continue;
-            if (early_terminate_intra_mode_search(
+            if (!(x->must_find_valid_partition &&
+                  search_state->best_rd == INT64_MAX) &&
+                early_terminate_intra_mode_search(
                     x, search_state, mode_idx,
                     sf->intra_sf.skip_intra_in_interframe)) {
               set_mv_precision(mbmi, mbmi->max_mv_precision);
@@ -10061,7 +10071,8 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
                                bool skip_inter_modes_by_none_part) {
   // WARNING: on the dry pass, all exits must go through dry_pass_cleanup —
   // use `goto dry_pass_cleanup;` instead of `return`.
-  const bool apply_dry_pass_shortcuts = x->apply_dry_pass_shortcuts;
+  const bool apply_dry_pass_shortcuts = x->two_pass.apply_dry_pass_shortcuts;
+  const DRY_PASS_BLOCK *const dry_reuse = x->two_pass.dry_reuse;
 
   // Save rd_model for restore on exit; the dry pass forces FULL_TXFM_RD.
   TXFM_RD_MODEL saved_rd_model = FULL_TXFM_RD;
@@ -10072,7 +10083,9 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
     dry_pass_cfg = (DryPassCfg){
       .ref_rank_cap = 1,
       .same_ref_compound_rank_cap = 0,
-      .ref_mv_set_cap = 2,
+      .ref_mv_set_cap = cpi->sf.inter_sf.dry_pass_ref_mv_set_cap
+                            ? cpi->sf.inter_sf.dry_pass_ref_mv_set_cap
+                            : 2,
       .warp_ref_idx_cap = 1,
       .warp_precision_cap = 1,
       .warpmv_with_mvd_cap = 1,
@@ -10104,6 +10117,14 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
         (int)cpi->common.current_frame.pyramid_level >= skip_warp_level) {
       dry_pass_cfg.inter_mode_mask &= ~((1u << WARPMV) | (1u << WARP_NEWMV));
     }
+  }
+  // Dry-pass block that the wet pass searches again: lighter search.
+  assert(bsize < BLOCK_SIZES_ALL);
+  const bool dry_pass_lite =
+      apply_dry_pass_shortcuts &&
+      !is_bsize_geq(bsize, x->two_pass.dry_pass_lite_below);
+  if (dry_pass_lite) {
+    dry_pass_cfg.inter_mode_mask &= (1u << NEARMV) | (1u << NEWMV);
   }
   AV2_COMMON *const cm = &cpi->common;
   const FeatureFlags *const features = &cm->features;
@@ -10400,7 +10421,7 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
   const int opfl_modes_allowed =
       cm->seq_params.enable_opfl_refine != AVM_OPFL_REFINE_NONE &&
       features->opfl_refine_type == REFINE_SWITCHABLE && !frame_is_sframe(cm) &&
-      !is_thin_4xn_nx4_block(bsize);
+      !is_thin_4xn_nx4_block(bsize) && inter_sf->prune_opfl < 3;
 
   const int num_mode_ref_pairs =
       (bsize == BLOCK_4X4) ? 0 : ref_frame_centric_eval_order_num;
@@ -10473,8 +10494,14 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
     // re-evaluates NEARMV; the dry pass already rejected everything else on
     // a block that carries no residual.
     if (cpi->sf.part_sf.wet_static_256_nearmv_only &&
-        x->may_consume_dry_pass_info && x->dry_static_256 &&
+        x->two_pass.may_consume_dry_pass_info && x->two_pass.dry_static_256 &&
         bsize == BLOCK_256X256 && this_mode != NEARMV)
+      continue;
+    // Reused dry-pass refs: only the dry pass's reference frames and TIP.
+    if (dry_reuse &&
+        !(ref_frame == dry_reuse->ref_frame[0] &&
+          second_ref_frame == dry_reuse->ref_frame[1]) &&
+        !(is_tip_ref_frame(ref_frame) && !is_inter_ref_frame(second_ref_frame)))
       continue;
     if (this_mode == WARPMV && !warpmv_allowed) continue;
     if (this_mode == WARP_NEWMV && (!warpmv_allowed || !warp_newmv_allowed))
@@ -10779,6 +10806,11 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
       mbmi->chroma_ref_info.offset_started) {
     is_intra_mode_allowed = 0;
   }
+  // The dry pass coded this block as inter: no intra, palette or IntraBC.
+  if (dry_reuse) is_intra_mode_allowed = 0;
+  if (dry_pass_lite && cpi->sf.part_sf.dry_pass_lite_below_trust >= 2 &&
+      !x->two_pass.dry_pass_lite_parent_intra)
+    is_intra_mode_allowed = 0;
   av2_evaluate_intra_modes_in_inter_frame(
       cpi, x, bsize, ctx, inter_cost, intra_cost, &search_state, rd_cost,
       intra_ref_frame_cost, is_intra_mode_allowed,
@@ -10813,7 +10845,7 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
   // The dry pass only picks a partition shape; the wet pass re-searches every
   // mode, so skip mode's full RD can be left to it.
   if (is_skip_mode_allowed(cm, xd) &&
-      !(x->apply_dry_pass_shortcuts &&
+      !(x->two_pass.apply_dry_pass_shortcuts &&
         cpi->sf.inter_sf.disable_skip_mode_in_dry_pass)) {
     rd_pick_skip_mode(&search_state, cpi, x, bsize, yv12_mb, ctx, rd_cost);
   }

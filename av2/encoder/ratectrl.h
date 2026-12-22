@@ -102,7 +102,7 @@ typedef enum { ORIG = 0, THREE_QUARTER = 1, ONE_HALF = 2 } RESIZE_STATE;
  * \brief  Rate Control parameters and status
  */
 typedef struct {
-  // Rate targetting variables
+  // Rate targeting variables
 
   /*!
    * Baseline target rate for frame before adjustment for previous under or
@@ -476,8 +476,6 @@ int av2_compute_qdelta_by_rate(const RATE_CONTROL *rc, FRAME_TYPE frame_type,
                                int qindex, double rate_target_ratio,
                                const int is_screen_content_type,
                                avm_bit_depth_t bit_depth);
-
-int av2_frame_type_qdelta(const struct AV2_COMP *cpi, int q);
 
 void av2_rc_update_framerate(struct AV2_COMP *cpi, int width, int height);
 

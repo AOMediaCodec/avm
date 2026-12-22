@@ -36,7 +36,7 @@ static const uint8_t
       { 2, 0, 4, 6, 3, 5, 1 },  // SMOOTH_V_PRED
       { 2, 0, 4, 6, 3, 5, 1 },  // SMOOTH_H_PRED
     };
-// Inverse Mapping of signaled index to IST kernal set based on intra mode.
+// Inverse Mapping of signaled index to IST kernel set based on intra mode.
 static const uint8_t
     inv_most_probable_stx_mapping[INTRA_MODES - 1][IST_SET_SIZE] = {
       { 6, 1, 0, 5, 4, 3, 2 },  // DC_PRED
@@ -68,7 +68,7 @@ static const uint8_t
                                          { 2, 0, 3, 1 },  // SMOOTH_V_PRED
                                          { 2, 0, 3, 1 },  // SMOOTH_H_PRED
                                        };
-// Inverse Mapping of signaled index to IST kernal set based on intra mode.
+// Inverse Mapping of signaled index to IST kernel set based on intra mode.
 static const uint8_t
     inv_most_probable_stx_mapping_ADST_ADST[INTRA_MODES - 1]
                                            [IST_REDUCED_SET_SIZE] = {

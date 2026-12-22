@@ -95,7 +95,7 @@ static int read_multi_stream_decoder_operation(struct avm_read_bit_buffer *rb,
 static void write_obu_header_without_stream_id(uint8_t *const dst,
                                                ObuHeader *obu_header) {
   struct avm_write_bit_buffer wb = { dst, 0 };
-  avm_wb_write_bit(&wb, 0);                                 // extention flag
+  avm_wb_write_bit(&wb, 0);                                 // extension flag
   avm_wb_write_literal(&wb, obu_header->type, 5);           // obu_type
   avm_wb_write_literal(&wb, obu_header->obu_tlayer_id, 2);  // obu_temporal
 }
@@ -103,7 +103,7 @@ static void write_obu_header_without_stream_id(uint8_t *const dst,
 static void write_obu_header_extension_without_stream_id(
     uint8_t *const dst, ObuHeader *obu_header) {
   struct avm_write_bit_buffer wb = { dst, 0 };
-  avm_wb_write_bit(&wb, 1);                                 // extention flag
+  avm_wb_write_bit(&wb, 1);                                 // extension flag
   avm_wb_write_literal(&wb, obu_header->type, 5);           // obu_type
   avm_wb_write_literal(&wb, obu_header->obu_tlayer_id, 2);  // obu_temporal
   avm_wb_write_literal(&wb, obu_header->obu_mlayer_id, 3);  // obu_mlayer
@@ -394,7 +394,7 @@ int main(int argc, const char *argv[]) {
         if (updated_num_streams < 0) {
           fprintf(stderr,
                   "Error: the parameters in multi_stream header OBU do not "
-                  "fullfill the requirements.\n");
+                  "fulfill the requirements.\n");
           return -1;
         } else if (updated_num_streams > num_streams) {
           for (int i = num_streams; i < updated_num_streams; ++i) {

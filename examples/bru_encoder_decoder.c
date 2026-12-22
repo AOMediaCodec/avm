@@ -170,7 +170,7 @@ int main(int argc, char **argv) {
   const char *bitstream = argv[argi++];
   const char *md5_opt = argv[argi++];
   const char *md5_reg = argv[argi++];
-  printf("ouput file bin %s, opt md5 %s, reg md5 %s\n", bitstream, md5_opt,
+  printf("output file bin %s, opt md5 %s, reg md5 %s\n", bitstream, md5_opt,
          md5_reg);
   writer = avm_video_writer_open(bitstream, kContainerIVF, &info);
   if (!writer) die("Failed to open %s for writing.", argv[argi - 1]);

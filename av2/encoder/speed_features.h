@@ -502,6 +502,20 @@ typedef struct PARTITION_SPEED_FEATURES {
   // skip, instead of re-searching them. 0 disables.
   int wet_pass_keep_skip_none_min_side;
 
+  // Fast two-pass search on inter frames: override for the wet-pass re-split
+  // cutoff in pixels (0 disables re-splitting). -1 uses the default
+  // qindex-based schedule.
+  int inter_two_pass_resplit_max_side;
+
+  // Two-pass search: on kept dry-pass skip blocks, the wet pass searches only
+  // the dry pass's reference frames and TIP, with no intra.
+  int wet_pass_reuse_dry_refs_on_skip;
+
+  // Two-pass search: lighter dry-pass mode search on blocks the wet pass
+  // searches again. 1: NEARMV and NEWMV only. 2: also no intra, unless the
+  // enclosing block chose intra.
+  int dry_pass_lite_below_trust;
+
   // Controls two-pass superblock partition search on intra-only/key frames:
   // TWO_PASS_PART_OFF (0), TWO_PASS_PART_CONSERVATIVE (1), or
   // TWO_PASS_PART_FAST (2).
@@ -744,7 +758,7 @@ typedef struct MV_SPEED_FEATURES {
   // Use fast motion vector search algorithms for allowed mv precisions.
   // Subpel mvs can use diamond search. Full pel mvs can use existing
   // fast search algorithms if they are called through
-  // av2_single_motion_search() funtion
+  // av2_single_motion_search() function
   int fast_mv_search;
 } MV_SPEED_FEATURES;
 
@@ -816,6 +830,15 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // 0 means TOP_MOTION_MODE_MODEL_COUNT.
   int full_pool_inter_mode_prune_top;
 
+  // Number of candidates in the motion mode prune pool that get a full
+  // transform search in the fast two-pass dry pass. 0 uses the default (2).
+  int dry_pass_inter_mode_prune_top;
+
+  // Number of candidates in the motion mode prune pool that get a full
+  // transform search in the fast two-pass wet pass when reusing the dry-pass
+  // partition. 0 uses the default (4).
+  int wet_pass_inter_mode_prune_top;
+
   // Prune reference frames.
   // 0 implies no pruning
   // 1 implies prune for extended partition
@@ -851,6 +874,10 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // Number of top MV precisions searched in the dry pass (0: default, 3).
   // Dry pass: top-1 MV precision on non-boosted frames at pyramid level >= 2.
   int dry_pass_mv_prec_from_top;
+
+  // Max reference MV candidates per reference searched in the dry pass
+  // (0: default, 2).
+  int dry_pass_ref_mv_set_cap;
 
   // Leave skip mode to the wet pass: the dry pass of the two-pass partition
   // search does not run rd_pick_skip_mode().
@@ -1090,6 +1117,7 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   //    from the current frame as the other.
   // 2: level 1, and also skip NEAR_NEWMV_OPTFLOW, NEW_NEARMV_OPTFLOW and
   //    JOINT_NEWMV_OPTFLOW (rarely chosen at high speeds).
+  // 3: skip all OPFL modes.
   int prune_opfl;
   // Enable warp inter intra in winner mode.
   int enable_warp_inter_intra_in_winner;
@@ -1200,7 +1228,7 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   // the block has a valid mode.
   // 0: off.
   // 1: never skips single-reference NEWMV.
-  // 2, 3: thresholds from low to high (more candidates skipped).
+  // 2-5: thresholds from low to high (more candidates skipped).
   int inter_cand_gate_level;
 } INTER_MODE_SPEED_FEATURES;
 
@@ -1304,6 +1332,11 @@ typedef struct INTRA_MODE_SPEED_FEATURES {
 
   // Number of top intra mode candidates to keep during model RD pruning.
   int intra_mode_prune_top;
+
+  // Number of top intra mode candidates to keep during model RD pruning on
+  // inter frames in the fast two-pass wet pass when reusing the dry-pass
+  // partition. 0 uses the default (2).
+  int wet_pass_intra_mode_prune_top;
 
   // Number of IntraBC block vector candidates (one per search region and
   // direction) that get a transform RD evaluation, taken in order of their
@@ -1441,7 +1474,7 @@ typedef struct RD_CALC_SPEED_FEATURES {
   bool disable_tcq;
 
   // Whether to compute distortion in the image domain (slower but
-  // more accurate), or in the transform domain (faster but less acurate).
+  // more accurate), or in the transform domain (faster but less accurate).
   // 0: use image domain
   // 1: use transform domain in tx_type search, and use image domain for
   // RD_STATS
@@ -1485,6 +1518,8 @@ typedef struct WINNER_MODE_SPEED_FEATURES {
   //    tx partitions in winner mode
   // 3: same as 2, but intra blocks evaluate only TX_PARTITION_NONE in rough
   //    mode
+  // 4: same as 3, and inter blocks also evaluate only TX_PARTITION_NONE in
+  //    rough mode, deferring allowed tx splits to winner mode
   int disable_multiway_tx_part_in_rough_mode;
 
   // Flag used to control the winner mode processing for use transform
@@ -1517,6 +1552,17 @@ typedef struct LOOP_FILTER_SPEED_FEATURES {
 
   // Disable loop restoration filter
   int disable_lr_filter;
+
+  // Disable loop restoration filter at frame level without changing
+  // sequence-level enable_restoration.
+  // 0: off
+  // 1: on
+  int disable_lr_frame;
+
+  // Disable CCSO search and filtering at frame level.
+  // 0: off
+  // 1: on
+  int disable_ccso_frame;
 
   // Disable loop-filter sub-PU at frame level.
   // 0: off
@@ -1674,9 +1720,9 @@ typedef struct REALTIME_SPEED_FEATURES {
   //       otherwise.
   bool hybrid_intra_pickmode_nonrd;
 
-  // Preserve zero-motion-search secondary and long-term reference candidates
-  // (NEARMV/GLOBALMV on vbp_ref_frame and cyclic-refresh secondary/LTR refs)
-  // and tighten kZeroSad early-termination bounds in non-RD inter mode search:
+  // Preserve zero-motion-search secondary-reference candidates (DRL-0
+  // non-NEWMV on skipped blocks, skipping Hadamard YRD) and tighten kZeroSad
+  // early-termination bounds in non-RD inter mode search:
   // 0: Disabled
   // 1: Enabled
   int nonrd_preserve_sec_ref_zeromv;
@@ -1688,9 +1734,6 @@ typedef struct REALTIME_SPEED_FEATURES {
   // 2: Apply 4:2:0 luma-to-chroma SAD scaling across all camera variance/motion
   //    regimes and populate unchecked U/V RD stats on non-skipped winning inter
   //    modes before intra comparison
-  // 3: Same as 2, but aggregates superblock sensitivity across all active
-  //    references into a single block-uniform decision so every inter candidate
-  //    evaluates the same chroma planes
   int use_color_sensitivity_nonrd;
 
   // Skip NEWMV motion search on stationary or spatially flat screen-content
@@ -1704,6 +1747,13 @@ typedef struct REALTIME_SPEED_FEATURES {
   // transforms of the block. Only used for nonrd partitioning and screen
   // content at speed >= 8.
   bool split_for_chroma_detail;
+
+  // Motion-aware non-RD partition refinement for camera inter frames at
+  // speed >= 8: biases variance-based partitioning away from 16x16->8x8
+  // splits, re-merges <= 32x32 blocks matched by a causal neighbor MV within a
+  // quantizer-scaled skip-floor SSE bound, and on >= 360p selectively splits
+  // coded 32x32 inter blocks with localized 16x16 prediction error.
+  bool motion_part_refine_nonrd;
 
   // Post-pickmode luma TX partition and primary TX type search (with
   // chroma-inherited TX guard) for winning <= 32x32 inter blocks in non-RD
@@ -1793,7 +1843,7 @@ typedef struct FLEXMV_PRECISION_SPEED_FEATURES {
 /*!\endcond */
 
 /*!
- * \brief Top level speed vs quality trade off data struture.
+ * \brief Top level speed vs quality trade off data structure.
  */
 typedef struct SPEED_FEATURES {
   /*!

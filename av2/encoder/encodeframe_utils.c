@@ -225,11 +225,11 @@ void av2_update_state(const AV2_COMP *const cpi, ThreadData *td,
   mi_addr->chroma_ref_info = ctx->chroma_ref_info;
   if (is_warp_mode(mi->motion_mode)) {
     if (!mi->wm_params[0].invalid)
-      assign_warpmv(cm, xd->submi, bsize, &mi_addr->wm_params[0], xd->mi_row,
-                    xd->mi_col, 0);
+      assign_warpmv(cm, bsize, &mi_addr->wm_params[0], xd->mi_row, xd->mi_col,
+                    0);
     if (!mi->wm_params[1].invalid)
-      assign_warpmv(cm, xd->submi, bsize, &mi_addr->wm_params[1], xd->mi_row,
-                    xd->mi_col, 1);
+      assign_warpmv(cm, bsize, &mi_addr->wm_params[1], xd->mi_row, xd->mi_col,
+                    1);
   }
   if (xd->tree_type != CHROMA_PART)
     copy_mbmi_ext_frame_to_mbmi_ext(x->mbmi_ext, &ctx->mbmi_ext_best,
@@ -393,7 +393,7 @@ void av2_update_state(const AV2_COMP *const cpi, ThreadData *td,
             (xd->mb_to_bottom_edge >> (3 + MI_SIZE_LOG2)) + mi_height > y) {
           const int mi_idx =
               get_alloc_mi_idx(mi_params, mi_row + y, mi_col + x_idx);
-          xd->mi[x_idx + y * mis] = &mi_params->mi_alloc[mi_idx];
+          xd->mi[x_idx + y * mis] = get_mi_alloc_entry(mi_params, mi_idx);
           if (xd->tree_type == LUMA_PART) {
             *(xd->mi[x_idx + y * mis]) = *mi_addr;
           } else if (xd->tree_type == CHROMA_PART) {
@@ -841,19 +841,20 @@ void av2_save_context(const MACROBLOCK *x, RD_SEARCH_MACROBLOCK_CONTEXT *ctx,
   }
 }
 
-static void set_partial_sb_partition(const AV2_COMMON *const cm,
-                                     MB_MODE_INFO *mi, int bh_in, int bw_in,
+static void set_partial_sb_partition(const AV2_COMMON *const cm, int mi_row,
+                                     int mi_col, int bh_in, int bw_in,
                                      int mi_rows_remaining,
                                      int mi_cols_remaining, BLOCK_SIZE bsize,
                                      MB_MODE_INFO **mib) {
+  const CommonModeInfoParams *const mi_params = &cm->mi_params;
   int bh = bh_in;
   int r, c;
   for (r = 0; r < cm->mib_size; r += bh) {
     int bw = bw_in;
     for (c = 0; c < cm->mib_size; c += bw) {
-      const int grid_index = get_mi_grid_idx(&cm->mi_params, r, c);
-      const int mi_index = get_alloc_mi_idx(&cm->mi_params, r, c);
-      mib[grid_index] = mi + mi_index;
+      const int grid_index = get_mi_grid_idx(mi_params, r, c);
+      const int mi_index = get_alloc_mi_idx(mi_params, mi_row + r, mi_col + c);
+      mib[grid_index] = get_mi_alloc_entry(mi_params, mi_index);
       mib[grid_index]->sb_type[PLANE_TYPE_Y] =
           mib[grid_index]->sb_type[PLANE_TYPE_UV] = find_partition_size(
               bsize, mi_rows_remaining - r, mi_cols_remaining - c, &bh, &bw);
@@ -873,8 +874,6 @@ void av2_set_fixed_partitioning(AV2_COMP *cpi, const TileInfo *const tile,
   const CommonModeInfoParams *const mi_params = &cm->mi_params;
   const int mi_rows_remaining = tile->mi_row_end - mi_row;
   const int mi_cols_remaining = tile->mi_col_end - mi_col;
-  MB_MODE_INFO *const mi_upper_left =
-      mi_params->mi_alloc + get_alloc_mi_idx(mi_params, mi_row, mi_col);
   int bh = mi_size_high[bsize];
   int bw = mi_size_wide[bsize];
 
@@ -888,15 +887,16 @@ void av2_set_fixed_partitioning(AV2_COMP *cpi, const TileInfo *const tile,
     for (int block_row = 0; block_row < cm->mib_size; block_row += bh) {
       for (int block_col = 0; block_col < cm->mib_size; block_col += bw) {
         const int grid_index = get_mi_grid_idx(mi_params, block_row, block_col);
-        const int mi_index = get_alloc_mi_idx(mi_params, block_row, block_col);
-        mib[grid_index] = mi_upper_left + mi_index;
+        const int mi_index =
+            get_alloc_mi_idx(mi_params, mi_row + block_row, mi_col + block_col);
+        mib[grid_index] = get_mi_alloc_entry(mi_params, mi_index);
         mib[grid_index]->sb_type[PLANE_TYPE_Y] = bsize;
         mib[grid_index]->sb_type[PLANE_TYPE_UV] = bsize;
       }
     }
   } else {
     // Else this is a partial SB.
-    set_partial_sb_partition(cm, mi_upper_left, bh, bw, mi_rows_remaining,
+    set_partial_sb_partition(cm, mi_row, mi_col, bh, bw, mi_rows_remaining,
                              mi_cols_remaining, bsize, mib);
   }
 }
@@ -1199,15 +1199,15 @@ void av2_reset_mbmi(const CommonModeInfoParams *const mi_params,
         get_alloc_mi_idx(mi_params, mi_row + cur_mi_row, mi_col);
     memset(&mi_params->mi_grid_base[mi_grid_idx], 0,
            sb_size_mi * sizeof(*mi_params->mi_grid_base));
-    memset(&mi_params->tx_type_map[mi_grid_idx], 0,
-           sb_size_mi * sizeof(*mi_params->tx_type_map));
-    memset(&mi_params->submi_grid_base[mi_grid_idx], 0,
-           sb_size_mi * sizeof(*mi_params->submi_grid_base));
-    memset(&mi_params->cctx_type_map[mi_grid_idx], 0,
-           sb_size_mi * sizeof(*mi_params->cctx_type_map));
     if (cur_mi_row % mi_alloc_size_1d == 0) {
-      memset(&mi_params->mi_alloc[alloc_mi_idx], 0,
-             sb_size_alloc_mi * sizeof(*mi_params->mi_alloc));
+      if (mi_params->mi_alloc_gen_id != 0) {
+        assert(mi_params->mi_alloc_gen != NULL);
+        memset(&mi_params->mi_alloc_gen[alloc_mi_idx], 0,
+               sb_size_alloc_mi * sizeof(*mi_params->mi_alloc_gen));
+      } else {
+        memset(&mi_params->mi_alloc[alloc_mi_idx], 0,
+               sb_size_alloc_mi * sizeof(*mi_params->mi_alloc));
+      }
       memset(&mi_params->mi_alloc_sub[alloc_mi_idx], 0,
              sb_size_alloc_mi * sizeof(*mi_params->mi_alloc_sub));
     }
@@ -1242,7 +1242,7 @@ void av2_backup_sb_state(SB_FIRST_PASS_STATS *sb_fp_stats, const AV2_COMP *cpi,
 
   const int alloc_mi_idx = get_alloc_mi_idx(&cm->mi_params, mi_row, mi_col);
   sb_fp_stats->current_qindex =
-      cm->mi_params.mi_alloc[alloc_mi_idx].current_qindex;
+      get_mi_alloc_entry(&cm->mi_params, alloc_mi_idx)->current_qindex;
   sb_fp_stats->ref_mv_bank = td->mb.e_mbd.ref_mv_bank;
   sb_fp_stats->warp_param_bank = td->mb.e_mbd.warp_param_bank;
   sb_fp_stats->min_partition_size = x->sb_enc.min_partition_size;
@@ -1273,7 +1273,7 @@ void av2_restore_sb_state(const SB_FIRST_PASS_STATS *sb_fp_stats, AV2_COMP *cpi,
          sizeof(sb_fp_stats->thresh_freq_fact));
 
   const int alloc_mi_idx = get_alloc_mi_idx(&cm->mi_params, mi_row, mi_col);
-  cm->mi_params.mi_alloc[alloc_mi_idx].current_qindex =
+  get_mi_alloc_entry(&cm->mi_params, alloc_mi_idx)->current_qindex =
       sb_fp_stats->current_qindex;
   x->e_mbd.ref_mv_bank = sb_fp_stats->ref_mv_bank;
   x->e_mbd.warp_param_bank = sb_fp_stats->warp_param_bank;

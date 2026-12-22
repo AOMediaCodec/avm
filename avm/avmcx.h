@@ -270,7 +270,7 @@ enum avme_enc_control_id {
    * the feature is off, i.e., no golden frame boost in CBR mode and
    * average bitrate target is used.
    *
-   * For example, to allow 100% more bits, i.e, 2X, in a golden frame
+   * For example, to allow 100% more bits, i.e., 2X, in a golden frame
    * than average frame, set this to 100.
    */
   AV2E_SET_GF_CBR_BOOST_PCT = 29,
@@ -695,7 +695,7 @@ enum avme_enc_control_id {
   /*!\brief Codec control function to set min partition size, int parameter
    *
    * min_partition_size is applied to both width and height of the partition.
-   * i.e, both width and height of a partition can not be smaller than
+   * i.e., both width and height of a partition can not be smaller than
    * the min_partition_size, except the partition at the picture boundary.
    *
    * Valid values: [4, 8, 16, 32, 64, 128]. The default value is 4 for
@@ -706,7 +706,7 @@ enum avme_enc_control_id {
   /*!\brief Codec control function to set max partition size, int parameter
    *
    * max_partition_size is applied to both width and height of the partition.
-   * i.e, both width and height of a partition can not be larger than
+   * i.e., both width and height of a partition can not be larger than
    * the max_partition_size.
    *
    * Valid values:[4, 8, 16, 32, 64, 128] The default value is 128 for
@@ -1166,7 +1166,7 @@ enum avme_enc_control_id {
   /*!\brief Control to set leaf node frames to be show existing frames with
    * derive_order_hint = 0
    *
-   * \note This is only used in show exsiting frame with order hint signalled
+   * \note This is only used in show existing frame with order hint signalled
    * test
    */
   AV2E_SET_SEF_WITH_ORDER_HINT_TEST = 175,

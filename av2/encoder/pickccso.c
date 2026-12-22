@@ -201,7 +201,7 @@ static void ccso_derive_src_info(const AV2_COMMON *cm, CcsoCtx *ctx,
                                  blk_size_y >> (MI_SIZE_LOG2 - y_uv_vscale))) {
         continue;
       }
-      // reset begining of FSU
+      // reset beginning of FSU
       const uint16_t *src_y_unit = src_y;
       uint8_t *src_unit_0 = src_cls0;
       uint8_t *src_unit_1 = src_cls1;
@@ -1117,11 +1117,15 @@ static uint64_t ccso_run_rows(const AV2_COMMON *cm, CcsoCtx *ctx,
 
   // The hooks never fail and raise no errors (the passes only read the
   // frame and write their own rows), so the result needs no check.
-  const int ok =
-      av2_run_workers(ctx->workers, num_workers, ccso_row_worker_hook, NULL,
-                      jobs, sizeof(jobs[0]));
-  assert(ok);
-  (void)ok;
+  if (num_workers > 1) {
+    const int ok =
+        av2_run_workers(ctx->workers, num_workers, ccso_row_worker_hook, NULL,
+                        jobs, sizeof(jobs[0]));
+    assert(ok);
+    (void)ok;
+  } else {
+    ccso_process_rows(&jobs[0]);
+  }
 
   // Sum the distortions of the jobs in row order. The sum of integers does
   // not depend on the split.

@@ -685,7 +685,7 @@ void avm_band_detection_close(Av2BandDetectInfo *const dbi) {
 
 /*!\brief Assess banding via CAMBI
  *
- * Searches for presence of banding computing CAMBI on refernce and distorted
+ * Searches for presence of banding computing CAMBI on reference and distorted
  *
  * \param[in]      frame        Compressed frame buffer
  * \param[in]      ref          Source frame buffer

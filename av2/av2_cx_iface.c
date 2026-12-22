@@ -466,7 +466,7 @@ static struct av2_extracfg default_extra_cfg = {
   2,    // enable optical flow MV search (screen content only [default])
   1,    // enable block adaptive weighted prediction (BAWP)
   1,    // enable compound weighted prediction (CWP)
-  1,    // eanble implicit masked blending
+  1,    // enable implicit masked blending
   1,    // enable forward skip coding
   1,    // enable idtx intra for fsc is disabled case
   1,    // enable intra secondary transform
@@ -687,7 +687,7 @@ static struct av2_extracfg default_extra_cfg_rt = {
   .enable_flip_idtx = 1,
   .max_reference_frames = 3,
   .enable_reduced_reference_set = 1,
-  .explicit_ref_frame_map = 1,
+  .explicit_ref_frame_map = 0,
   .add_sef_for_hidden_frames = 0,
   .monotonic_output_order = 0,
   .enable_ref_frame_mvs = 0,
@@ -1584,6 +1584,9 @@ static avm_codec_err_t set_encoder_config(AV2EncoderConfig *oxcf,
 
   const int is_vbr = cfg->rc_end_usage == AVM_VBR;
   oxcf->profile = cfg->g_profile;
+#if !CONFIG_MULTITHREAD
+  if (cfg->g_threads > 1) cfg->g_threads = 1;
+#endif  // !CONFIG_MULTITHREAD
   oxcf->max_threads = (int)cfg->g_threads;
   switch (cfg->g_usage) {
     case AVM_USAGE_REALTIME: oxcf->mode = REALTIME; break;
@@ -5529,7 +5532,7 @@ static const avm_codec_enc_cfg_t encoder_usage_cfg[] = {
           .enable_ref_frame_mvs = 0,
           .reduced_ref_frame_mvs_mode = 0,
           .enable_reduced_reference_set = 1,
-          .explicit_ref_frame_map = 1,
+          .explicit_ref_frame_map = 0,
           .add_sef_for_hidden_frames = 0,
           .monotonic_output_order = 0,
           .reduced_tx_type_set = 0,

@@ -81,12 +81,13 @@ static INLINE void set_sb_size(AV2_COMMON *cm, BLOCK_SIZE sb_size) {
 static AVM_INLINE void enc_free_mi(CommonModeInfoParams *mi_params) {
   avm_free(mi_params->mi_alloc);
   mi_params->mi_alloc = NULL;
+  avm_free(mi_params->mi_alloc_gen);
+  mi_params->mi_alloc_gen = NULL;
+  mi_params->mi_alloc_gen_id = 0;
   avm_free(mi_params->mi_grid_base);
   mi_params->mi_grid_base = NULL;
   avm_free(mi_params->mi_alloc_sub);
   mi_params->mi_alloc_sub = NULL;
-  avm_free(mi_params->submi_grid_base);
-  mi_params->submi_grid_base = NULL;
   mi_params->mi_alloc_size = 0;
   mi_params->mi_grid_size = 0;
   avm_free(mi_params->tx_type_map);
@@ -138,20 +139,17 @@ static AVM_INLINE void stat_stage_set_mb_mi(CommonModeInfoParams *mi_params,
 }
 
 static AVM_INLINE void enc_setup_mi(CommonModeInfoParams *mi_params) {
-  const int aligned_mi_rows = calc_mi_size(mi_params->mi_rows);
-  const int mi_grid_size = mi_params->mi_stride * aligned_mi_rows;
-  const int alloc_size_1d = mi_size_wide[mi_params->mi_alloc_bsize];
-  const int alloc_mi_size =
-      mi_params->mi_alloc_stride * (aligned_mi_rows / alloc_size_1d);
-  assert(alloc_mi_size <= mi_params->mi_alloc_size);
-  memset(mi_params->mi_alloc, 0, alloc_mi_size * sizeof(*mi_params->mi_alloc));
-  memset(mi_params->mi_grid_base, 0,
-         mi_grid_size * sizeof(*mi_params->mi_grid_base));
-  memset(mi_params->tx_type_map, 0,
-         mi_grid_size * sizeof(*mi_params->tx_type_map));
-  memset(mi_params->cctx_type_map, 0,
-         mi_grid_size * sizeof(*mi_params->cctx_type_map));
+  assert(mi_params->mi_alloc_gen != NULL);
+  if (mi_params->mi_alloc_gen_id == UINT16_MAX) {
+    memset(mi_params->mi_alloc_gen, 0,
+           mi_params->mi_alloc_size * sizeof(*mi_params->mi_alloc_gen));
+    mi_params->mi_alloc_gen_id = 1;
+  } else {
+    ++mi_params->mi_alloc_gen_id;
+  }
+#ifndef NDEBUG
   av2_reset_txk_skip_array_using_mi_params(mi_params);
+#endif  // NDEBUG
 }
 
 static AVM_INLINE void init_buffer_indices(
@@ -1179,7 +1177,8 @@ static AVM_INLINE void av2_set_tile_info(AV2_COMMON *const cm,
 
   // configure tile rows
   if (tiles->uniform_spacing) {
-    // add BRU conditon here, not affect the result but make the code consistant
+    // add BRU condition here, not affect the result but make the code
+    // consistent
     if (!cm->bru.enabled || !cm->bru.frame_inactive_flag) {
       tiles->log2_rows = AVMMAX(tile_cfg->tile_rows, tiles->min_log2_rows);
       tiles->log2_rows = AVMMIN(tiles->log2_rows, tiles->max_log2_rows);

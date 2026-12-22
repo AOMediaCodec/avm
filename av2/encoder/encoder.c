@@ -1626,6 +1626,7 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
   // (sf->inter_sf.prune_bawp_by_gop_usage).
   cpi->bawp_gop_usage[0] = -1.0;
   cpi->bawp_gop_usage[1] = -1.0;
+  cpi->rd.r0_gf_index = -1;
 
   // The jmp_buf is valid only for the duration of the function that calls
   // setjmp(). Therefore, this function must reset the 'setjmp' field to 0
@@ -3277,8 +3278,19 @@ static void gdf_run_jobs(AV2_COMP *cpi, GdfStripeBuf *bufs, int num_bufs,
   // With BRU the filter can raise errors, so it must run on one thread.
   assert(num_bufs <= 1 || !cpi->oxcf.tool_cfg.enable_bru);
   const int num_workers = AVMMIN(num_bufs, queue.num_jobs);
-  const int ok = av2_run_workers(cpi->mt_info.workers, num_workers,
-                                 gdf_job_worker, &queue, bufs, sizeof(*bufs));
+  int ok = 1;
+  if (num_workers > 1) {
+    ok = av2_run_workers(cpi->mt_info.workers, num_workers, gdf_job_worker,
+                         &queue, bufs, sizeof(*bufs));
+  } else {
+    for (int i = 0; i < queue.num_jobs; ++i) {
+      if (errors) {
+        gdf_search_job(cpi, bufs, rows, &queue.jobs[i], errors);
+      } else {
+        gdf_filter_job(cm, bufs, rows, &queue.jobs[i]);
+      }
+    }
+  }
 #if CONFIG_MULTITHREAD
   pthread_mutex_destroy(&queue.mutex);
 #endif
@@ -3520,7 +3532,7 @@ static GdfStripeBuf *get_gdf_stripe_bufs(AV2_COMP *cpi, int num_bufs) {
 }
 
 /*!\brief Function to perform rate-distortion optimization for GDF
- *        and then apply the selected GDF parameteres to filter the current
+ *        and then apply the selected GDF parameters to filter the current
  * frame
  */
 void gdf_optimize_frame(AV2_COMP *cpi, AV2_COMMON *cm) {
@@ -3573,9 +3585,12 @@ static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
                                    MACROBLOCKD *xd, int use_restoration,
                                    int use_cdef, int use_gdf) {
   uint16_t *ext_rec_y = NULL;
-  const int use_ccso =
-      !cm->features.coded_lossless && !cm->bru.frame_inactive_flag &&
-      !cm->bridge_frame_info.is_bridge_frame && cm->seq_params.enable_ccso;
+  const int skip_frame_ccso = !cm->seq_params.single_picture_header_flag &&
+                              cpi->sf.lpf_sf.disable_ccso_frame;
+  const int use_ccso = !cm->features.coded_lossless &&
+                       !cm->bru.frame_inactive_flag &&
+                       !cm->bridge_frame_info.is_bridge_frame &&
+                       cm->seq_params.enable_ccso && !skip_frame_ccso;
   const int num_planes = av2_num_planes(cm);
 
   av2_setup_dst_planes(xd->plane, &cm->cur_frame->buf, 0, 0, 0, num_planes,
@@ -3659,14 +3674,6 @@ static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
 #endif
   } else {
     cm->cdef_info.cdef_frame_enable = 0;
-    // if not use ccso, need to init
-    cm->ccso_info.ccso_frame_flag = false;
-    for (int plane = AVM_PLANE_Y; plane < num_planes; ++plane) {
-      cm->cur_frame->ccso_info.ccso_enable[plane] = false;
-      cm->ccso_info.ccso_enable[plane] = false;
-      cm->ccso_info.sb_reuse_ccso[plane] = false;
-      cm->ccso_info.reuse_ccso[plane] = false;
-    }
   }
 
   if (use_ccso) {
@@ -3720,10 +3727,21 @@ static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
                         ccso_num_workers, ext_rec_y, &mt_info->ccso_sync);
     else
       ccso_frame(&cm->cur_frame->buf, cm, xd, ext_rec_y);
-#if CONFIG_MISMATCH_DEBUG
-    mismatch_record_frame(&cm->cur_frame->buf, num_planes, 2);
-#endif
+  } else {
+    cm->ccso_info.ccso_frame_flag = false;
+    for (int plane = AVM_PLANE_Y; plane < num_planes; ++plane) {
+      cm->cur_frame->ccso_info.ccso_enable[plane] = false;
+      cm->ccso_info.ccso_enable[plane] = false;
+      cm->ccso_info.sb_reuse_ccso[plane] = false;
+      cm->ccso_info.reuse_ccso[plane] = false;
+    }
   }
+#if CONFIG_MISMATCH_DEBUG
+  if (!cm->features.coded_lossless && !cm->bru.frame_inactive_flag &&
+      !cm->bridge_frame_info.is_bridge_frame) {
+    mismatch_record_frame(&cm->cur_frame->buf, num_planes, 2);
+  }
+#endif
 
   if (use_gdf) {
     gdf_copy_guided_frame(cm);
@@ -3755,9 +3773,11 @@ static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
     mismatch_record_frame(&cm->cur_frame->buf, num_planes, 3);
 #endif
   } else {
-    cm->rst_info[0].frame_restoration_type = RESTORE_NONE;
-    cm->rst_info[1].frame_restoration_type = RESTORE_NONE;
-    cm->rst_info[2].frame_restoration_type = RESTORE_NONE;
+    for (int plane = 0; plane < MAX_MB_PLANE; ++plane) {
+      cm->rst_info[plane].frame_restoration_type = RESTORE_NONE;
+      cm->rst_info[plane].frame_filters_on = 0;
+      cm->rst_info[plane].temporal_pred_flag = 0;
+    }
   }
 
   if (use_gdf) {
@@ -3873,9 +3893,12 @@ static void loopfilter_frame(AV2_COMP *cpi, AV2_COMMON *cm) {
   const int use_gdf =
       cm->seq_params.enable_gdf && !cm->bru.frame_inactive_flag &&
       !cm->bridge_frame_info.is_bridge_frame && !cm->features.all_lossless;
-  const int use_restoration =
-      cm->seq_params.enable_restoration && !cm->bru.frame_inactive_flag &&
-      !cm->bridge_frame_info.is_bridge_frame && !cm->features.all_lossless;
+  const int skip_frame_lr = !cm->seq_params.single_picture_header_flag &&
+                            cpi->sf.lpf_sf.disable_lr_frame;
+  const int use_restoration = cm->seq_params.enable_restoration &&
+                              !cm->bru.frame_inactive_flag &&
+                              !cm->bridge_frame_info.is_bridge_frame &&
+                              !cm->features.all_lossless && !skip_frame_lr;
 
   struct loopfilter *lf = &cm->lf;
 
@@ -4547,12 +4570,6 @@ static int encode_with_recode_loop(AV2_COMP *cpi, size_t *size, uint8_t *dest) {
       recode_loop_update_q(cpi, &loop, &q, &q_low, &q_high, top_index,
                            bottom_index, &undershoot_seen, &overshoot_seen,
                            &low_cr_seen, loop_count);
-    }
-
-    // Special case for overlay frame.
-    if (loop && rc->is_src_frame_alt_ref &&
-        rc->projected_frame_size < rc->max_frame_bandwidth) {
-      loop = 0;
     }
 
     if (loop) {
@@ -6693,7 +6710,7 @@ void enc_bru_swap_ref(AV2_COMMON *const cm) {
             break;
           }
         }
-        // happend in encoder only, decoder do not know bru.ref_order yet
+        // happened in encoder only, decoder do not know bru.ref_order yet
         if (cm->bru.update_ref_idx == -1 && scores != NULL) {
           const int max_ranked = AVMMIN(cm->bru.ref_n_ranked, REF_FRAMES);
           for (int i = num_past_refs; i < max_ranked; i++) {
