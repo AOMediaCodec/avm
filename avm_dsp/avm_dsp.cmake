@@ -237,6 +237,9 @@ if(CONFIG_AV2_ENCODER)
     "${AVM_ROOT}/avm_dsp/x86/blk_sse_sum_avx2.c"
     "${AVM_ROOT}/avm_dsp/x86/sum_squares_avx2.c")
 
+  list(APPEND AVM_DSP_ENCODER_INTRIN_AVX512
+       "${AVM_ROOT}/avm_dsp/x86/sad_highbd_avx512.c")
+
   list(
     APPEND
     AVM_DSP_ENCODER_INTRIN_SSSE3
