@@ -1344,7 +1344,7 @@ int av2_temporal_filter(AV2_COMP *cpi, const int filter_frame_lookahead_idx,
   int filter_frame_idx = -1;
   double noise_levels[MAX_MB_PLANE] = { 0 };
   YV12_BUFFER_CONFIG *resized_center_buf =
-      use_resized_tf ? &cpi->resize_dyn_tf_bufs[MAX_LAG_BUFFERS - 1] : NULL;
+      use_resized_tf ? &cpi->resize_dyn.tf_bufs[MAX_LAG_BUFFERS - 1] : NULL;
   const double adjust_noise_scale =
       !use_resized_tf
           ? 1.0
@@ -1372,7 +1372,7 @@ int av2_temporal_filter(AV2_COMP *cpi, const int filter_frame_lookahead_idx,
         continue;
       }
       if (avm_realloc_frame_buffer(
-              &cpi->resize_dyn_tf_bufs[f], tf_w, tf_h,
+              &cpi->resize_dyn.tf_bufs[f], tf_w, tf_h,
               cm->seq_params.subsampling_x, cm->seq_params.subsampling_y,
               cpi->oxcf.border_in_pixels, cm->features.byte_alignment, NULL,
               NULL, NULL, false)) {
@@ -1380,8 +1380,8 @@ int av2_temporal_filter(AV2_COMP *cpi, const int filter_frame_lookahead_idx,
                            "Failed to allocate resized TF buffer");
       }
       av2_resize_and_extend_frame_nonnormative(
-          frames[f], &cpi->resize_dyn_tf_bufs[f], bd, num_planes);
-      frames[f] = &cpi->resize_dyn_tf_bufs[f];
+          frames[f], &cpi->resize_dyn.tf_bufs[f], bd, num_planes);
+      frames[f] = &cpi->resize_dyn.tf_bufs[f];
     }
   }
 

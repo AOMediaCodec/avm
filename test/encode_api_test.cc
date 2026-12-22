@@ -435,6 +435,7 @@ size_t EncodeHighbdBlockNoiseFrame(avm_bit_depth_t bit_depth, int qp) {
   EXPECT_EQ(AVM_CODEC_OK,
             avm_codec_enc_config_default(iface, &cfg, AVM_USAGE_GOOD_QUALITY));
   cfg.rc_end_usage = AVM_Q;
+  if (qp < cfg.rc_min_quantizer) cfg.rc_min_quantizer = qp;
   cfg.g_profile = MAIN_420_10_IP0;
 #if CONFIG_12BIT_PROFILE
   if (bit_depth == AVM_BITS_12) cfg.g_profile = MAIN_444C_12_IP2;
@@ -488,6 +489,17 @@ TEST(EncodeAPI, HighbdDeltaQReachesMaxQindex12Bit) {
       << "qp158 " << bytes_158 << " B, qp255 " << bytes_255 << " B";
 }
 #endif  // CONFIG_12BIT_PROFILE
+
+// High-bit-depth lossless (qindex 0) and negative qp values have
+// base_qindex < (bit_depth - 8) * MAXQ_OFFSET. Verify encoding succeeds
+// without tripping 8-bit-equivalent qindex assertions.
+TEST(EncodeAPI, HighbdLosslessAndNegativeQp) {
+  EXPECT_GT(EncodeHighbdBlockNoiseFrame(AVM_BITS_10, -48), 0u);
+  EXPECT_GT(EncodeHighbdBlockNoiseFrame(AVM_BITS_10, -10), 0u);
+#if CONFIG_12BIT_PROFILE
+  EXPECT_GT(EncodeHighbdBlockNoiseFrame(AVM_BITS_12, -96), 0u);
+#endif  // CONFIG_12BIT_PROFILE
+}
 
 TEST(EncodeAPI, KeyFlagWithKeyframeFiltering) {
   constexpr unsigned int kWidth = 64;
@@ -1270,6 +1282,18 @@ TEST(EncodeAPI, DryPassSuperblockRecodeNoAbort) {
   EXPECT_EQ(avm_codec_destroy(&dec), AVM_CODEC_OK);
 #endif
   EXPECT_EQ(avm_codec_destroy(&enc), AVM_CODEC_OK);
+}
+
+TEST(EncodeAPI, ZeroFrameFlushMultiThread) {
+  avm_codec_iface_t *iface = avm_codec_av2_cx();
+  avm_codec_enc_cfg_t cfg;
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_enc_config_default(iface, &cfg, 0));
+  cfg.g_threads = 2;
+  avm_codec_ctx_t enc;
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_enc_init(&enc, iface, &cfg, 0));
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AV2E_SET_TILE_COLUMNS, 1));
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_encode(&enc, nullptr, 0, 0, 0));
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_destroy(&enc));
 }
 
 }  // namespace

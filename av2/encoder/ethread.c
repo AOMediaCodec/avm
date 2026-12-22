@@ -1003,6 +1003,7 @@ static AVM_INLINE void prepare_enc_workers(AV2_COMP *cpi, AVxWorkerHook hook,
     if (thread_data->td->sb_size != cpi->common.sb_size) {
       av2_free_sms_tree(thread_data->td);
       av2_setup_sms_tree(cpi, thread_data->td);
+      thread_data->td->sb_size = cpi->common.sb_size;
     }
 
     if (i > 0) {

@@ -1112,37 +1112,7 @@ static void init_config(struct AV2_COMP *cpi, AV2EncoderConfig *oxcf) {
   cpi->resize_scale_denom = SCALE_NUMERATOR;
   cpi->resize_scale_denom_v = SCALE_NUMERATOR;
   cpi->resize_subgop_denom = 0;
-  cpi->resize_dyn_gf_ready = 0;
-  cpi->resize_dyn_prev_denom = 0;
-  cpi->resize_dyn_prev_aniso_h = 0;
-  cpi->resize_dyn_prev_aniso_v = 0;
-  cpi->resize_dyn_have_ema_mc = 0;
-  cpi->resize_dyn_have_ema_dist = 0;
-  cpi->resize_dyn_causal_hold = 0;
-  cpi->resize_dyn_gop_coscaled = 0;
-  cpi->resize_dyn_is_screen_content = 0;
-  cpi->kf_resize_dyn_is_sc = 0;
-  cpi->resize_dyn_base_qindex = 0;
-  cpi->resize_dyn_gf_mc_acr = -1.0;
-  cpi->resize_dyn_causal_boost_qindex = 0;
-  cpi->resize_dyn_causal_leaf_qindex = 0;
-  cpi->resize_dyn_ema_p50 = 0.0;
-  cpi->resize_dyn_ema_p50_nz = 0.0;
-  cpi->resize_dyn_ema_nz = 0.0;
-  cpi->resize_dyn_ema_acr = 0.0;
-  memset(cpi->resize_dyn_ema_dist, 0, sizeof(cpi->resize_dyn_ema_dist));
-  memset(cpi->resize_dyn_ema_ac, 0, sizeof(cpi->resize_dyn_ema_ac));
-  cpi->resize_dyn_downscaled_buf = NULL;
-  cpi->resize_dyn_upscaled_y = NULL;
-  cpi->resize_dyn_upscaled_uv = NULL;
-  cpi->resize_dyn_scratch_pels = 0;
-  cpi->resize_dyn_sharp_mse = NULL;
-  cpi->resize_dyn_sharp_ac = NULL;
-  cpi->resize_dyn_sharp_blocks = 0;
-  cpi->resize_dyn_kf_predecided = 0;
-  cpi->resize_dyn_kf_denom = SCALE_NUMERATOR;
-  cpi->resize_dyn_kf_denom_v = SCALE_NUMERATOR;
-  memset(cpi->resize_dyn_tf_bufs, 0, sizeof(cpi->resize_dyn_tf_bufs));
+  av2_init_resize_dyn_state(&cpi->resize_dyn);
 
   // Setup identity scale factor
   av2_setup_scale_factors_for_frame(&cm->sf_identity, 1, 1, 1, 1);
@@ -1654,7 +1624,9 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
   av2_zero(*cpi);
   // Unknown until the first level-1 or level-2 frame is coded
   // (sf->inter_sf.prune_bawp_by_gop_usage).
-  cpi->bawp_gop_usage[0] = cpi->bawp_gop_usage[1] = -1.0;
+  cpi->bawp_gop_usage[0] = -1.0;
+  cpi->bawp_gop_usage[1] = -1.0;
+  cpi->rd.r0_gf_index = -1;
 
   // The jmp_buf is valid only for the duration of the function that calls
   // setjmp(). Therefore, this function must reset the 'setjmp' field to 0
@@ -1765,10 +1737,9 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
   }
 
   if (cpi->b_calculate_consistency) {
-    CHECK_MEM_ERROR(
-        cm, cpi->ssim_vars,
-        avm_malloc(sizeof(*cpi->ssim_vars) * 4 * cpi->common.mi_params.mi_rows *
-                   cpi->common.mi_params.mi_cols));
+    CHECK_MEM_ERROR(cm, cpi->ssim_vars,
+                    avm_malloc(sizeof(*cpi->ssim_vars) * 4 *
+                               mi_params->mi_rows * mi_params->mi_cols));
     cpi->worst_consistency = 100.0;
   }
 #endif
@@ -1797,10 +1768,10 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
       const size_t packet_sz = sizeof(FIRSTPASS_STATS);
       const int packets = (int)(oxcf->twopass_stats_in.sz / packet_sz);
 
-      cpi->twopass.stats_buf_ctx->stats_in_start = oxcf->twopass_stats_in.buf;
-      cpi->twopass.stats_in = cpi->twopass.stats_buf_ctx->stats_in_start;
-      cpi->twopass.stats_buf_ctx->stats_in_end =
-          &cpi->twopass.stats_buf_ctx->stats_in_start[packets - 1];
+      twopass->stats_buf_ctx->stats_in_start = oxcf->twopass_stats_in.buf;
+      twopass->stats_in = twopass->stats_buf_ctx->stats_in_start;
+      twopass->stats_buf_ctx->stats_in_end =
+          &twopass->stats_buf_ctx->stats_in_start[packets - 1];
       av2_init_second_pass(cpi);
     } else {
       av2_init_single_pass_lap(cpi);
@@ -1919,6 +1890,7 @@ static AVM_INLINE void free_thread_data(AV2_COMP *cpi) {
   AV2_COMMON *cm = &cpi->common;
   for (int t = 0; t < mt_info->num_workers; ++t) {
     EncWorkerData *const thread_data = &mt_info->tile_thr_data[t];
+    if (thread_data->td == NULL) continue;
     avm_free(thread_data->td->tctx);
     if (t == 0) continue;
     avm_free(thread_data->td->palette_buffer);
@@ -2540,7 +2512,7 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
     cpi->is_screen_content_type = features->allow_screen_content_tools
                                       ? SCC_FRAME_STRONG
                                       : SCC_FRAME_NONE;
-    cpi->resize_dyn_is_screen_content =
+    cpi->resize_dyn.is_screen_content =
         (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN) || (force_sc == 1);
     return features->allow_screen_content_tools ? GOP_SCC_STRONG : GOP_SCC_NONE;
   }
@@ -2548,7 +2520,7 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
   if (force_sc == 0) {
     features->allow_screen_content_tools = features->allow_intrabc = 0;
     cpi->is_screen_content_type = SCC_FRAME_NONE;
-    cpi->resize_dyn_is_screen_content =
+    cpi->resize_dyn.is_screen_content =
         is_dynamic_resize_mode(cpi->oxcf.resize_cfg.resize_mode)
             ? av2_is_unfiltered_source_resize_dyn_sc(cpi)
             : (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN);
@@ -2560,7 +2532,7 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
         cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN;
     cpi->is_screen_content_type =
         is_screen_tune ? SCC_FRAME_STRONG : SCC_FRAME_WEAK;
-    cpi->resize_dyn_is_screen_content = 1;
+    cpi->resize_dyn.is_screen_content = 1;
     return is_screen_tune ? GOP_SCC_STRONG : GOP_SCC_WEAK_NO_PAL;
   }
   // Estimate if the source frame is screen content, based on the portion of
@@ -2653,7 +2625,7 @@ GopSccLevel av2_set_screen_content_options(AV2_COMP *cpi,
   // Flag sharp low-color screen/UI/voxel content (> 1/128 ~= 0.78% of frame
   // area with 2..4 colors and 8-bit per-pixel variance >= 8) so
   // RESIZE_DYNAMIC keeps native resolution.
-  cpi->resize_dyn_is_screen_content =
+  cpi->resize_dyn.is_screen_content =
       (int64_t)num_sharp_blks * blk_area * 128 > area;
 
   // Penalize counts by 1/16 of textured (> 40-color) blocks so camera sequences
@@ -3602,9 +3574,12 @@ static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
                                    MACROBLOCKD *xd, int use_restoration,
                                    int use_cdef, int use_gdf) {
   uint16_t *ext_rec_y = NULL;
-  const int use_ccso =
-      !cm->features.coded_lossless && !cm->bru.frame_inactive_flag &&
-      !cm->bridge_frame_info.is_bridge_frame && cm->seq_params.enable_ccso;
+  const int skip_frame_ccso = !cm->seq_params.single_picture_header_flag &&
+                              cpi->sf.lpf_sf.disable_ccso_frame;
+  const int use_ccso = !cm->features.coded_lossless &&
+                       !cm->bru.frame_inactive_flag &&
+                       !cm->bridge_frame_info.is_bridge_frame &&
+                       cm->seq_params.enable_ccso && !skip_frame_ccso;
   const int num_planes = av2_num_planes(cm);
 
   av2_setup_dst_planes(xd->plane, &cm->cur_frame->buf, 0, 0, 0, num_planes,
@@ -3688,14 +3663,6 @@ static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
 #endif
   } else {
     cm->cdef_info.cdef_frame_enable = 0;
-    // if not use ccso, need to init
-    cm->ccso_info.ccso_frame_flag = false;
-    for (int plane = AVM_PLANE_Y; plane < num_planes; ++plane) {
-      cm->cur_frame->ccso_info.ccso_enable[plane] = false;
-      cm->ccso_info.ccso_enable[plane] = false;
-      cm->ccso_info.sb_reuse_ccso[plane] = false;
-      cm->ccso_info.reuse_ccso[plane] = false;
-    }
   }
 
   if (use_ccso) {
@@ -3749,10 +3716,21 @@ static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
                         ccso_num_workers, ext_rec_y, &mt_info->ccso_sync);
     else
       ccso_frame(&cm->cur_frame->buf, cm, xd, ext_rec_y);
-#if CONFIG_MISMATCH_DEBUG
-    mismatch_record_frame(&cm->cur_frame->buf, num_planes, 2);
-#endif
+  } else {
+    cm->ccso_info.ccso_frame_flag = false;
+    for (int plane = AVM_PLANE_Y; plane < num_planes; ++plane) {
+      cm->cur_frame->ccso_info.ccso_enable[plane] = false;
+      cm->ccso_info.ccso_enable[plane] = false;
+      cm->ccso_info.sb_reuse_ccso[plane] = false;
+      cm->ccso_info.reuse_ccso[plane] = false;
+    }
   }
+#if CONFIG_MISMATCH_DEBUG
+  if (!cm->features.coded_lossless && !cm->bru.frame_inactive_flag &&
+      !cm->bridge_frame_info.is_bridge_frame) {
+    mismatch_record_frame(&cm->cur_frame->buf, num_planes, 2);
+  }
+#endif
 
   if (use_gdf) {
     gdf_copy_guided_frame(cm);
@@ -3784,9 +3762,11 @@ static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
     mismatch_record_frame(&cm->cur_frame->buf, num_planes, 3);
 #endif
   } else {
-    cm->rst_info[0].frame_restoration_type = RESTORE_NONE;
-    cm->rst_info[1].frame_restoration_type = RESTORE_NONE;
-    cm->rst_info[2].frame_restoration_type = RESTORE_NONE;
+    for (int plane = 0; plane < MAX_MB_PLANE; ++plane) {
+      cm->rst_info[plane].frame_restoration_type = RESTORE_NONE;
+      cm->rst_info[plane].frame_filters_on = 0;
+      cm->rst_info[plane].temporal_pred_flag = 0;
+    }
   }
 
   if (use_gdf) {
@@ -3902,9 +3882,12 @@ static void loopfilter_frame(AV2_COMP *cpi, AV2_COMMON *cm) {
   const int use_gdf =
       cm->seq_params.enable_gdf && !cm->bru.frame_inactive_flag &&
       !cm->bridge_frame_info.is_bridge_frame && !cm->features.all_lossless;
-  const int use_restoration =
-      cm->seq_params.enable_restoration && !cm->bru.frame_inactive_flag &&
-      !cm->bridge_frame_info.is_bridge_frame && !cm->features.all_lossless;
+  const int skip_frame_lr = !cm->seq_params.single_picture_header_flag &&
+                            cpi->sf.lpf_sf.disable_lr_frame;
+  const int use_restoration = cm->seq_params.enable_restoration &&
+                              !cm->bru.frame_inactive_flag &&
+                              !cm->bridge_frame_info.is_bridge_frame &&
+                              !cm->features.all_lossless && !skip_frame_lr;
 
   struct loopfilter *lf = &cm->lf;
 
@@ -4576,12 +4559,6 @@ static int encode_with_recode_loop(AV2_COMP *cpi, size_t *size, uint8_t *dest) {
       recode_loop_update_q(cpi, &loop, &q, &q_low, &q_high, top_index,
                            bottom_index, &undershoot_seen, &overshoot_seen,
                            &low_cr_seen, loop_count);
-    }
-
-    // Special case for overlay frame.
-    if (loop && rc->is_src_frame_alt_ref &&
-        rc->projected_frame_size < rc->max_frame_bandwidth) {
-      loop = 0;
     }
 
     if (loop) {
@@ -5416,10 +5393,10 @@ static int encode_frame_to_data_rate(AV2_COMP *cpi, size_t *size, uint8_t *dest,
       av2_set_screen_content_options(cpi, features);
   if (cm->current_frame.frame_type == KEY_FRAME) {
     cpi->kf_scc_level = detect_level;
-    cpi->kf_resize_dyn_is_sc = cpi->resize_dyn_is_screen_content;
+    cpi->resize_dyn.kf_is_screen_content = cpi->resize_dyn.is_screen_content;
   } else {
     if (frame_is_kf_gf_arf(cpi)) {
-      cpi->resize_dyn_is_screen_content |= cpi->kf_resize_dyn_is_sc;
+      cpi->resize_dyn.is_screen_content |= cpi->resize_dyn.kf_is_screen_content;
     }
     const bool kf_has_sc = cpi->kf_scc_level >= GOP_SCC_WEAK_NO_PAL;
     const bool kf_strict_sc =

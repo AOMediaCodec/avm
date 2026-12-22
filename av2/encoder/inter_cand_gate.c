@@ -76,13 +76,16 @@ static INLINE int get_cand_group(PREDICTION_MODE mode,
 // GLOBALMV win often, and the TIP modes win often on smooth content. The warp
 // and joint-MVD modes cost much time and rarely win. Level 1 never skips the
 // single-reference NEWMV candidates: the compound modes with a NEWMV component
-// start from their motion vectors (is_single_newmv_valid()). Tuned on CTC A2
-// at speeds 1 to 7.
+// start from their motion vectors (is_single_newmv_valid()). Levels 1 to 3
+// were tuned on CTC A2 at speeds 1 to 7; levels 4 and 5 add more aggressive
+// thresholds for speed 8 (boosted and non-boosted frames).
 static const float inter_cand_gate_logit_thresh[][INTER_CAND_GROUPS] = {
   // NEAR,  NEW,                   WARP,   TIP,    COMP,   OPFL,   JOINT
   { -5.00f, INTER_CAND_GATE_NEVER, -5.00f, -5.00f, -5.00f, -5.00f, -5.00f },
   { -6.00f, -5.10f, -4.00f, -6.00f, -5.50f, -5.00f, -4.50f },
   { -5.00f, -4.30f, -3.00f, -5.00f, -4.60f, -4.00f, -3.40f },
+  { -3.80f, -3.20f, -2.00f, -3.80f, -3.50f, -2.80f, -2.20f },
+  { -2.80f, -2.30f, -1.50f, -2.80f, -2.50f, -1.80f, -1.40f },
 };
 
 void av2_inter_cand_gate_init(InterCandGate *gate, const AV2_COMP *cpi,

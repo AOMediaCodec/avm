@@ -2161,21 +2161,22 @@ static AVM_INLINE bool dry_pass_caps_tx_part(const MACROBLOCK *x,
 
 // Effective disable_multiway_tx_part_in_rough_mode for the current block.
 // Levels 2 and 3 (defer intra splits to winner mode) apply to intra blocks
-// only; inter blocks use level 1 (defer multiway splits only).
+// only; inter blocks use level 1 (defer multiway splits only). Level 4 defers
+// allowed tx splits to winner mode for both intra and inter blocks.
 static AVM_INLINE int get_tx_part_rough_mode_level(const AV2_COMP *cpi,
                                                    const MB_MODE_INFO *mbmi,
                                                    int tree_type) {
   const int level =
       cpi->sf.winner_mode_sf.disable_multiway_tx_part_in_rough_mode;
-  if (level >= 2 && is_inter_block(mbmi, tree_type)) return 1;
+  if ((level == 2 || level == 3) && is_inter_block(mbmi, tree_type)) return 1;
   return level;
 }
 
 // True when the caller's winner-mode evaluation has already picked a
 // tx-partition in mbmi->tx_partition_type[] for the current block, so a
 // tx-partition search should defer to it instead of re-evaluating from scratch.
-// Only level 1 reuses it; with levels 2 and 3, winner mode searches all tx
-// partitions of intra blocks.
+// Only level 1 reuses it; with levels >= 2, winner mode searches all allowed tx
+// partitions (intra blocks at levels 2-3, both intra and inter at level 4).
 static AVM_INLINE bool winner_mode_tx_partition_preselected(
     const TxfmSearchParams *txfm_params, const MB_MODE_INFO *mbmi,
     int tree_type, const AV2_COMP *cpi) {
@@ -2185,7 +2186,7 @@ static AVM_INLINE bool winner_mode_tx_partition_preselected(
 }
 
 // True when winner-mode evaluation runs the deferred full intra tx-partition
-// search for rough-mode levels 2 and 3 (where rough mode capped intra splits
+// search for rough-mode levels >= 2 (where rough mode capped intra splits
 // and winner mode discards TX_PARTITION_NONE if no split improves on it).
 static AVM_INLINE bool winner_mode_defers_intra_tx_splits(
     const TxfmSearchParams *txfm_params, const MB_MODE_INFO *mbmi,

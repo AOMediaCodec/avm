@@ -21,11 +21,22 @@ list(APPEND AVM_MEM_SOURCES "${AVM_ROOT}/avm_mem/avm_mem.c"
 # target must exist before this function is called.
 function(setup_avm_mem_targets)
   add_library(avm_mem OBJECT ${AVM_MEM_SOURCES})
-  set(AVM_LIB_TARGETS
-      ${AVM_LIB_TARGETS} avm_mem
-      PARENT_SCOPE)
+  list(APPEND AVM_LIB_TARGETS avm_mem)
   target_sources(avm PRIVATE $<TARGET_OBJECTS:avm_mem>)
   if(BUILD_SHARED_LIBS)
     target_sources(avm_static PRIVATE $<TARGET_OBJECTS:avm_mem>)
   endif()
+  if(HAVE_SSE2)
+    set(AVM_MEM_INTRIN_SSE2 "${AVM_ROOT}/avm_mem/x86/avm_mem_sse2.c")
+    add_intrinsics_object_library("-msse2" "sse2" "avm_mem"
+                                  "AVM_MEM_INTRIN_SSE2")
+  endif()
+  if(HAVE_AVX2)
+    set(AVM_MEM_INTRIN_AVX2 "${AVM_ROOT}/avm_mem/x86/avm_mem_avx2.c")
+    add_intrinsics_object_library("-mavx2" "avx2" "avm_mem"
+                                  "AVM_MEM_INTRIN_AVX2")
+  endif()
+  set(AVM_LIB_TARGETS
+      ${AVM_LIB_TARGETS}
+      PARENT_SCOPE)
 endfunction()

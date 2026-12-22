@@ -18,6 +18,9 @@
 #ifndef AVM_AVM_INTERNAL_AVM_IMAGE_INTERNAL_H_
 #define AVM_AVM_INTERNAL_AVM_IMAGE_INTERNAL_H_
 
+#include <string.h>
+
+#include "config/avm_config.h"
 #include "avm/avm_image.h"
 
 #ifdef __cplusplus
@@ -88,6 +91,76 @@ avm_image_t *avm_img_alloc_with_cb(avm_image_t *img, avm_img_fmt_t fmt,
                                    void *cb_priv);
 
 void avm_img_upshift(avm_image_t *dst, const avm_image_t *src, int input_shift);
+
+static AVM_INLINE void avm_img_zero_plane_u16(uint8_t *dst,
+                                              ptrdiff_t dst_stride, int width,
+                                              int height) {
+  if (width <= 0 || height <= 0) return;
+  const size_t row_bytes = (size_t)width * sizeof(uint16_t);
+  for (int y = 0; y < height; ++y) {
+    memset(dst, 0, row_bytes);
+    dst += dst_stride;
+  }
+}
+
+static AVM_INLINE void avm_img_copy_plane_u16(uint8_t *dst,
+                                              ptrdiff_t dst_stride,
+                                              const uint8_t *src,
+                                              ptrdiff_t src_stride, int width,
+                                              int height) {
+  if (width <= 0 || height <= 0) return;
+  const size_t row_bytes = (size_t)width * sizeof(uint16_t);
+  for (int y = 0; y < height; ++y) {
+    if (dst != src) {
+      memcpy(dst, src, row_bytes);
+    }
+    src += src_stride;
+    dst += dst_stride;
+  }
+}
+
+static AVM_INLINE void avm_lowbd_upshift_tail(uint8_t *dst, const uint8_t *src,
+                                              int x, int width,
+                                              int input_shift) {
+  for (; x < width; ++x) {
+    const uint16_t v = (uint16_t)((uint32_t)src[x] << input_shift);
+    memcpy(dst + (size_t)x * sizeof(uint16_t), &v, sizeof(v));
+  }
+}
+
+static AVM_INLINE void avm_highbd_upshift_tail(uint8_t *dst, const uint8_t *src,
+                                               int x, int width,
+                                               int input_shift) {
+  for (; x < width; ++x) {
+    uint16_t s;
+    memcpy(&s, src + (size_t)x * sizeof(uint16_t), sizeof(s));
+    const uint16_t d = (uint16_t)((uint32_t)s << input_shift);
+    memcpy(dst + (size_t)x * sizeof(uint16_t), &d, sizeof(d));
+  }
+}
+
+void avm_lowbd_img_upshift_plane_c(uint8_t *dst, ptrdiff_t dst_stride,
+                                   const uint8_t *src, ptrdiff_t src_stride,
+                                   int width, int height, int input_shift);
+void avm_highbd_img_upshift_plane_c(uint8_t *dst, ptrdiff_t dst_stride,
+                                    const uint8_t *src, ptrdiff_t src_stride,
+                                    int width, int height, int input_shift);
+#if HAVE_SSE2
+void avm_lowbd_img_upshift_plane_sse2(uint8_t *dst, ptrdiff_t dst_stride,
+                                      const uint8_t *src, ptrdiff_t src_stride,
+                                      int width, int height, int input_shift);
+void avm_highbd_img_upshift_plane_sse2(uint8_t *dst, ptrdiff_t dst_stride,
+                                       const uint8_t *src, ptrdiff_t src_stride,
+                                       int width, int height, int input_shift);
+#endif
+#if HAVE_AVX2
+void avm_lowbd_img_upshift_plane_avx2(uint8_t *dst, ptrdiff_t dst_stride,
+                                      const uint8_t *src, ptrdiff_t src_stride,
+                                      int width, int height, int input_shift);
+void avm_highbd_img_upshift_plane_avx2(uint8_t *dst, ptrdiff_t dst_stride,
+                                       const uint8_t *src, ptrdiff_t src_stride,
+                                       int width, int height, int input_shift);
+#endif
 
 #ifdef __cplusplus
 }  // extern "C"

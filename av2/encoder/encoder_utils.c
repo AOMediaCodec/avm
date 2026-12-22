@@ -336,9 +336,11 @@ static void process_tpl_stats_frame(AV2_COMP *cpi) {
 
     if (mc_dep_cost_base <= 0 || intra_cost_base <= 0) {
       tpl_frame->is_valid = 0;
+      cpi->rd.r0_gf_index = -1;
     } else {
       avm_clear_system_state();
       cpi->rd.r0 = (double)intra_cost_base / mc_dep_cost_base;
+      cpi->rd.r0_gf_index = tpl_idx;
       if (is_frame_tpl_eligible(gf_group, gf_group->index)) {
         const int prior_gfu_boost = cpi->rc.gfu_boost;
         if (cpi->lap_enabled) {
@@ -387,6 +389,7 @@ void av2_set_size_dependent_vars(AV2_COMP *cpi, int *q, int *bottom_index,
   av2_set_speed_features_framesize_dependent(cpi, cpi->speed);
 
   GF_GROUP *gf_group = &cpi->gf_group;
+  cpi->rd.r0_gf_index = -1;
   if (cpi->oxcf.algo_cfg.enable_tpl_model &&
       is_frame_tpl_eligible(gf_group, gf_group->index)) {
     process_tpl_stats_frame(cpi);
@@ -427,10 +430,14 @@ void av2_set_size_dependent_vars(AV2_COMP *cpi, int *q, int *bottom_index,
 
   if (cm->bridge_frame_info.is_bridge_frame) {
     *q = cm->quant_params.base_qindex;
-  } else
+  } else {
     // Decide q and q bounds.
     *q = av2_rc_pick_q_and_bounds(cpi, &cpi->rc, cm->width, cm->height,
                                   cpi->gf_group.index, bottom_index, top_index);
+  }
+  // Prevent subsequent GOP pre-scans (e.g. in scale.c) from reusing this
+  // frame's r0 as if it were computed for another gf_index.
+  cpi->rd.r0_gf_index = -1;
 
   if (cpi->oxcf.rc_cfg.over_shoot_pct == 0) {
     *top_index = cpi->rc.worst_quality;

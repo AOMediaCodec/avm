@@ -929,9 +929,14 @@ static AVM_INLINE void perform_two_pass_partition_search(
   if (is_intra_only && fast_two_pass) {
     resplit_max_side = intra_resplit_max_side(cpi, qindex_8b);
   } else {
-    if (fast_two_pass) dry_floor = two_pass_dry_pass_floor(qindex_8b);
-    if (fast_two_pass)
-      resplit_max_side = two_pass_resplit_max_side_px(qindex_8b);
+    if (fast_two_pass) {
+      dry_floor = two_pass_dry_pass_floor(qindex_8b);
+      const int resplit_override =
+          cpi->sf.part_sf.inter_two_pass_resplit_max_side;
+      resplit_max_side = resplit_override >= 0
+                             ? resplit_override
+                             : two_pass_resplit_max_side_px(qindex_8b);
+    }
   }
 
   // First pass to estimate partition structures
@@ -2978,7 +2983,43 @@ void av2_encode_frame(AV2_COMP *cpi) {
     if (features->tx_mode == TX_MODE_SELECT &&
         cpi->td.mb.txfm_search_info.txb_split_count == 0)
       features->tx_mode = TX_MODE_LARGEST;
+  } else if (cpi->sf.rt_sf.use_comp_ref_nonrd) {
+    RD_COUNTS *const rdc = &cpi->td.rd_counts;
+    if (frame_is_intra_only(cm) ||
+        cm->ref_frames_info.num_valid_refs_with_restricted_ref < 2) {
+      current_frame->reference_mode = SINGLE_REFERENCE;
+    } else {
+      current_frame->reference_mode = REFERENCE_MODE_SELECT;
+    }
+    if (cm->seq_params.enable_opfl_refine == AVM_OPFL_REFINE_AUTO) {
+      features->opfl_refine_type = REFINE_NONE;
+    } else {
+      features->opfl_refine_type = cm->seq_params.enable_opfl_refine;
+    }
+    rdc->compound_ref_used_flag = 0;
+    rdc->skip_mode_used_flag = 0;
+
+    encode_frame_internal(cpi);
+
+    if (current_frame->reference_mode == REFERENCE_MODE_SELECT &&
+        rdc->compound_ref_used_flag == 0) {
+      current_frame->reference_mode = SINGLE_REFERENCE;
+#if CONFIG_ENTROPY_STATS
+      av2_zero(cpi->td.counts->comp_inter);
+#endif  // CONFIG_ENTROPY_STATS
+    }
+    SkipModeInfo *const skip_mode_info = &current_frame->skip_mode_info;
+    if (frame_is_intra_only(cm)) {
+      skip_mode_info->skip_mode_allowed = 0;
+      skip_mode_info->skip_mode_flag = 0;
+    }
+    if (skip_mode_info->skip_mode_flag && rdc->skip_mode_used_flag == 0) {
+      skip_mode_info->skip_mode_flag = 0;
+    }
   } else {
+    if (current_frame->reference_mode == REFERENCE_MODE_SELECT) {
+      current_frame->reference_mode = SINGLE_REFERENCE;
+    }
     encode_frame_internal(cpi);
   }
 }
