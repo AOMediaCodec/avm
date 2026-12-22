@@ -477,8 +477,6 @@ int av2_compute_qdelta_by_rate(const RATE_CONTROL *rc, FRAME_TYPE frame_type,
                                const int is_screen_content_type,
                                avm_bit_depth_t bit_depth);
 
-int av2_frame_type_qdelta(const struct AV2_COMP *cpi, int q);
-
 void av2_rc_update_framerate(struct AV2_COMP *cpi, int width, int height);
 
 void av2_rc_set_gf_interval_range(const struct AV2_COMP *const cpi,

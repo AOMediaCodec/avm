@@ -298,4 +298,90 @@ TEST_F(RcUtilsCqDeficitTest, RecodeLoopUpdateQOverlayRespectsEffMaxBw) {
   EXPECT_GT(q, 120);
 }
 
+#ifndef STRICT_RC
+using RcKeyframeQDeltaTest = RcUtilsCqDeficitTest;
+
+TEST_F(RcKeyframeQDeltaTest, TwoPassCbrKeyframeUsesPriorRateFactor) {
+  constexpr int kWidth = 352;
+  constexpr int kHeight = 288;
+  constexpr int kMinQ = 8;
+  constexpr int kMaxQ = 164;
+
+  AV2_COMMON *const cm = &cpi_->common;
+  AV2EncoderConfig *const oxcf = &cpi_->oxcf;
+  RATE_CONTROL *const rc = &cpi_->rc;
+
+  cm->width = kWidth;
+  cm->height = kHeight;
+  cm->current_frame.frame_type = KEY_FRAME;
+  cm->immediate_output_picture = 1;
+
+  oxcf->frm_dim_cfg.width = kWidth;
+  oxcf->frm_dim_cfg.height = kHeight;
+  oxcf->rc_cfg.best_allowed_q = kMinQ;
+  oxcf->rc_cfg.worst_allowed_q = kMaxQ;
+  oxcf->rc_cfg.qp = kMaxQ;
+
+  cpi_->gf_group.layer_depth[0] = 0;
+  cpi_->twopass.bits_left = 100000;
+  cpi_->twopass.extend_minq = 0;
+  cpi_->twopass.extend_maxq = 0;
+
+  rc->best_quality = kMinQ;
+  rc->worst_quality = kMaxQ;
+  rc->active_worst_quality = kMaxQ;
+  rc->kf_boost = 2400;
+  rc->frames_to_key = 5;
+  rc->this_frame_target = 3999;
+  rc->vbr_bits_off_target = 0;
+
+  const int expected_cbr_top =
+      kMaxQ + av2_compute_qdelta_by_rate(rc, KEY_FRAME, kMaxQ, 2.00,
+                                         /*is_screen_content_type=*/0,
+                                         AVM_BITS_8);
+  const int expected_vbr_top =
+      kMaxQ + av2_compute_qdelta_by_rate(rc, KEY_FRAME, kMaxQ, 2.50,
+                                         /*is_screen_content_type=*/0,
+                                         AVM_BITS_8);
+  ASSERT_GT(expected_cbr_top, expected_vbr_top);
+
+  for (FRAME_UPDATE_TYPE update_type : { KF_UPDATE, KFFLT_UPDATE }) {
+    cpi_->gf_group.update_type[0] = update_type;
+    for (enum avm_rc_mode mode : { AVM_CBR, AVM_VBR, AVM_CQ }) {
+      oxcf->rc_cfg.mode = mode;
+      int bottom_index = 0;
+      int top_index = 0;
+      av2_rc_pick_q_and_bounds(cpi_, rc, kWidth, kHeight, /*gf_index=*/0,
+                               &bottom_index, &top_index);
+      ASSERT_LT(bottom_index, expected_vbr_top)
+          << "update_type=" << update_type << " mode=" << mode;
+      const int expected_top =
+          (mode == AVM_CBR) ? expected_cbr_top : expected_vbr_top;
+      EXPECT_EQ(top_index, expected_top)
+          << "update_type=" << update_type << " mode=" << mode;
+    }
+  }
+
+  // Layer-1 forward keyframes use 2.00 across CBR/VBR/CQ.
+  cm->immediate_output_picture = 0;
+  cpi_->no_show_fwd_kf = 1;
+  cpi_->gf_group.update_type[0] = ARF_UPDATE;
+  cpi_->gf_group.layer_depth[0] = 1;
+  rc->last_boosted_qindex = 140;
+  const int expected_fwd_kf_top =
+      kMaxQ + av2_compute_qdelta_by_rate(rc, INTER_FRAME, kMaxQ, 2.00,
+                                         /*is_screen_content_type=*/0,
+                                         AVM_BITS_8);
+  for (enum avm_rc_mode mode : { AVM_CBR, AVM_VBR, AVM_CQ }) {
+    oxcf->rc_cfg.mode = mode;
+    int bottom_index = 0;
+    int top_index = 0;
+    av2_rc_pick_q_and_bounds(cpi_, rc, kWidth, kHeight, /*gf_index=*/0,
+                             &bottom_index, &top_index);
+    ASSERT_LT(bottom_index, expected_fwd_kf_top) << "fwd_kf mode=" << mode;
+    EXPECT_EQ(top_index, expected_fwd_kf_top) << "fwd_kf mode=" << mode;
+  }
+}
+#endif  // !STRICT_RC
+
 }  // namespace
