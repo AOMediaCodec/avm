@@ -1769,26 +1769,26 @@ static int rc_pick_q_and_bounds_no_stats(const AV2_COMP *cpi, int width,
   return q;
 }
 
-static const double arf_layer_deltas[MAX_ARF_LAYERS + 1] = { 2.50, 2.00, 1.75,
-                                                             1.50, 1.25, 1.15,
-                                                             1.00 };
-
-static int frame_type_qdelta_for_idx(const AV2_COMP *cpi, int q, int gf_index) {
+#ifndef STRICT_RC
+static int intra_frame_qdelta(const AV2_COMP *cpi, int q, int gf_index) {
+  assert(frame_is_intra_only(&cpi->common));
   const GF_GROUP *const gf_group = &cpi->gf_group;
   const RATE_FACTOR_LEVEL rf_lvl =
       get_rate_factor_level_idx(gf_group, gf_index);
+  if (rf_lvl == INTER_NORMAL) return 0;
+
+  // Layer-0 keyframes use 2.50 in VBR/CQ (matching libaom) and 2.00 in CBR
+  // to avoid extra keyframe overshoot; layer-1 forward keyframes use 2.00.
   const FRAME_TYPE frame_type = (rf_lvl == KF_STD) ? KEY_FRAME : INTER_FRAME;
-  const int arf_layer = AVMMIN(gf_group->layer_depth[gf_index], MAX_ARF_LAYERS);
   const double rate_factor =
-      (rf_lvl == INTER_NORMAL) ? 1.0 : arf_layer_deltas[arf_layer];
+      (gf_group->layer_depth[gf_index] == 0 && cpi->oxcf.rc_cfg.mode != AVM_CBR)
+          ? 2.50
+          : 2.00;
   return av2_compute_qdelta_by_rate(&cpi->rc, frame_type, q, rate_factor,
                                     cpi->is_screen_content_type,
                                     cpi->common.seq_params.bit_depth);
 }
-
-int av2_frame_type_qdelta(const AV2_COMP *cpi, int q) {
-  return frame_type_qdelta_for_idx(cpi, q, cpi->gf_group.index);
-}
+#endif  // !STRICT_RC
 
 // This unrestricted Q selection on CQ mode is useful when testing new features,
 // but may lead to Q being out of range on current RC restrictions
@@ -2014,7 +2014,7 @@ static void adjust_active_best_and_worst_quality(const AV2_COMP *cpi,
                  (int64_t)rc->this_frame_target * 4)));
       if (!cq_intra_cap_tight) {
         const int qdelta =
-            frame_type_qdelta_for_idx(cpi, active_worst_quality, gf_index);
+            intra_frame_qdelta(cpi, active_worst_quality, gf_index);
         active_worst_quality =
             AVMMAX(active_worst_quality + qdelta, active_best_quality);
       }
