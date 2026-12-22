@@ -1966,12 +1966,6 @@ typedef struct macroblockd {
   MB_MODE_INFO **mi;
 
   /*!
-   * Appropriate offset inside cm->mi_params.submi_grid_base based on current
-   * mi_row and mi_col.
-   */
-  SUBMB_INFO **submi;
-
-  /*!
    * True if 4x4 block above the current block is available.
    */
   bool up_available;

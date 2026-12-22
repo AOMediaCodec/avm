@@ -604,7 +604,7 @@ static void read_warp_delta(const AV2_COMMON *cm, const MACROBLOCKD *xd,
                        get_ref_scale_factors_const(cm, mbmi->ref_frame[0]));
   params->invalid = 0;
   av2_set_warp_translation(mi_row, mi_col, bsize, center_mv.as_mv, params);
-  assign_warpmv(cm, xd->submi, bsize, params, mi_row, mi_col, 0);
+  assign_warpmv(cm, bsize, params, mi_row, mi_col, 0);
 }
 
 static MOTION_MODE read_motion_mode(AV2_COMMON *cm, MACROBLOCKD *xd,
@@ -2997,11 +2997,9 @@ static void read_inter_block_mode_info(AV2Decoder *const pbi,
     }
 
     if (!mbmi->wm_params[0].invalid)
-      assign_warpmv(cm, xd->submi, bsize, &mbmi->wm_params[0], mi_row, mi_col,
-                    0);
+      assign_warpmv(cm, bsize, &mbmi->wm_params[0], mi_row, mi_col, 0);
     if (!mbmi->wm_params[1].invalid)
-      assign_warpmv(cm, xd->submi, bsize, &mbmi->wm_params[1], mi_row, mi_col,
-                    1);
+      assign_warpmv(cm, bsize, &mbmi->wm_params[1], mi_row, mi_col, 1);
   }
 
   if (mbmi->motion_mode == WARP_EXTEND) {
@@ -3037,7 +3035,7 @@ static void read_inter_block_mode_info(AV2Decoder *const pbi,
         mbmi->wm_params[0].invalid = 1;
       }
     }
-    assign_warpmv(cm, xd->submi, bsize, &mbmi->wm_params[0], mi_row, mi_col, 0);
+    assign_warpmv(cm, bsize, &mbmi->wm_params[0], mi_row, mi_col, 0);
   }
 
   if (xd->tree_type != LUMA_PART) xd->cfl.store_y = store_cfl_required(cm, xd);
@@ -3056,11 +3054,7 @@ static void read_inter_frame_mode_info(AV2Decoder *const pbi,
 
   mbmi->mv[0].as_int = 0;
   mbmi->mv[1].as_int = 0;
-  xd->submi[0]->mv[0].as_int = xd->submi[0]->mv[1].as_int = 0;
-  span_submv(cm, xd->submi, xd->mi_row, xd->mi_col, mbmi->sb_type[PLANE_TYPE_Y],
-             0);
-  span_submv(cm, xd->submi, xd->mi_row, xd->mi_col, mbmi->sb_type[PLANE_TYPE_Y],
-             1);
+  reset_submv(cm, xd->mi_row, xd->mi_col, mbmi->sb_type[PLANE_TYPE_Y]);
   set_default_max_mv_precision(mbmi, xd->sbi->sb_mv_precision);
   set_mv_precision(mbmi, mbmi->max_mv_precision);  // initialize to max
   set_default_precision_set(cm, mbmi, mbmi->sb_type[PLANE_TYPE_Y]);

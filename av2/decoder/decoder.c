@@ -116,8 +116,6 @@ static void dec_setup_mi(CommonModeInfoParams *mi_params) {
       mi_params->mi_stride * calc_mi_size(mi_params->mi_rows);
   memset(mi_params->mi_grid_base, 0,
          mi_grid_size * sizeof(*mi_params->mi_grid_base));
-  memset(mi_params->submi_grid_base, 0,
-         mi_grid_size * sizeof(*mi_params->submi_grid_base));
   memset(mi_params->cctx_type_map, 0,
          mi_grid_size * sizeof(*mi_params->cctx_type_map));
   av2_reset_txk_skip_array_using_mi_params(mi_params);
@@ -130,8 +128,6 @@ static void dec_free_mi(CommonModeInfoParams *mi_params) {
   mi_params->mi_grid_base = NULL;
   avm_free(mi_params->mi_alloc_sub);
   mi_params->mi_alloc_sub = NULL;
-  avm_free(mi_params->submi_grid_base);
-  mi_params->submi_grid_base = NULL;
   mi_params->mi_alloc_size = 0;
   mi_params->mi_grid_size = 0;
   avm_free(mi_params->tx_type_map);
@@ -201,6 +197,7 @@ AV2Decoder *av2_decoder_create(BufferPool *const pool) {
   pbi->decoding_first_frame = 1;
   pbi->common.buffer_pool = pool;
 
+  cm->decoding = true;
   cm->seq_params.bit_depth = AVM_BITS_8;
   cm->mi_params.free_mi = dec_free_mi;
   cm->mi_params.setup_mi = dec_setup_mi;
@@ -855,7 +852,6 @@ int av2_receive_compressed_data(AV2Decoder *pbi, size_t size,
   const uint8_t *source = *psource;
   cm->error.error_code = AVM_CODEC_OK;
   cm->error.has_detail = 0;
-  cm->decoding = 1;
 
   if (size == 0) {
     // This is used to signal that we are missing frames.
