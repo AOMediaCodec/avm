@@ -21,12 +21,6 @@
 #include "av2/common/convolve.h"
 #include "av2/common/x86/highbd_jnt_convolve.h"
 
-#if defined(_MSC_VER)
-#define CWP_COPY_NOINLINE __declspec(noinline)
-#else
-#define CWP_COPY_NOINLINE __attribute__((noinline))
-#endif
-
 static INLINE __m512i highbd_cwp_do_average_avx512(
     const __m512i data, const __m512i f, const __m512i *weights,
     const __m512i *fused_c, const __m128i fused_shift,
@@ -146,7 +140,7 @@ static AVM_FORCE_INLINE void highbd_cwp_convolve_2d_copy_avx512_rows(
   }
 }
 
-static CWP_COPY_NOINLINE void highbd_cwp_convolve_2d_copy_avx512_w32(
+static AVM_NOINLINE void highbd_cwp_convolve_2d_copy_avx512_w32(
     const uint16_t *restrict src, int src_stride, uint16_t *restrict dst0,
     int dst_stride0, int w, int h, ConvolveParams *conv_params, int bd) {
   highbd_cwp_convolve_2d_copy_avx512_rows(
@@ -426,4 +420,170 @@ void av2_highbd_cwp_convolve_x_avx512(const uint16_t *src, int src_stride,
     highbd_cwp_x_loadonly_avx512(src_ptr, src_stride, dst, dst_stride, out_ptr,
                                  out_stride, w, h, coeffs_x, &k, do_average);
   }
+}
+
+static INLINE __m256i highbd_cwp_y_load_row_avx512(const uint16_t *p,
+                                                   const int n) {
+  return (n == 16)
+             ? _mm256_loadu_si256((const __m256i *)p)
+             : _mm256_zextsi128_si256(_mm_loadu_si128((const __m128i *)p));
+}
+
+static INLINE __m512i highbd_cwp_y_join_rows_avx512(const __m256i lo,
+                                                    const __m256i hi) {
+  return pack_rows256(lo, hi);
+}
+
+static INLINE __m512i highbd_cwp_y_load_dst_avx512(const CONV_BUF_TYPE *d,
+                                                   int stride, const int n) {
+  if (n == 16) return highbd_cwp_copy_load_w16(d, stride, 0, 0);
+  return _mm512_inserti32x4(
+      _mm512_zextsi128_si512(_mm_loadu_si128((const __m128i *)d)),
+      _mm_loadu_si128((const __m128i *)(d + stride)), 2);
+}
+
+static INLINE void highbd_cwp_y_store_avx512(uint16_t *o, int stride,
+                                             const __m512i v, const int n) {
+  if (n == 16) {
+    highbd_cwp_copy_store_w16(o, stride, 0, 0, v);
+  } else {
+    _mm_storeu_si128((__m128i *)o, _mm512_castsi512_si128(v));
+    _mm_storeu_si128((__m128i *)(o + stride), _mm512_extracti32x4_epi32(v, 2));
+  }
+}
+
+static AVM_FORCE_INLINE void highbd_cwp_y_strip_avx512(
+    const uint16_t *src_ptr, int src_stride, const CONV_BUF_TYPE *dst,
+    int dst_stride, uint16_t *out_ptr, int out_stride, const int n, int h,
+    const __m512i *coeffs_y, const HighbdCwpXConstsAvx512 *k, int do_average,
+    const int np) {
+  assert(n == 8 || n == 16);
+  assert(np >= 2 && np <= 4);
+  __m512i s[8];
+  __m256i row_prev = highbd_cwp_y_load_row_avx512(src_ptr, n);
+  for (int t = 0; t < np - 1; ++t) {
+    const __m256i a = row_prev;
+    const __m256i b =
+        highbd_cwp_y_load_row_avx512(src_ptr + (2 * t + 1) * src_stride, n);
+    const __m256i c =
+        highbd_cwp_y_load_row_avx512(src_ptr + (2 * t + 2) * src_stride, n);
+    const __m512i ab = highbd_cwp_y_join_rows_avx512(a, b);
+    const __m512i bc = highbd_cwp_y_join_rows_avx512(b, c);
+    s[t] = _mm512_unpacklo_epi16(ab, bc);
+    s[4 + t] = _mm512_unpackhi_epi16(ab, bc);
+    row_prev = c;
+  }
+  s[np - 1] = s[3] = s[4 + np - 1] = s[7] = _mm512_setzero_si512();
+  __m256i row_last = row_prev;
+
+  for (int i = 0; i < h; i += 2) {
+    const uint16_t *const data = &src_ptr[i * src_stride];
+    const __m256i row_a =
+        highbd_cwp_y_load_row_avx512(data + (2 * np - 1) * src_stride, n);
+    const __m256i row_b =
+        highbd_cwp_y_load_row_avx512(data + (2 * np) * src_stride, n);
+    const __m512i s_ab = highbd_cwp_y_join_rows_avx512(row_last, row_a);
+    const __m512i s_bc = highbd_cwp_y_join_rows_avx512(row_a, row_b);
+    row_last = row_b;
+
+    s[np - 1] = _mm512_unpacklo_epi16(s_ab, s_bc);
+    __m512i res_a = (np == 4)   ? convolve_avx512(s, coeffs_y)
+                    : (np == 3) ? convolve_6tap_avx512(s, coeffs_y)
+                                : convolve_4tap_avx512(s, coeffs_y);
+    res_a = _mm512_sra_epi32(_mm512_add_epi32(res_a, k->round_const),
+                             k->round_shift);
+    s[4 + np - 1] = _mm512_unpackhi_epi16(s_ab, s_bc);
+    __m512i res_b = (np == 4)   ? convolve_avx512(s + 4, coeffs_y)
+                    : (np == 3) ? convolve_6tap_avx512(s + 4, coeffs_y)
+                                : convolve_4tap_avx512(s + 4, coeffs_y);
+    res_b = _mm512_sra_epi32(_mm512_add_epi32(res_b, k->round_const),
+                             k->round_shift);
+    __m512i res =
+        highbd_cwp_x_pack_filter_result_avx512(res_a, res_b, do_average);
+
+    if (do_average) {
+      const __m512i data_01 =
+          highbd_cwp_y_load_dst_avx512(&dst[i * dst_stride], dst_stride, n);
+      res = highbd_cwp_do_average_avx512(data_01, res, &k->fused_weights,
+                                         &k->fused_c, k->fused_shift,
+                                         k->clip_pixel_to_bd);
+    }
+
+    highbd_cwp_y_store_avx512(&out_ptr[i * out_stride], out_stride, res, n);
+
+    for (int t = 0; t < np - 1; ++t) {
+      s[t] = s[t + 1];
+      s[4 + t] = s[4 + t + 1];
+    }
+  }
+}
+
+static AVM_FORCE_INLINE void highbd_cwp_y_block_avx512(
+    const uint16_t *src_ptr, int src_stride, const CONV_BUF_TYPE *dst,
+    int dst_stride, uint16_t *out_ptr, int out_stride, int w, int h,
+    const __m512i *coeffs_y, const HighbdCwpXConstsAvx512 *k, int do_average,
+    const int np) {
+  if (w == 8) {
+    highbd_cwp_y_strip_avx512(src_ptr, src_stride, dst, dst_stride, out_ptr,
+                              out_stride, 8, h, coeffs_y, k, do_average, np);
+    return;
+  }
+  assert(w >= 16);
+  assert((w % 16) == 0);
+  for (int j = 0; j < w; j += 16) {
+    highbd_cwp_y_strip_avx512(src_ptr + j, src_stride, dst + j, dst_stride,
+                              out_ptr + j, out_stride, 16, h, coeffs_y, k,
+                              do_average, np);
+  }
+}
+
+static AVM_NOINLINE void highbd_cwp_convolve_y_avx512(
+    const uint16_t *src, int src_stride, uint16_t *dst0, int dst_stride0, int w,
+    int h, const InterpFilterParams *filter_params_y, const int subpel_y_qn,
+    ConvolveParams *conv_params, int bd) {
+  assert(w == 8 || (w >= 16 && (w % 16) == 0));
+  assert(h % 2 == 0);
+  assert(filter_params_y->taps == SUBPEL_TAPS);
+  const CONV_BUF_TYPE *dst = conv_params->dst;
+  const int dst_stride = conv_params->dst_stride;
+  const int fo_vert = filter_params_y->taps / 2 - 1;
+  const uint16_t *const src_ptr = src - fo_vert * src_stride;
+  const int do_average = conv_params->do_average;
+  const HighbdCwpXConstsAvx512 k = highbd_cwp_x_setup_avx512(conv_params, bd);
+  uint16_t *const out_ptr = do_average ? dst0 : conv_params->dst;
+  const int out_stride = do_average ? dst_stride0 : dst_stride;
+
+  const int16_t *const filter = av2_get_interp_filter_subpel_kernel(
+      filter_params_y, subpel_y_qn & SUBPEL_MASK);
+  __m512i coeffs_y[4];
+
+#define CWP_Y_RUN_AVX512(prepare, np)                                        \
+  do {                                                                       \
+    prepare(filter_params_y, subpel_y_qn, coeffs_y);                         \
+    highbd_cwp_y_block_avx512(src_ptr + (4 - (np)) * src_stride, src_stride, \
+                              dst, dst_stride, out_ptr, out_stride, w, h,    \
+                              coeffs_y, &k, do_average, (np));               \
+  } while (0)
+
+  if (filter_params_y->taps == SUBPEL_TAPS &&
+      !(filter[0] | filter[1] | filter[6] | filter[7])) {
+    CWP_Y_RUN_AVX512(prepare_coeffs_4t_avx512, 2);
+  } else if (filter_params_y->taps == SUBPEL_TAPS && !(filter[0] | filter[7])) {
+    CWP_Y_RUN_AVX512(prepare_coeffs_6t_avx512, 3);
+  } else {
+    CWP_Y_RUN_AVX512(prepare_coeffs_avx512, 4);
+  }
+#undef CWP_Y_RUN_AVX512
+}
+
+void av2_highbd_cwp_convolve_y_avx512(const uint16_t *src, int src_stride,
+                                      uint16_t *dst0, int dst_stride0, int w,
+                                      int h,
+                                      const InterpFilterParams *filter_params_y,
+                                      const int subpel_y_qn,
+                                      ConvolveParams *conv_params, int bd) {
+  // w == 4 has no AVX-512 kernel; one call site stops clang re-pushing args.
+  (w == 4 ? av2_highbd_cwp_convolve_y_avx2 : highbd_cwp_convolve_y_avx512)(
+      src, src_stride, dst0, dst_stride0, w, h, filter_params_y, subpel_y_qn,
+      conv_params, bd);
 }
