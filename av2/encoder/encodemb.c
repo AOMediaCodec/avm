@@ -864,7 +864,7 @@ void av2_quant(const int use_deadzone_boost, MACROBLOCK *x, int plane,
     }
   }
 
-  // use_optimize_b is true means av2_optimze_b will be called,
+  // use_optimize_b is true means av2_optimize_b will be called,
   // thus cannot update entropy ctx now (performed in optimize_b)
   if (qparam->use_optimize_b) {
     p->txb_entropy_ctx[block] = 0;

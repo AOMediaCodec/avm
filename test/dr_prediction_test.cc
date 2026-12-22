@@ -299,8 +299,6 @@ class DrPredTest : public ::testing::TestWithParam<DrPredFunc<FuncType> > {
   DrPredFunc<FuncType> params_;
 };
 
-using std::make_tuple;
-
 class HighbdDrPredTest : public DrPredTest<uint16_t, DrPred_Hbd> {};
 
 TEST_P(HighbdDrPredTest, SaturatedValues) {

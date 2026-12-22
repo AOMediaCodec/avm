@@ -242,7 +242,8 @@ class EncoderTest {
   virtual bool DoDecodeInvisible() const { return true; }
 
   // Hook to handle encode/decode mismatch
-  virtual void MismatchHook(const avm_image_t *img1, const avm_image_t *img2);
+  virtual void MismatchHook(const avm_image_t *img_enc,
+                            const avm_image_t *img_dec);
 
   // Hook to be called on every decompressed frame.
   virtual void DecompressedFrameHook(const avm_image_t & /*img*/,

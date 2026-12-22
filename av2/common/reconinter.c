@@ -1726,7 +1726,7 @@ void av2_build_one_inter_predictor(
   }
 }
 
-// The bellow arrays are used to map the
+// The below arrays are used to map the
 // number of BAWP reference samples to a 2^N
 // number for each side (left or above).
 static const uint8_t blk_size_log2_bawp[BAWP_MAX_REF_NUMB + 1] = {
@@ -1736,7 +1736,7 @@ static const uint8_t log_to_blk_size[5] = { 0, 2, 4, 8, 16 };
 
 // The below function is used to allocate the
 // number of reference samples for the left
-// and above based on the availablity of the
+// and above based on the availability of the
 // left and above and the total number of
 // available samples. The final number should
 // be 0, 4, 8, 16 or 32 in total.
@@ -1750,7 +1750,7 @@ static void derive_number_ref_samples_bawp(bool above_valid, bool left_valid,
   const bool left_available = height ? left_valid : false;
 
   // If both left and above references are
-  // availalbe, the numbers of reference
+  // available, the numbers of reference
   // samples in each side are calculated based
   // on the clamped width and clamped height.
   // Else, only the reference samples in the
@@ -1816,7 +1816,7 @@ static void derive_bawp_parameters(MACROBLOCKD *xd, uint16_t *recon_top,
   // Make the number of samples in each side
   // to 4, 8, or 16 by padding. If the number
   // of sample in a side is smaller than 3,
-  // dont use the reference in this side (set
+  // don't use the reference in this side (set
   // the corresponding elements in
   // blk_size_log2_bawp to zero).
   const int log2_width = blk_size_log2_bawp[bw];

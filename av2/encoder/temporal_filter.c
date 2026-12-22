@@ -449,7 +449,7 @@ static void tf_determine_block_partition(const MV block_mv, const int block_mse,
  * second step for temporal filtering, which is to construct predictions from
  * all reference frames INCLUDING the frame to be filtered itself. These
  * predictors are built based on the motion search results (motion vector is
- * set as 0 for the frame to be filtered), and will be futher used for
+ * set as 0 for the frame to be filtered), and will be further used for
  * weighted averaging.
  *
  * \ingroup src_frame_proc
@@ -1100,7 +1100,7 @@ static FRAME_DIFF tf_do_filtering(AV2_COMP *cpi, YV12_BUFFER_CONFIG **frames,
   return diff;
 }
 
-/*!\brief Setups the frame buffer for temporal filtering. This fuction
+/*!\brief Setups the frame buffer for temporal filtering. This function
  * determines how many frames will be used for temporal filtering and then
  * groups them into a buffer. This function will also estimate the noise level
  * of the to-filter frame.
@@ -1306,7 +1306,7 @@ double av2_estimate_noise_from_single_plane(const YV12_BUFFER_CONFIG *frame,
 int av2_temporal_filter(AV2_COMP *cpi, const int filter_frame_lookahead_idx,
                         int *show_existing_arf, int tf_resize_denom_h,
                         int tf_resize_denom_v) {
-  // Basic informaton of the current frame.
+  // Basic information of the current frame.
   AV2_COMMON *const cm = &cpi->common;
   const GF_GROUP *const gf_group = &cpi->gf_group;
   const uint8_t group_idx = gf_group->index;

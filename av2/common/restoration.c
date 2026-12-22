@@ -999,7 +999,7 @@ void apply_pc_wiener_highbd(
 
   // Currently, code support when 'strict_bounds' (i.e. dir_strict) is true is
   // yet to be added in 'fill_directional_feature_buffers_highbd()' function.
-  // Hence, not prefered to pass this variable as an argument to this function
+  // Hence, not preferred to pass this variable as an argument to this function
   // to avoid build failure.
   for (int row = 0; row < feature_length - 1; ++row) {
     // With 3-pixel buffering last row is height + 3 - 1. We need an extra pixel

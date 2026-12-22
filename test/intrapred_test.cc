@@ -215,8 +215,8 @@ class HighbdIntraPredTest : public AV2IntraPredTest<HighbdIntraPred, uint16_t> {
 };
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(HighbdIntraPredTest);
 
-// Suppress an unitialized warning. Once there are implementations to test then
-// this can be restored.
+// Suppress an uninitialized warning. Once there are implementations to test
+// then this can be restored.
 TEST_P(HighbdIntraPredTest, Bitexact) {
   // max block size is 64
   DECLARE_ALIGNED(16, uint16_t, left_col[2 * 64 + 1]);
@@ -602,7 +602,7 @@ TEST_P(BuildIntraPredictorsHighTest, CompareRefAndMod) {
 
   // +8 is for 16 byte alignment required for intrinsics
   uint16_t *ptr_ref = data_ref_ + dst_stride_ + 8;
-  // need to reset the below to 0 for refernce function call only
+  // need to reset the below to 0 for reference function call only
   int ref_topright_px = (n_topright_px_ > 0) ? n_topright_px_ : 0;
   int ref_bottomleft_px = (n_bottomleft_px_ > 0) ? n_bottomleft_px_ : 0;
   ref_fn_(&xd_, ptr_ref, dst_stride_, ptr_ref, dst_stride_, mode_, p_angle_,

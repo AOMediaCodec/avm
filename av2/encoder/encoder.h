@@ -293,7 +293,7 @@ typedef struct {
    */
   bool enable_fsc;
   /*!
-   * Flag to indicate if the intra IDTX is eanbled
+   * Flag to indicate if the intra IDTX is enabled
    */
   bool enable_idtx_intra;
   /*!
@@ -524,14 +524,14 @@ typedef struct {
   int drop_frames_water_mark;
   /*!
    * under_shoot_pct indicates the tolerance of the VBR algorithm to
-   * undershoot and is used as a trigger threshold for more agressive
-   * adaptation of Q. It's value can range from 0-100.
+   * undershoot and is used as a trigger threshold for more aggressive
+   * adaptation of Q. Its value can range from 0-100.
    */
   int under_shoot_pct;
   /*!
    * over_shoot_pct indicates the tolerance of the VBR algorithm to overshoot
-   * and is used as a trigger threshold for more agressive adaptation of Q.
-   * It's value can range from 0-1000.
+   * and is used as a trigger threshold for more aggressive adaptation of Q.
+   * Its value can range from 0-1000.
    */
   int over_shoot_pct;
   /*!
@@ -1186,7 +1186,7 @@ typedef struct AV2EncoderConfig {
 #if CONFIG_DENOISE
   // Indicates the noise level.
   float noise_level;
-  // Indicates the the denoisers block size.
+  // Indicates the denoisers block size.
   int noise_block_size;
 #endif
 
@@ -2375,7 +2375,7 @@ static INLINE void av2_reset_resize_dyn_gop(ResizeDynState *s, uint8_t denom,
 /*!\endcond */
 
 /*!
- * \brief Refrence frame distance related variables.
+ * \brief Reference frame distance related variables.
  */
 typedef struct {
   /*!
@@ -3243,7 +3243,7 @@ typedef struct AV2_COMP {
   int deltaq_used;
 
   /*!
-   * Refrence frame distance related variables.
+   * Reference frame distance related variables.
    */
   RefFrameDistanceInfo ref_frame_dist_info;
 

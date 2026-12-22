@@ -27,13 +27,13 @@
 #include "avm_ports/avm_timer.h"
 #include "test/acm_random.h"
 
-using libavm_test::ACMRandom;
-
 namespace {
 
 // Only AVX2 versions exist, so build nothing on other targets. This also
 // avoids a false gcc -Wuninitialized warning inside gtest on armv7.
 #if HAVE_AVX2
+
+using libavm_test::ACMRandom;
 
 typedef void (*NonsepFunc)(const uint16_t *dgd, int stride,
                            const NonsepFilterConfig *filter_config,

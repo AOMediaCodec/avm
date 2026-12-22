@@ -297,7 +297,7 @@ enum avm_dec_control_id {
    */
   AV2D_SET_ROW_MT,
 
-  /*!\brief Codec control function to select a specfic OPS and operating point,
+  /*!\brief Codec control function to select a specific OPS and operating point,
    * int array [ops_id, op_index]
    */
   AV2D_SET_SELECTED_OPS,

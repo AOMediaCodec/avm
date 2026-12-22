@@ -1060,7 +1060,7 @@ typedef struct avm_codec_enc_cfg {
 
   /*!\brief enable sframe
    *
-   * Enalbe sframe
+   * Enable sframe
    */
   unsigned int enable_sframe;
   /*!\brief sframe interval

@@ -760,7 +760,7 @@ int av2_calc_arf_boost(const TWO_PASS *twopass, const RATE_CONTROL *rc,
     // Update the motion related elements to the boost calculation.
     accumulate_frame_motion_stats(this_frame, &gf_stats);
 
-    // We want to discount the the flash frame itself and the recovery
+    // We want to discount the flash frame itself and the recovery
     // frame that follows as both will have poor scores.
     flash_detected = detect_flash(twopass, i + offset) ||
                      detect_flash(twopass, i + offset + 1);
@@ -1479,7 +1479,7 @@ void set_last_prev_low_err(int *cur_start_ptr, int *cur_last_ptr, int *cut_pos,
         int available =
             tentative_start - cut_pos[count_cuts - 2] > min_shrink_len &&
             cur_start - tentative_start < prev_lows;
-        // shrinking too agressively may worsen performance
+        // shrinking too aggressively may worsen performance
         // set stricter thres for shorter length
         double ratio_thres =
             1.0 * (cur_start - tentative_start) / (double)(min_shrink_len) +
@@ -1505,7 +1505,7 @@ void set_last_prev_low_err(int *cur_start_ptr, int *cur_last_ptr, int *cut_pos,
         int available =
             tentative_start - cut_pos[count_cuts - 2] > min_shrink_len &&
             cur_start - tentative_start < prev_lows;
-        // shrinking too agressively may worsen performance
+        // shrinking too aggressively may worsen performance
         double ratio_thres =
             1.0 * (cur_start - tentative_start) / (double)(min_shrink_len) +
             1.0;
@@ -1796,7 +1796,7 @@ static int is_last_subgop(AV2_COMP *cpi) {
  * \ingroup gf_group_algo
  * This function defines the structure of a GF group, along with various
  * parameters regarding bit-allocation and quality setup in the special
- * case of one pass encoding where no lookahead stats are avialable.
+ * case of one pass encoding where no lookahead stats are available.
  *
  * \param[in]    cpi               Top-level encoder structure
  * \param[in]    curr_frame_type   Frame type of the current frame in subgop
@@ -2293,7 +2293,7 @@ static void define_gf_group(AV2_COMP *cpi, FIRSTPASS_STATS *this_frame,
 
 #if GROUP_ADAPTIVE_MAXQ
   // Calculate an estimate of the maxq needed for the group.
-  // We are more agressive about correcting for sections
+  // We are more aggressive about correcting for sections
   // where there could be significant overshoot than for easier
   // sections where we do not wish to risk creating an overshoot
   // of the allocated bit budget.
@@ -3391,7 +3391,7 @@ void av2_get_second_pass_params(AV2_COMP *cpi,
         gf_group->update_type[gf_group->index] != FWD_KF_SUCCESSOR_UPDATE) {
       cpi->no_show_fwd_kf = 1;
     }
-    // If this is an arf frame then we dont want to read the stats file or
+    // If this is an arf frame then we don't want to read the stats file or
     // advance the input pointer as we already have what we need.
     if (update_type == ARF_UPDATE || update_type == INTNL_ARF_UPDATE ||
         update_type == KFFLT_UPDATE) {
@@ -3590,7 +3590,7 @@ void av2_get_second_pass_params(AV2_COMP *cpi,
     define_gf_group(cpi, &this_frame, frame_params, max_gop_length);
 
     /*
-     * If last frame is OVERLAY_UDPATE then it is good quality frame.
+     * If last frame is OVERLAY_UPDATE then it is good quality frame.
      * This flag is an indicator to not set another good quality frame
      * consecutively in next gop.
      */

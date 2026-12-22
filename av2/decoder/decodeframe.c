@@ -1087,7 +1087,7 @@ static AVM_INLINE void decode_token_recon_block(AV2Decoder *const pbi,
     mu_blocks_wide = AVMMIN(max_blocks_wide, mu_blocks_wide);
     mu_blocks_high = AVMMIN(max_blocks_high, mu_blocks_high);
 
-    // For 256x256 and 256x128 coding blocks, the coefficents/resdiuals are
+    // For 256x256 and 256x128 coding blocks, the coefficients/residuals are
     // divided into 64x* blocks, and each 64x64 block is coded in 128x128 unit.
     // For example, for a 256x256 coding block, the coding order of 64x64
     // residual blocks are following:
@@ -1284,7 +1284,7 @@ static AVM_INLINE void decode_token_recon_block(AV2Decoder *const pbi,
                 const int plane_unit_width =
                     get_plane_tx_unit_width(xd, plane_bsize, plane, col, ss_x);
 
-                // When chroma TU is assocated with multiple luma TUs, the
+                // When chroma TU is associated with multiple luma TUs, the
                 // chroma TU is parsed/reconstructed fewer times than
                 // associated luama TUs. For example, in YUV420 format, one
                 // 64x64 chroma TU is associated with four 64x64 luma TUs,
@@ -1766,7 +1766,7 @@ static PARTITION_TYPE read_partition(const AV2_COMMON *const cm,
   // allow do whatever implied first, then if not possible
   // use BRU to set do split to false
   if (is_do_split_implied(partition_allowed, &implied_do_split)) {
-    // BRU inactive won't go futher implied partition
+    // BRU inactive won't go further implied partition
     if (!bru_is_sb_active(cm, mi_col, mi_row) ||
         cm->bridge_frame_info.is_bridge_frame) {
       do_split = false;
@@ -2484,13 +2484,13 @@ static AVM_INLINE void decode_restoration_mode(AV2_COMMON *cm,
     if (avm_rb_read_bit(rb))
       cm->rst_info[0].restoration_unit_size = size >> 1;
     else {
-      if (cm->mib_size == 64) {  // sb_szie == 256
+      if (cm->mib_size == 64) {  // sb_size == 256
         cm->rst_info[0].restoration_unit_size = size;
       } else {
         if (avm_rb_read_bit(rb))
           cm->rst_info[0].restoration_unit_size = size;
         else {
-          if (cm->mib_size == 32) {  // sb_szie == 128
+          if (cm->mib_size == 32) {  // sb_size == 128
             cm->rst_info[0].restoration_unit_size = size >> 2;
           } else {
             if (avm_rb_read_bit(rb))
@@ -2508,13 +2508,13 @@ static AVM_INLINE void decode_restoration_mode(AV2_COMMON *cm,
       if (avm_rb_read_bit(rb))
         cm->rst_info[1].restoration_unit_size = size >> 1;
       else {
-        if (cm->mib_size == 64) {  // sb_szie == 256
+        if (cm->mib_size == 64) {  // sb_size == 256
           cm->rst_info[1].restoration_unit_size = size;
         } else {
           if (avm_rb_read_bit(rb))
             cm->rst_info[1].restoration_unit_size = size;
           else {
-            if (cm->mib_size == 32) {  // sb_szie == 128
+            if (cm->mib_size == 32) {  // sb_size == 128
               cm->rst_info[1].restoration_unit_size = size >> 2;
             } else {
               if (avm_rb_read_bit(rb))
@@ -6946,7 +6946,7 @@ static void check_consistent_disp_order_hint_derivation(AV2Decoder *pbi,
         if (disp_order_unconstrained != disp_order_op_constrained) {
           avm_internal_error(&cm->error, AVM_CODEC_UNSUP_BITSTREAM,
                              "Inconsistent display order hint derivation "
-                             "accross different operating points.");
+                             "across different operating points.");
         }
       }
     }
@@ -7355,7 +7355,7 @@ static void check_lcr_mlayer_tlayer_conformance(
 }
 
 // This function calls check_lcr_mlayer_tlayer_conformance function to perform
-// conformance checks accross the LCRs and xlayers present in the bitstream.
+// conformance checks across the LCRs and xlayers present in the bitstream.
 static void check_lcr_layer_map_conformance(struct AV2Decoder *pbi,
                                             const int xlayer_id) {
   AV2_COMMON *const cm = &pbi->common;
@@ -7445,7 +7445,7 @@ static void check_ops_mlayer_tlayer_conformance(
 }
 
 // This function calls check_ops_mlayer_tlayer_conformance function to perform
-// conformance checks accross the OPSes and xlayers present in the bitstream.
+// conformance checks across the OPSes and xlayers present in the bitstream.
 static void check_ops_layer_map_conformance(struct AV2Decoder *pbi,
                                             const int xlayer_id) {
   AV2_COMMON *const cm = &pbi->common;
@@ -8399,7 +8399,7 @@ static int read_uncompressed_header(AV2Decoder *pbi, OBU_TYPE obu_type,
 
       // Reference rankings will be implicitly derived in av2_get_ref_frames,
       // but if the explicit mode is used, reference indices will be signaled,
-      // which overwrites the implictly derived ones.
+      // which overwrites the implicitly derived ones.
       int explicit_ref_frame_map = -1;
       // explicit_ref_frame_map is always true when frame_type is s_frame.
       // explicit_ref_frame_map is always false when frame_type is key_frame or
@@ -8532,13 +8532,13 @@ static int read_uncompressed_header(AV2Decoder *pbi, OBU_TYPE obu_type,
                   ref_index_list[i] = default_map_idx;
                 }
               }
-              // check if reference mapping is consistent accross possible
+              // check if reference mapping is consistent across possible
               // operating points
               if (!is_reference_mapping_consistent(
                       ref_index_list, constrained_ref_index_list)) {
                 avm_internal_error(&cm->error, AVM_CODEC_UNSUP_BITSTREAM,
                                    "Inconsistent reference index mapping "
-                                   "accross different operating points.");
+                                   "across different operating points.");
               }
             }
           }
@@ -9184,7 +9184,7 @@ static int read_uncompressed_header(AV2Decoder *pbi, OBU_TYPE obu_type,
     setup_film_grain(pbi, rb);
     features->enable_imp_msk_bld = seq_params->enable_imp_msk_bld;
     // TIP frame will be output for displaying
-    // No futher processing needed
+    // No further processing needed
     return 0;
   }
   features->tx_mode = read_tx_mode(rb, features->coded_lossless);

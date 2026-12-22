@@ -28,8 +28,6 @@
 #include "avm/avm_integer.h"
 #include "avm_ports/mem.h"
 
-using libavm_test::ACMRandom;
-
 namespace {
 
 typedef void (*FwdFunc)(const int16_t *in, tran_low_t *out, int stride,

@@ -466,7 +466,7 @@ static struct av2_extracfg default_extra_cfg = {
   2,    // enable optical flow MV search (screen content only [default])
   1,    // enable block adaptive weighted prediction (BAWP)
   1,    // enable compound weighted prediction (CWP)
-  1,    // eanble implicit masked blending
+  1,    // enable implicit masked blending
   1,    // enable forward skip coding
   1,    // enable idtx intra for fsc is disabled case
   1,    // enable intra secondary transform

@@ -102,7 +102,7 @@ typedef enum { ORIG = 0, THREE_QUARTER = 1, ONE_HALF = 2 } RESIZE_STATE;
  * \brief  Rate Control parameters and status
  */
 typedef struct {
-  // Rate targetting variables
+  // Rate targeting variables
 
   /*!
    * Baseline target rate for frame before adjustment for previous under or

@@ -672,7 +672,7 @@ typedef struct CropWindow {
   int conf_win_bottom_offset;
 } CropWindow;
 
-// Tile Info Syntax stucture: parses the tile information
+// Tile Info Syntax structure: parses the tile information
 // in the Sequence header and Multi Frame Header
 // Different from CommonTilesParams which is used to process the tiles
 typedef struct TileInfoSyntax {
@@ -965,7 +965,7 @@ typedef struct OperatingPointSet {
   // NOTE: One instance of OperatingPointSet per OPS OBU
   // This needs to be stored in ops_list[xlayer_id][ops_id]
   // If an OPS with a duplicate ID is received, then it will
-  // overwrite the exisiting slot in the list.
+  // overwrite the existing slot in the list.
 
   int valid;
   int obu_xlayer_id;
@@ -2062,7 +2062,7 @@ typedef struct BRU_Info {
    */
   int enabled;
   /*!
-   * referece idx that recon will be updated to
+   * reference idx that recon will be updated to
    */
   int update_ref_idx;  // indicate which ref buf is to be updated
   /*!
@@ -2080,7 +2080,7 @@ typedef struct BRU_Info {
   /*!
    * Store frame context of bru ref_frame
    */
-  FRAME_CONTEXT update_ref_fc;  // to store reference fc befor swap
+  FRAME_CONTEXT update_ref_fc;  // to store reference fc before swap
   /*!
    * Store frame score computed in av2_get_ref_frames
    */
@@ -2176,7 +2176,7 @@ struct quantization_matrix_set {
    */
   int quantizer_matrix_allocated;
   /*!
-   * Indicates number of vaild planes for the quantization matrices
+   * Indicates number of valid planes for the quantization matrices
    */
   int quantizer_matrix_num_planes;
 };
@@ -2223,24 +2223,24 @@ component
    */
   int scaling_shift;  // values : 8..11
   /*!
-   * the number of auto-regressive coeffi cients for luma and chroma
+   * the number of auto-regressive coefficients for luma and chroma
    */
   int ar_coeff_lag;  // values:  0..3
 
   /*!
-   * auto-regressive coeffi cients used for the Y plane.
+   * auto-regressive coefficients used for the Y plane.
    */
   int ar_coeffs_y[24];
   /*!
-   * auto-regressive coeffi cients used for the U plane.
+   * auto-regressive coefficients used for the U plane.
    */
   int ar_coeffs_cb[25];
   /*!
-   * auto-regressive coeffi cients used for the V plane.
+   * auto-regressive coefficients used for the V plane.
    */
   int ar_coeffs_cr[25];
   /*!
-   * the range of the auto-regressive coeffi cients
+   * the range of the auto-regressive coefficients
    */
   int ar_coeff_shift;  // values : 6..9
   /*!
@@ -4418,7 +4418,7 @@ static AVM_INLINE bool is_luma_chroma_share_same_partition(
   }
   // intra sdp logic - If the first two splits of luma prtition from 64X64
   // block is in the opposite direction chroma will use luma partition.
-  // otherwise chroma will have a seperate tree
+  // otherwise chroma will have a separate tree
   for (int idx = 0; idx < 4; idx++) {
     const PARTITION_TREE *sub_tree = ptree_luma->sub_tree[idx];
     if (sub_tree && sub_tree->partition != PARTITION_INVALID) {
@@ -4430,7 +4430,7 @@ static AVM_INLINE bool is_luma_chroma_share_same_partition(
   return true;
 }
 
-// This function is the basic partition comparision for decide if CFL can be
+// This function is the basic partition comparison for decide if CFL can be
 // allowed for all the children for a chroma blocks starting from 64X64 in
 // chroma tree in key frames current_partition refers to the current chrom
 // partition luma partition is the collocated luma partition When luma and cfl
@@ -6019,7 +6019,7 @@ static INLINE uint64_t derive_output_order_idx(AV2_COMMON *cm,
   return ((max_mlayer_id + 1) * display_order) + mlayer_id;
 }
 
-// This function intializes ci_params for the mlayer[mlayer_id] to default
+// This function initializes ci_params for the mlayer[mlayer_id] to default
 // values.
 static INLINE void av2_initialize_ci_params(ContentInterpretation *ci_params) {
   ci_params->ci_chroma_sample_position[0] = AVM_CSP_UNSPECIFIED;

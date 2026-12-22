@@ -3521,7 +3521,7 @@ static GdfStripeBuf *get_gdf_stripe_bufs(AV2_COMP *cpi, int num_bufs) {
 }
 
 /*!\brief Function to perform rate-distortion optimization for GDF
- *        and then apply the selected GDF parameteres to filter the current
+ *        and then apply the selected GDF parameters to filter the current
  * frame
  */
 void gdf_optimize_frame(AV2_COMP *cpi, AV2_COMMON *cm) {
@@ -6699,7 +6699,7 @@ void enc_bru_swap_ref(AV2_COMMON *const cm) {
             break;
           }
         }
-        // happend in encoder only, decoder do not know bru.ref_order yet
+        // happened in encoder only, decoder do not know bru.ref_order yet
         if (cm->bru.update_ref_idx == -1 && scores != NULL) {
           const int max_ranked = AVMMIN(cm->bru.ref_n_ranked, REF_FRAMES);
           for (int i = num_past_refs; i < max_ranked; i++) {

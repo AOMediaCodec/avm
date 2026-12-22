@@ -201,7 +201,7 @@ static void ccso_derive_src_info(const AV2_COMMON *cm, CcsoCtx *ctx,
                                  blk_size_y >> (MI_SIZE_LOG2 - y_uv_vscale))) {
         continue;
       }
-      // reset begining of FSU
+      // reset beginning of FSU
       const uint16_t *src_y_unit = src_y;
       uint8_t *src_unit_0 = src_cls0;
       uint8_t *src_unit_1 = src_cls1;

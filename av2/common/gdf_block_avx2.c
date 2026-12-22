@@ -162,7 +162,7 @@ void gdf_set_lap_and_cls_unit_avx2(
   }
 }
 
-/*!\brief Function to apply expected coding error and controling parameter
+/*!\brief Function to apply expected coding error and controlling parameter
  * (i.e., scaling) to generate the final filtered block
  */
 void gdf_compensation_unit_avx2(uint16_t *rec_pnt, const int rec_stride,

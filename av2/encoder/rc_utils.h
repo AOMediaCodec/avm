@@ -233,8 +233,8 @@ static AVM_INLINE int get_regulated_q_undershoot(AV2_COMP *const cpi,
  * \param[in]     cpi             Top-level encoder structure
  * \param[out]    loop            Should we go around the recode loop again
  * \param[in,out] q               New q index value
- * \param[in,out] q_low           Low q index limit for this loop itteration
- * \param[in,out] q_high          High q index limit for this loop itteration
+ * \param[in,out] q_low           Low q index limit for this loop iteration
+ * \param[in,out] q_high          High q index limit for this loop iteration
  * \param[in]     top_index       Max permited new value for q index
  * \param[in]     bottom_index    Min permited new value for q index
  * \param[in,out] undershoot_seen Have we seen undershoot on this frame
@@ -242,7 +242,7 @@ static AVM_INLINE int get_regulated_q_undershoot(AV2_COMP *const cpi,
  * \param[in,out] low_cr_seen     Have we previously trriggered recode
  *                                because the compression ration was less
  *                                than a given minimum threshold.
- * \param[in]     loop_count      Loop itterations so far.
+ * \param[in]     loop_count      Loop iterations so far.
  *
  */
 static AVM_INLINE void recode_loop_update_q(

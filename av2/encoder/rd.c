@@ -959,7 +959,7 @@ static void set_block_thresholds(const AV2_COMMON *cm, RD_OPT *rd) {
 
 void av2_fill_coeff_costs(CoeffCosts *coeff_costs, FRAME_CONTEXT *fc,
                           const int num_planes) {
-  // Look-up take to retrive data from precomputed cost array
+  // Look-up take to retrieve data from precomputed cost array
   static const uint8_t trel_abslev[15][4] = {
     { 2, 1, 1, 2 },  // qIdx=1
     { 2, 3, 1, 2 },  // qidx=2

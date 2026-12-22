@@ -749,7 +749,7 @@ typedef struct MV_SPEED_FEATURES {
   // Use fast motion vector search algorithms for allowed mv precisions.
   // Subpel mvs can use diamond search. Full pel mvs can use existing
   // fast search algorithms if they are called through
-  // av2_single_motion_search() funtion
+  // av2_single_motion_search() function
   int fast_mv_search;
 } MV_SPEED_FEATURES;
 
@@ -1465,7 +1465,7 @@ typedef struct RD_CALC_SPEED_FEATURES {
   bool disable_tcq;
 
   // Whether to compute distortion in the image domain (slower but
-  // more accurate), or in the transform domain (faster but less acurate).
+  // more accurate), or in the transform domain (faster but less accurate).
   // 0: use image domain
   // 1: use transform domain in tx_type search, and use image domain for
   // RD_STATS
@@ -1830,7 +1830,7 @@ typedef struct FLEXMV_PRECISION_SPEED_FEATURES {
 /*!\endcond */
 
 /*!
- * \brief Top level speed vs quality trade off data struture.
+ * \brief Top level speed vs quality trade off data structure.
  */
 typedef struct SPEED_FEATURES {
   /*!

@@ -1179,7 +1179,8 @@ static AVM_INLINE void av2_set_tile_info(AV2_COMMON *const cm,
 
   // configure tile rows
   if (tiles->uniform_spacing) {
-    // add BRU conditon here, not affect the result but make the code consistant
+    // add BRU condition here, not affect the result but make the code
+    // consistent
     if (!cm->bru.enabled || !cm->bru.frame_inactive_flag) {
       tiles->log2_rows = AVMMAX(tile_cfg->tile_rows, tiles->min_log2_rows);
       tiles->log2_rows = AVMMIN(tiles->log2_rows, tiles->max_log2_rows);

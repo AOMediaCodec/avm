@@ -130,7 +130,7 @@ struct AV2_COMP;
  * SSE and produce a higher PSNR for the current frame, \n
  * while oversmoothing it and degradating the quality for prediction for future
  * frames and leanding to a suboptimal performance overall. \n
- * Function "try_filter_frame" is the referrence for applying deblock filtering
+ * Function "try_filter_frame" is the reference for applying deblock filtering
  * with a given filter level and computatition of SSE.
  *
  * \par

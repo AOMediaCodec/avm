@@ -84,7 +84,7 @@ void av2_ext_highbd_warp_affine_scaled_sse2(
           (int64_t)mat[4] * src_x + (int64_t)mat[5] * src_y + (int64_t)mat[1];
 
       // Top left location in ref frame of a 4x4 block
-      // We need to do (- 2 * (1 << WARPEDMODEL_PREC_BITS)) becasue actual dst_x
+      // We need to do (- 2 * (1 << WARPEDMODEL_PREC_BITS)) because actual dst_x
       // and dst_y is computed at the center of the 4x4 block
       const int64_t x4_org =
           (dst_x >> subsampling_x) - 2 * (1 << WARPEDMODEL_PREC_BITS);

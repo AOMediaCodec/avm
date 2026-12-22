@@ -55,7 +55,7 @@ void read_gdf(AV2_COMMON *cm, avm_reader *r, MACROBLOCKD *const xd) {
   if (cm->bru.frame_inactive_flag) return;
   if (cm->bru.enabled && cm->gdf_info.gdf_mode == 1) {
     avm_internal_error(&cm->error, AVM_CODEC_ERROR,
-                       "BRU frame cannnot use gdf_mode 1");
+                       "BRU frame cannot use gdf_mode 1");
   }
 
   for (int mi_row = xd->mi_row; mi_row < xd->mi_row + cm->mib_size; mi_row++) {

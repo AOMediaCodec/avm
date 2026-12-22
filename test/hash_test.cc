@@ -89,7 +89,7 @@ void AV2Crc32cHashTest::RunCheckOutput(get_crc32c_value_func test_impl) {
   buffer_[0] += 1;
   uint32_t crc3 = test_impl(&calc_, buffer_, length_);
   uint32_t crc4 = ref_impl(&calc_, buffer_, length_);
-  ASSERT_NE(crc0, crc3);  // crc shoud not equal to previous one
+  ASSERT_NE(crc0, crc3);  // crc should not equal to previous one
   ASSERT_EQ(crc3, crc4);
 }
 
