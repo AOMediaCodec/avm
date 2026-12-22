@@ -137,9 +137,12 @@ typedef struct InterModeSearchState {
   int single_newmv_valid[NUM_MV_PRECISIONS][MAX_REF_MV_SEARCH]
                         [SINGLE_REF_FRAMES];
 
-  int64_t modelled_rd[MB_MODE_COUNT][MAX_REF_MV_SEARCH][SINGLE_REF_FRAMES];
-  // The rd of simple translation in single inter modes
-  int64_t simple_rd[MB_MODE_COUNT][MAX_REF_MV_SEARCH][SINGLE_REF_FRAMES];
+  int64_t modelled_rd[SINGLE_INTER_MODE_END][MAX_REF_MV_SEARCH]
+                     [SINGLE_REF_FRAMES];
+  // The rd of simple translation in single inter modes, indexed by
+  // single_inter_mode_idx(mode).
+  int64_t simple_rd[SINGLE_INTER_MODE_NUM][MAX_REF_MV_SEARCH]
+                   [SINGLE_REF_FRAMES];
   // Best fast/full RD per single-ref inter mode, use_amvd option, and
   // reference frame. Aggregated as the minimum across all motion modes,
   // ref_mv_idx, MV precisions, bawp, refinemv and jmvd tuples for a given
@@ -2238,7 +2241,7 @@ static const int comp_ref_priority[15][2] = {
 
 // Returns 1 if a compound reference pair (ref_frame, second_ref_frame) should
 // be pruned based on the reduce_comp_refs speed feature limit.
-static AVM_INLINE int prune_comp_ref_by_priority(
+static AVM_NOINLINE int prune_comp_ref_by_priority(
     const INTER_MODE_SPEED_FEATURES *inter_sf, PREDICTION_MODE mode,
     int ref_frame, int second_ref_frame) {
   const int reduce_comp_refs = inter_sf->reduce_comp_refs;
@@ -2318,7 +2321,7 @@ static AVM_INLINE int prune_single_by_reference_rd(
 //
 // NEARMV / WARPMV / WARP_NEWMV do not support AMVD, so they are
 // always written to the use_amvd=0 slot.
-static AVM_INLINE int prune_newmv_modes_by_prior_rd(
+static AVM_NOINLINE int prune_newmv_modes_by_prior_rd(
     const AV2_COMP *cpi, const InterModeSearchState *search_state,
     PREDICTION_MODE this_mode, int ref_frame, int use_amvd) {
   if (!cpi->sf.inter_sf.prune_newmv_modes_using_prior_rd) return 0;
@@ -3222,9 +3225,10 @@ static AVM_INLINE int evaluate_motion_mode_trial(
 
   const int64_t tmp_rd = RDCOST(x->rdmult, rd_stats->rate, rd_stats->dist);
 
-  if (best->num_rd_check == 0 && !has_second_ref(base_mbmi)) {
-    args->simple_rd[base_mbmi->mode][get_ref_mv_idx(mbmi, 0)]
-                   [COMPACT_INDEX0_NRS(mbmi->ref_frame[0])] = tmp_rd;
+  if (best->num_rd_check == 0 && !has_second_ref(base_mbmi) &&
+      args->simple_rd != NULL) {
+    args->simple_rd[single_inter_mode_idx(base_mbmi->mode)][get_ref_mv_idx(
+        mbmi, 0)][COMPACT_INDEX0_NRS(mbmi->ref_frame[0])] = tmp_rd;
   }
 
   if (best->num_rd_check == 0 || tmp_rd < best->best_rd) {
@@ -4504,7 +4508,7 @@ typedef struct {
 } PruneInfoFromTpl;
 
 // TODO(Remya): Check if get_tpl_stats_b() can be reused
-static AVM_INLINE void get_block_level_tpl_stats(
+static AVM_NOINLINE void get_block_level_tpl_stats(
     AV2_COMP *cpi, BLOCK_SIZE bsize, int mi_row, int mi_col, int *valid_refs,
     PruneInfoFromTpl *inter_cost_info_from_tpl) {
   const GF_GROUP *const gf_group = &cpi->gf_group;
@@ -4659,10 +4663,10 @@ static int skip_repeated_newmv(
       i = av2_ref_mv_idx_type(mbmi, temp_mv_idx);
 
       // Check if the motion search result same as previous results
-      if (cur_mv[0].as_int ==
+      if (args->single_newmv_valid[pb_mv_precision][temp_mv_idx[0]][refs[0]] &&
+          cur_mv[0].as_int ==
               args->single_newmv[pb_mv_precision][temp_mv_idx[0]][refs[0]]
-                  .as_int &&
-          args->single_newmv_valid[pb_mv_precision][temp_mv_idx[0]][refs[0]]) {
+                  .as_int) {
         // If the compared mode has no valid rd, it is unlikely this
         // mode will be the best mode
         if (mode_info[i].rd == INT64_MAX) {
@@ -4738,8 +4742,11 @@ static int skip_repeated_newmv(
 
     args->modelled_rd[this_mode][ref_mv_idx[0]][refs[0]] =
         args->modelled_rd[this_mode][i][refs[0]];
-    args->simple_rd[this_mode][ref_mv_idx[0]][refs[0]] =
-        args->simple_rd[this_mode][i][refs[0]];
+    if (args->simple_rd != NULL) {
+      const int mode_idx = single_inter_mode_idx(this_mode);
+      args->simple_rd[mode_idx][ref_mv_idx[0]][refs[0]] =
+          args->simple_rd[mode_idx][i][refs[0]];
+    }
     mode_info[ref_mv_idx_type].rd = mode_info[i].rd;
     mode_info[ref_mv_idx_type].rate_mv = this_rate_mv;
 
@@ -6411,8 +6418,9 @@ static int64_t handle_inter_mode(
   // RD threshold at the entry of this function. Used by the ref_mv_idx
   // pre-screening when ref_mv_idx_mask_use_best_rd is off.
   const int64_t entry_ref_best_rd = ref_best_rd;
-  set_precision_set(cm, xd, mbmi, bsize);
-  set_most_probable_mv_precision(cm, mbmi, bsize);
+  assert(mbmi->max_mv_precision == xd->sbi->sb_mv_precision);
+  assert(mbmi->mb_precision_set ==
+         av2_get_mv_precision_set(mbmi->max_mv_precision));
   const PRECISION_SET *precision_def =
       &av2_mv_precision_sets[mbmi->mb_precision_set];
   if (is_pb_mv_prec_active) {
@@ -6423,16 +6431,16 @@ static int64_t handle_inter_mode(
       MvSubpelPrecision pb_mv_precision =
           precision_def->precision[precision_dx];
       assert(pb_mv_precision <= mbmi->max_mv_precision);
-      set_mv_precision(mbmi, pb_mv_precision);
+      mbmi->pb_mv_precision = pb_mv_precision;
 
       flex_mv_cost[pb_mv_precision] = cost_mv_precision(
           mode_costs, mbmi->max_mv_precision, pb_mv_precision, down_ctx,
           mbmi->most_probable_pb_mv_precision, mpp_flag_context, mbmi);
     }
+    mbmi->pb_mv_precision = mbmi->max_mv_precision;
   }
   mbmi->bawp_flag[0] = 0;
   mbmi->bawp_flag[1] = 0;
-  set_mv_precision(mbmi, mbmi->max_mv_precision);
 
   // Setup search environment and state for evaluating inter prediction
   // candidates across MV precisions.
@@ -7535,7 +7543,7 @@ void av2_rd_pick_intra_mode_sb(const struct AV2_COMP *cpi, ThreadData *td,
 static INLINE void init_mbmi(MB_MODE_INFO *mbmi, PREDICTION_MODE curr_mode,
                              const MV_REFERENCE_FRAME *ref_frames,
                              const AV2_COMMON *cm, MACROBLOCKD *const xd,
-                             const SB_INFO *sbi) {
+                             const SB_INFO *sbi, bool init_mv_precision_set) {
   PALETTE_MODE_INFO *const pmi = &mbmi->palette_mode_info;
   mbmi->ref_mv_idx[0] = 0;
   mbmi->ref_mv_idx[1] = 0;
@@ -7565,10 +7573,15 @@ static INLINE void init_mbmi(MB_MODE_INFO *mbmi, PREDICTION_MODE curr_mode,
   mbmi->local_ccso_blk_flag = 1;
   mbmi->local_gdf_mode = 1;
 
-  set_default_max_mv_precision(mbmi, sbi->sb_mv_precision);
-  set_mv_precision(mbmi, mbmi->max_mv_precision);
-  set_default_precision_set(cm, mbmi, mbmi->sb_type[PLANE_TYPE_Y]);
-  set_most_probable_mv_precision(cm, mbmi, mbmi->sb_type[PLANE_TYPE_Y]);
+  if (init_mv_precision_set) {
+    set_default_max_mv_precision(mbmi, sbi->sb_mv_precision);
+    set_mv_precision(mbmi, mbmi->max_mv_precision);
+    set_default_precision_set(cm, mbmi, mbmi->sb_type[PLANE_TYPE_Y]);
+    set_most_probable_mv_precision(cm, mbmi, mbmi->sb_type[PLANE_TYPE_Y]);
+  } else {
+    assert(mbmi->max_mv_precision == sbi->sb_mv_precision);
+    mbmi->pb_mv_precision = mbmi->max_mv_precision;
+  }
 
   mbmi->warp_ref_idx = 0;
   mbmi->max_num_warp_candidates = 0;
@@ -7636,7 +7649,7 @@ static AVM_INLINE void rd_pick_skip_mode(
   }
 
   mbmi->skip_mode = mbmi->skip_txfm[xd->tree_type == CHROMA_PART] = 1;
-  init_mbmi(mbmi, this_mode, ref_frames, cm, xd, xd->sbi);
+  init_mbmi(mbmi, this_mode, ref_frames, cm, xd, xd->sbi, true);
   mbmi->fsc_mode[PLANE_TYPE_Y] = 0;
   mbmi->fsc_mode[PLANE_TYPE_UV] = 0;
 
@@ -7849,6 +7862,9 @@ static AVM_INLINE void refine_winner_mode_tx(
   int64_t best_rd;
   const int num_planes = av2_num_planes(cm);
 
+  // No best mode identified so far
+  if (best_mbmode->mode == MODE_INVALID) return;
+
   if (!is_winner_mode_processing_enabled(cpi, best_mbmode)) return;
 
   // Dry pass ranks partition shapes only, so winner-mode TX refinement is
@@ -7859,9 +7875,6 @@ static AVM_INLINE void refine_winner_mode_tx(
 
   // Set params for winner mode evaluation
   set_mode_eval_params(cpi, x, WINNER_MODE_EVAL);
-
-  // No best mode identified so far
-  if (best_mbmode->mode == MODE_INVALID) return;
 
   best_rd = RDCOST(x->rdmult, rd_cost->rate, rd_cost->dist);
   for (int mode_idx = 0; mode_idx < winner_mode_count; mode_idx++) {
@@ -8315,18 +8328,46 @@ static AVM_INLINE void init_intra_mode_search_state(
     intra_search_state->best_pred_rd[i] = INT64_MAX;
 }
 
+static INLINE bool need_single_inter_rd_table(const AV2_COMP *cpi) {
+  const AV2_COMMON *const cm = &cpi->common;
+  const INTER_MODE_SPEED_FEATURES *const inter_sf = &cpi->sf.inter_sf;
+  if (!inter_sf->prune_newmv_modes_using_prior_rd) return false;
+  if (cm->ref_frames_info.num_total_refs > 3) return true;
+  const bool warp_delta_enabled =
+      (cm->features.enabled_motion_modes & (1 << WARP_DELTA)) != 0;
+  return warp_delta_enabled && ((cm->features.allow_warpmv_mode &&
+                                 cpi->oxcf.gf_cfg.lag_in_frames != 0) ||
+                                inter_sf->prune_warp_delta_modes > 0);
+}
+
+static AVM_INLINE void reset_ref_rd_table(
+    int64_t table[][MAX_REF_MV_SEARCH][SINGLE_REF_FRAMES], int start_mode,
+    int end_mode, int max_drl, int num_total_refs, bool tip_allowed) {
+  for (int m = start_mode; m < end_mode; ++m) {
+    for (int j = 0; j < max_drl; ++j) {
+      for (int r = 0; r < num_total_refs; ++r) table[m][j][r] = INT64_MAX;
+      if (tip_allowed) table[m][j][TIP_FRAME_INDEX] = INT64_MAX;
+    }
+  }
+}
+
 static AVM_INLINE void init_inter_mode_search_state(
     InterModeSearchState *search_state, const AV2_COMP *cpi,
-    const MACROBLOCK *x, BLOCK_SIZE bsize, int64_t best_rd_so_far) {
+    const MACROBLOCK *x, BLOCK_SIZE bsize, int64_t best_rd_so_far,
+    bool comp_ref_allowed, bool prune_comp_by_single,
+    bool use_single_inter_rd) {
   init_intra_mode_search_state(&search_state->intra_search_state);
 
   search_state->best_rd = best_rd_so_far;
   search_state->best_skip_rd[0] = INT64_MAX;
   search_state->best_skip_rd[1] = INT64_MAX;
 
-  av2_zero(search_state->best_mbmode);
-
   search_state->best_mbmode.mode = MODE_INVALID;
+  search_state->best_mbmode.motion_mode = SIMPLE_TRANSLATION;
+  search_state->best_mbmode.ref_frame[0] = NONE_FRAME;
+  search_state->best_mbmode.ref_frame[1] = NONE_FRAME;
+  search_state->best_mbmode.ref_mv_idx[0] = 0;
+  search_state->best_mbmode.ref_mv_idx[1] = 0;
 
   search_state->best_rate_y = INT_MAX;
 
@@ -8336,38 +8377,55 @@ static AVM_INLINE void init_inter_mode_search_state(
 
   search_state->best_skip2 = 0;
 
+  const AV2_COMMON *const cm = &cpi->common;
   const MACROBLOCKD *const xd = &x->e_mbd;
   const MB_MODE_INFO *const mbmi = xd->mi[0];
   const unsigned char segment_id = mbmi->segment_id;
 
-  const bool comp_ref_allowed =
-      cpi->common.current_frame.reference_mode != SINGLE_REFERENCE &&
-      is_comp_ref_allowed(bsize);
   const int end_mode =
       comp_ref_allowed ? COMP_INTER_MODE_END : SINGLE_INTER_MODE_END;
   const int *const rd_threshes = cpi->rd.threshes[segment_id][bsize];
-  for (int i = INTER_MODE_START; i < INTER_MODE_END; ++i)
+  for (int i = INTER_MODE_START; i < end_mode; ++i)
     search_state->mode_threshold[i - INTER_MODE_START] =
         ((int64_t)rd_threshes[i] * x->thresh_freq_fact[bsize][i]) >>
         RD_THRESH_FAC_FRAC_BITS;
 
   search_state->best_intra_rd = INT64_MAX;
 
-  av2_zero(search_state->single_newmv);
-  av2_zero(search_state->single_newmv_rate);
-  av2_zero(search_state->single_newmv_valid);
+  const int num_total_refs = cm->ref_frames_info.num_total_refs;
+  const bool tip_allowed = is_tip_allowed(cm, xd);
+  const int max_drl = AVMMIN(MAX_REF_MV_SEARCH, cm->features.max_drl_bits + 1);
+  const int max_prec = (int)xd->sbi->sb_mv_precision;
+  const int min_prec =
+      (cm->seq_params.enable_flex_mvres && max_prec >= MV_PRECISION_HALF_PEL &&
+       cm->features.use_pb_mv_precision)
+          ? 0
+          : max_prec;
 
-  for (int i = SINGLE_INTER_MODE_START; i < end_mode; ++i) {
-    for (int j = 0; j < MAX_REF_MV_SEARCH; ++j) {
-      for (int ref_frame = 0; ref_frame < SINGLE_REF_FRAMES; ++ref_frame) {
-        search_state->modelled_rd[i][j][ref_frame] = INT64_MAX;
-        if (i < SINGLE_INTER_MODE_END)
-          search_state->simple_rd[i][j][ref_frame] = INT64_MAX;
+  // single_newmv and single_newmv_rate are only read when the corresponding
+  // single_newmv_valid entry is non-zero, so only active validity slots need
+  // initialization.
+  for (int p = min_prec; p <= max_prec; ++p) {
+    for (int j = 0; j < max_drl; ++j) {
+      for (int r = 0; r < num_total_refs; ++r) {
+        search_state->single_newmv_valid[p][j][r] = 0;
+      }
+      if (tip_allowed) {
+        search_state->single_newmv_valid[p][j][TIP_FRAME_INDEX] = 0;
       }
     }
   }
 
-  if (cpi->sf.inter_sf.prune_newmv_modes_using_prior_rd) {
+  reset_ref_rd_table(search_state->modelled_rd, SINGLE_INTER_MODE_START,
+                     SINGLE_INTER_MODE_END, max_drl, num_total_refs,
+                     tip_allowed);
+
+  if (prune_comp_by_single) {
+    reset_ref_rd_table(search_state->simple_rd, 0, SINGLE_INTER_MODE_NUM,
+                       max_drl, num_total_refs, tip_allowed);
+  }
+
+  if (use_single_inter_rd) {
     for (int m = 0; m < SINGLE_INTER_MODE_NUM; ++m) {
       for (int u = 0; u < NUM_USE_AMVD_OPTIONS; ++u) {
         for (int r = 0; r < SINGLE_REF_FRAMES; ++r) {
@@ -8378,8 +8436,8 @@ static AVM_INLINE void init_inter_mode_search_state(
     }
   }
 
-  if (!comp_ref_allowed ||
-      (!cpi->sf.inter_sf.prune_comp_search_by_single_result &&
+  if (!prune_comp_by_single &&
+      (!comp_ref_allowed ||
        !cpi->sf.inter_sf.prune_comp_using_best_single_mode_ref)) {
     return;
   }
@@ -8396,12 +8454,7 @@ static AVM_INLINE void init_inter_mode_search_state(
         state = &search_state->single_state_modelled[dir][mode][ref_frame];
         state->ref_frame = NONE_FRAME;
         state->rd = INT64_MAX;
-      }
-    }
-  }
-  for (int dir = 0; dir < 2; ++dir) {
-    for (int mode = 0; mode < SINGLE_INTER_MODE_NUM; ++mode) {
-      for (int ref_frame = 0; ref_frame < SINGLE_REF_FRAMES; ++ref_frame) {
+
         search_state->single_rd_order[dir][mode][ref_frame] = NONE_FRAME;
       }
     }
@@ -8418,13 +8471,15 @@ static AVM_INLINE void init_inter_mode_search_state(
 static bool mask_says_skip(const mode_skip_mask_t *mode_skip_mask,
                            const MV_REFERENCE_FRAME *ref_frame,
                            const PREDICTION_MODE this_mode) {
-  if (mode_skip_mask->pred_modes[COMPACT_INDEX0_NRS(ref_frame[0])] &
-      ((int64_t)1 << this_mode)) {
+  const int ref0_idx = COMPACT_INDEX0_NRS(ref_frame[0]);
+  assert(ref0_idx < MAX_COMPOUND_REF_INDEX);
+  if (ref0_idx >= MAX_COMPOUND_REF_INDEX) return false;
+  if (mode_skip_mask->pred_modes[ref0_idx] & ((int64_t)1 << this_mode)) {
     return true;
   }
 
-  return mode_skip_mask->ref_combo[COMPACT_INDEX0_NRS(ref_frame[0])]
-                                  [COMPACT_INDEX0_NRS(ref_frame[1]) + 1];
+  return mode_skip_mask
+      ->ref_combo[ref0_idx][COMPACT_INDEX0_NRS(ref_frame[1]) + 1];
 }
 
 static uint64_t fetch_picked_ref_frames_mask(const MACROBLOCK *const x,
@@ -8685,10 +8740,9 @@ static int inter_mode_search_order_independent_skip(
   return 0;
 }
 
-static AVM_INLINE void collect_single_states(const AV2_COMMON *const cm,
-                                             MACROBLOCK *x,
-                                             InterModeSearchState *search_state,
-                                             const MB_MODE_INFO *const mbmi) {
+static AVM_NOINLINE void collect_single_states(
+    const AV2_COMMON *const cm, MACROBLOCK *x,
+    InterModeSearchState *search_state, const MB_MODE_INFO *const mbmi) {
   const FeatureFlags *const features = &cm->features;
   (void)features;
   int i, j;
@@ -8707,10 +8761,10 @@ static AVM_INLINE void collect_single_states(const AV2_COMMON *const cm,
   assert(!has_second_drl(mbmi));
   if (mbmi->use_amvd) return;
   // Simple rd
-  int64_t simple_rd = search_state->simple_rd[this_mode][0][ref_frame];
+  int64_t simple_rd = search_state->simple_rd[mode_offset][0][ref_frame];
   for (int ref_mv_idx = 1; ref_mv_idx < ref_set; ++ref_mv_idx) {
     const int64_t rd =
-        search_state->simple_rd[this_mode][ref_mv_idx][ref_frame];
+        search_state->simple_rd[mode_offset][ref_mv_idx][ref_frame];
     if (rd < simple_rd) simple_rd = rd;
   }
 
@@ -8742,7 +8796,7 @@ static AVM_INLINE void collect_single_states(const AV2_COMMON *const cm,
   search_state->single_state_modelled_cnt[dir][mode_offset]++;
 }
 
-static AVM_INLINE void analyze_single_states(
+static AVM_NOINLINE void analyze_single_states(
     const AV2_COMP *cpi, InterModeSearchState *search_state) {
   const int prune_level = cpi->sf.inter_sf.prune_comp_search_by_single_result;
   assert(prune_level >= 1);
@@ -8865,7 +8919,7 @@ static int compound_skip_get_candidates(
   return candidates;
 }
 
-static int compound_skip_by_single_states(
+static AVM_NOINLINE int compound_skip_by_single_states(
     const AV2_COMP *cpi, const InterModeSearchState *search_state,
     const PREDICTION_MODE this_mode, const MV_REFERENCE_FRAME ref_frame,
     const MV_REFERENCE_FRAME second_ref_frame, const MACROBLOCK *x) {
@@ -9037,7 +9091,7 @@ static INLINE bool in_single_ref_cutoff(const int64_t *ref_frame_rd,
   return ref_frame_rd[frame1] <= cutoff || ref_frame_rd[frame2] <= cutoff;
 }
 
-static AVM_INLINE void evaluate_motion_mode_for_winner_candidates(
+static AVM_NOINLINE void evaluate_motion_mode_for_winner_candidates(
     AV2_COMP *const cpi, MACROBLOCK *const x, RD_STATS *const rd_cost,
     HandleInterModeArgs *const args, TileDataEnc *const tile_data,
     PICK_MODE_CONTEXT *const ctx,
@@ -9388,7 +9442,7 @@ static AVM_INLINE int is_check_in_winner(const AV2_COMP *cpi,
 // speed feature. This list consists of modes that have only searched
 // SIMPLE_TRANSLATION. The final list will be used to search other motion
 // modes after the initial RD search.
-static void handle_winner_cand(
+static AVM_NOINLINE void handle_winner_cand(
     MB_MODE_INFO *const mbmi,
     motion_mode_best_st_candidate *best_motion_mode_cands,
     int max_winner_motion_mode_cand, int64_t this_rd,
@@ -9704,7 +9758,7 @@ static void av2_evaluate_intra_modes_in_inter_frame(
 
             MV_REFERENCE_FRAME refs[2] = { INTRA_FRAME, NONE_FRAME };
 
-            init_mbmi(mbmi, this_mode, refs, cm, xd, xd->sbi);
+            init_mbmi(mbmi, this_mode, refs, cm, xd, xd->sbi, true);
             txfm_info->skip_txfm = 0;
 
             if (mbmi->use_dpcm_y > 0 &&
@@ -9877,22 +9931,44 @@ static const MODE_REF_TUPLE ref_frame_centric_eval_order[] = {
   MODE_REF_COMPOUND_GROUP(1, 6),
   MODE_REF_COMPOUND_GROUP(2, 6),
 };
-#undef MODE_REF_SINGLE_GROUP
 #undef MODE_REF_COMPOUND_GROUP
 #undef MODE_REF_SAME_REF_GROUP
+
+// Exact single-reference subsequence of ref_frame_centric_eval_order[] used
+// when compound prediction is disallowed.
+static const MODE_REF_TUPLE single_ref_eval_order[] = {
+  MODE_REF_TIP_GROUP,
+  MODE_REF_SINGLE_GROUP(0),
+  MODE_REF_SINGLE_GROUP(1),
+  MODE_REF_SINGLE_GROUP(2),
+  MODE_REF_SINGLE_GROUP(3),
+  MODE_REF_SINGLE_GROUP(4),
+  MODE_REF_SINGLE_GROUP(5),
+  MODE_REF_SINGLE_GROUP(6),
+};
+#undef MODE_REF_SINGLE_GROUP
 #undef MODE_REF_TIP_GROUP
 // clang-format on
 
-static const int ref_frame_centric_eval_order_num =
-    (int)(sizeof(ref_frame_centric_eval_order) /
-          sizeof(ref_frame_centric_eval_order[0]));
-// Tripwire: if the LUT above grows or shrinks, this assert fires so any
-// caller-side dependencies on the count are re-audited before shipping.
-// Update the literal deliberately.
+// Tripwires: if the LUTs above grow or shrink, these asserts fire so any
+// caller-side dependencies on the counts are re-audited before shipping.
+// Update the literals deliberately.
 static_assert(sizeof(ref_frame_centric_eval_order) /
                       sizeof(ref_frame_centric_eval_order[0]) ==
                   210,
               "ref_frame_centric_eval_order size changed; audit callers.");
+static_assert(sizeof(single_ref_eval_order) /
+                      sizeof(single_ref_eval_order[0]) ==
+                  2 + 5 * INTER_REFS_PER_FRAME,
+              "single_ref_eval_order size changed; audit callers.");
+
+// Exclusive end indices in ref_frame_centric_eval_order[] for each active
+// num_total_refs in [0, INTER_REFS_PER_FRAME], leveraging the table's grouping
+// by max_ref so entries referencing unavailable refs are never scanned.
+static const int eval_order_end_by_num_refs[INTER_REFS_PER_FRAME + 1] = {
+  2, 11, 31, 58, 96, 134, 172, 210
+};
+static_assert(MB_MODE_COUNT < 32, "allowed_mode_mask requires < 32 modes.");
 
 // Asymmetric NEAR/NEW compound modes default to AMVD enabled, so the
 // use_amvd loop counter runs inverted for them.
@@ -9933,7 +10009,7 @@ static bool has_searched_rect_subblock(MACROBLOCK *x, int mi_row, int mi_col,
 
 // Prepare inter_cost and intra_cost from TPL stats, which are used as ML
 // features in intra mode pruning.
-static AVM_INLINE void calculate_cost_from_tpl_data(
+static AVM_NOINLINE void calculate_cost_from_tpl_data(
     const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize, int mi_row,
     int mi_col, int64_t *inter_cost, int64_t *intra_cost) {
   const AV2_COMMON *const cm = &cpi->common;
@@ -9969,7 +10045,7 @@ static AVM_INLINE void calculate_cost_from_tpl_data(
 
 // Tries intrabc prediction as a final candidate after the inter/intra mode
 // search.
-static void try_intrabc_after_inter_search(
+static AVM_NOINLINE void try_intrabc_after_inter_search(
     AV2_COMP *cpi, MACROBLOCK *x, PICK_MODE_CONTEXT *ctx, BLOCK_SIZE bsize,
     unsigned int intra_ref_frame_cost, int is_intra_mode_allowed,
     InterModeSearchState *search_state, RD_STATS *rd_cost) {
@@ -10144,8 +10220,23 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
   mbmi->local_rest_type = 1;
   mbmi->local_ccso_blk_flag = 1;
   mbmi->local_gdf_mode = 1;
+  const int reference_mode = cm->current_frame.reference_mode;
+  const int reference_mode_select = reference_mode == REFERENCE_MODE_SELECT;
+  const int comp_ref_allowed =
+      reference_mode != SINGLE_REFERENCE && is_comp_ref_allowed(bsize);
+  const int prune_comp_by_single =
+      comp_ref_allowed && inter_sf->prune_comp_search_by_single_result > 0;
+  const int prune_comp_best_single =
+      comp_ref_allowed && inter_sf->prune_comp_using_best_single_mode_ref > 0;
+  const int prune_comp_using_single_ref =
+      comp_ref_allowed && inter_sf->prune_compound_using_single_ref;
+  const int motion_mode_winner = sf->winner_mode_sf.motion_mode_for_winner_cand;
+
+  const bool use_single_inter_rd = need_single_inter_rd_table(cpi);
   InterModeSearchState search_state;
-  init_inter_mode_search_state(&search_state, cpi, x, bsize, best_rd_so_far);
+  init_inter_mode_search_state(&search_state, cpi, x, bsize, best_rd_so_far,
+                               comp_ref_allowed != 0, prune_comp_by_single != 0,
+                               use_single_inter_rd);
   INTERINTRA_MODE interintra_modes[MAX_COMPOUND_REF_INDEX] = {
     INTERINTRA_MODES, INTERINTRA_MODES, INTERINTRA_MODES, INTERINTRA_MODES,
     INTERINTRA_MODES, INTERINTRA_MODES, INTERINTRA_MODES, INTERINTRA_MODES
@@ -10159,10 +10250,9 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
   args.modelled_rd = search_state.modelled_rd;
   args.ref_frame_cost = INT_MAX;
   args.single_comp_cost = INT_MAX;
-  args.simple_rd = search_state.simple_rd;
-  args.single_inter_rd = inter_sf->prune_newmv_modes_using_prior_rd
-                             ? search_state.single_inter_rd
-                             : NULL;
+  args.simple_rd = prune_comp_by_single ? search_state.simple_rd : NULL;
+  args.single_inter_rd =
+      use_single_inter_rd ? search_state.single_inter_rd : NULL;
   args.skip_motion_mode = 0;
   args.inter_intra_mode = interintra_modes;
   args.interp_filter_stats_idx = 0;
@@ -10182,14 +10272,16 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
   // Indicates the appropriate number of simple translation winner modes for
   // exhaustive motion mode evaluation.
   const int max_winner_motion_mode_cand =
-      num_winner_motion_modes[sf->winner_mode_sf.motion_mode_for_winner_cand];
+      num_winner_motion_modes[motion_mode_winner];
   assert(max_winner_motion_mode_cand <= MAX_WINNER_MOTION_MODES);
   motion_mode_candidate motion_mode_cand;
   motion_mode_best_st_candidate best_motion_mode_cands;
-  // Initializing the number of motion mode candidates to zero.
-  best_motion_mode_cands.num_motion_mode_cand = 0;
-  for (int i = 0; i < MAX_WINNER_MOTION_MODES; ++i)
-    best_motion_mode_cands.motion_mode_cand[i].rd_cost = INT64_MAX;
+  if (motion_mode_winner) {
+    // Initializing the number of motion mode candidates to zero.
+    best_motion_mode_cands.num_motion_mode_cand = 0;
+    for (int i = 0; i < MAX_WINNER_MOTION_MODES; ++i)
+      best_motion_mode_cands.motion_mode_cand[i].rd_cost = INT64_MAX;
+  }
 
   for (int i = 0; i < SINGLE_REF_FRAMES; ++i) x->pred_sse[i] = INT_MAX;
 
@@ -10343,12 +10435,14 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
   }
 
   // Initialize best mode stats for winner mode processing.
-  av2_reset_winner_mode_stats(x);
   x->winner_mode_count = 0;
-  const MV_REFERENCE_FRAME init_refs[2] = { NONE_FRAME, NONE_FRAME };
-  store_winner_mode_stats(cm, x, mbmi, NULL, NULL, NULL, init_refs,
-                          MODE_INVALID, NULL, bsize, best_rd_so_far,
-                          sf->winner_mode_sf.multi_winner_mode_type, 0);
+  if (sf->winner_mode_sf.multi_winner_mode_type) {
+    av2_reset_winner_mode_stats(x);
+    const MV_REFERENCE_FRAME init_refs[2] = { NONE_FRAME, NONE_FRAME };
+    store_winner_mode_stats(cm, x, mbmi, NULL, NULL, NULL, init_refs,
+                            MODE_INVALID, NULL, bsize, best_rd_so_far,
+                            sf->winner_mode_sf.multi_winner_mode_type, 0);
+  }
 
   int mode_thresh_mul_fact = (1 << MODE_THRESH_QBITS);
   if (inter_sf->prune_inter_modes_if_skippable) {
@@ -10375,27 +10469,19 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
   // keeps its own row in pool_per_mode.
   const int share_across_modes = inter_sf->share_motion_mode_prune_pool;
   int64_t pool_shared[TOP_MOTION_MODE_MODEL_COUNT];
-  int64_t pool_per_mode[MB_MODE_COUNT][TOP_MOTION_MODE_MODEL_COUNT];
+  int64_t pool_per_mode[INTER_MODE_END - INTER_MODE_START]
+                       [TOP_MOTION_MODE_MODEL_COUNT];
   if (enable_tx_prune) {
     int64_t *const pool =
         share_across_modes ? pool_shared : &pool_per_mode[0][0];
+    const int num_pool_modes = comp_ref_allowed
+                                   ? (INTER_MODE_END - INTER_MODE_START)
+                                   : SINGLE_INTER_MODE_NUM;
     const int pool_size = share_across_modes
                               ? TOP_MOTION_MODE_MODEL_COUNT
-                              : MB_MODE_COUNT * TOP_MOTION_MODE_MODEL_COUNT;
+                              : num_pool_modes * TOP_MOTION_MODE_MODEL_COUNT;
     for (int k = 0; k < pool_size; ++k) pool[k] = INT64_MAX;
   }
-
-  const int reference_mode = cm->current_frame.reference_mode;
-  const int reference_mode_select = reference_mode == REFERENCE_MODE_SELECT;
-  const int comp_ref_allowed =
-      reference_mode != SINGLE_REFERENCE && is_comp_ref_allowed(bsize);
-  const int prune_comp_by_single =
-      comp_ref_allowed && inter_sf->prune_comp_search_by_single_result > 0;
-  const int prune_comp_best_single =
-      comp_ref_allowed && inter_sf->prune_comp_using_best_single_mode_ref > 0;
-  const int prune_comp_using_single_ref =
-      comp_ref_allowed && inter_sf->prune_compound_using_single_ref;
-  const int motion_mode_winner = sf->winner_mode_sf.motion_mode_for_winner_cand;
 
   const int num_total_refs = cm->ref_frames_info.num_total_refs;
   const int num_same_ref_compound = cm->ref_frames_info.num_same_ref_compound;
@@ -10423,97 +10509,86 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
       features->opfl_refine_type == REFINE_SWITCHABLE && !frame_is_sframe(cm) &&
       !is_thin_4xn_nx4_block(bsize) && inter_sf->prune_opfl < 3;
 
-  const int num_mode_ref_pairs =
-      (bsize == BLOCK_4X4) ? 0 : ref_frame_centric_eval_order_num;
+  // Precompute block-invariant inter mode allowlist so the candidate loop
+  // tests one bitmask instead of checking each tool flag per entry.
+  uint32_t allowed_mode_mask =
+      ((1u << INTER_MODE_END) - 1u) & ~((1u << INTER_MODE_START) - 1u);
+  if (UNLIKELY(apply_dry_pass_shortcuts)) {
+    allowed_mode_mask &= dry_pass_cfg.inter_mode_mask;
+  }
+  if (skip_inter_modes_by_none_part) {
+    allowed_mode_mask &= ~((1u << NEW_NEWMV) | (1u << NEAR_NEARMV) |
+                           (1u << WARPMV) | (1u << WARP_NEWMV));
+  }
+  if (UNLIKELY(cpi->sf.part_sf.wet_static_256_nearmv_only &&
+               x->two_pass.may_consume_dry_pass_info &&
+               x->two_pass.dry_static_256 && bsize == BLOCK_256X256)) {
+    allowed_mode_mask &= (1u << NEARMV);
+  }
+  if (!warpmv_allowed) {
+    allowed_mode_mask &= ~((1u << WARPMV) | (1u << WARP_NEWMV));
+  } else if (!warp_newmv_allowed) {
+    allowed_mode_mask &= ~(1u << WARP_NEWMV);
+  }
+  if (!opfl_modes_allowed) {
+    allowed_mode_mask &= (1u << NEAR_NEARMV_OPTFLOW) - 1u;
+  } else if (inter_sf->prune_opfl >= 2) {
+    allowed_mode_mask &=
+        ~((1u << NEAR_NEWMV_OPTFLOW) | (1u << NEW_NEARMV_OPTFLOW) |
+          (1u << JOINT_NEWMV_OPTFLOW));
+  }
+  if (!enable_joint_mvd) {
+    allowed_mode_mask &= ~((1u << JOINT_NEWMV) | (1u << JOINT_NEWMV_OPTFLOW));
+  }
+  if (inter_sf->skip_near_new_mv_modes) {
+    allowed_mode_mask &= ~((1u << NEW_NEARMV) | (1u << NEAR_NEWMV));
+  }
+
+  const int eff_refs =
+      apply_dry_pass_shortcuts
+          ? AVMMIN(num_total_refs, AVMMAX(0, dry_pass_cfg.ref_rank_cap + 1))
+          : num_total_refs;
+  assert(eff_refs >= 0 && eff_refs <= INTER_REFS_PER_FRAME);
+  const MODE_REF_TUPLE *const eval_order =
+      comp_ref_allowed ? ref_frame_centric_eval_order : single_ref_eval_order;
+  const int eval_start = tip_allowed ? 0 : 2;
+  const int eval_end = (bsize == BLOCK_4X4) ? 0
+                       : comp_ref_allowed ? eval_order_end_by_num_refs[eff_refs]
+                                          : 2 + 5 * eff_refs;
 
   // This is the main loop of this function. It loops over all inter modes and
   // reference frames combinations and calls handle_inter_mode() to compute the
   // RD for each. Intra modes are evaluated separately after this loop.
-  for (int mode_refs_pair_idx = 0; mode_refs_pair_idx < num_mode_ref_pairs;
+  for (int mode_refs_pair_idx = eval_start; mode_refs_pair_idx < eval_end;
        ++mode_refs_pair_idx) {
-    const PREDICTION_MODE this_mode =
-        ref_frame_centric_eval_order[mode_refs_pair_idx].mode;
-    const MV_REFERENCE_FRAME ref_frame =
-        ref_frame_centric_eval_order[mode_refs_pair_idx].rf0;
+    const PREDICTION_MODE this_mode = eval_order[mode_refs_pair_idx].mode;
+    if (!(allowed_mode_mask & (1u << this_mode))) continue;
+    const MV_REFERENCE_FRAME ref_frame = eval_order[mode_refs_pair_idx].rf0;
     const MV_REFERENCE_FRAME second_ref_frame =
-        ref_frame_centric_eval_order[mode_refs_pair_idx].rf1;
+        eval_order[mode_refs_pair_idx].rf1;
     const int comp_pred = (second_ref_frame != NONE_FRAME);
     const int is_single_pred = !comp_pred;
 
-    // Gate LUT entries by runtime ref-frame availability.
-    if (is_tip_ref_frame(ref_frame)) {
-      if (!tip_allowed) continue;
-    } else if ((int)ref_frame >= num_total_refs) {
-      continue;
-    }
     if (comp_pred) {
-      if (!comp_ref_allowed) continue;
-      if ((int)second_ref_frame >= num_total_refs) continue;
       // Same-ref compound only when permitted at runtime.
       if (ref_frame == second_ref_frame &&
           (int)ref_frame >= num_same_ref_compound)
         continue;
+      if (UNLIKELY(apply_dry_pass_shortcuts) && ref_frame == second_ref_frame &&
+          (has_both_sides_refs ||
+           ref_frame > dry_pass_cfg.same_ref_compound_rank_cap))
+        continue;
+    } else if (UNLIKELY(apply_dry_pass_shortcuts) &&
+               is_tip_ref_frame(ref_frame) &&
+               inter_sf->dry_pass_prune_tip >= 1 && this_mode == NEWMV) {
+      continue;
     }
 
-    // Dry pass: search a small set of inter modes that still covers the range
-    // of MV costs, so the partition ranking matches a full search. Modes with
-    // an explicit MV difference, modes with a near-zero MV, and the warp modes
-    // are all represented. Searching only the explicit-MV modes made the dry
-    // pass split too much at high QP, and the more expensive optical-flow
-    // modes are not worth their cost here.
-    if (apply_dry_pass_shortcuts &&
-        !(dry_pass_cfg.inter_mode_mask & (1u << this_mode)))
-      continue;
-    // Dry pass: use the top ranks only. The eval order iterates rank indices
-    // 0..N-1 where rank 0 is the closest reference. TIP is often allowed
-    // because it is a different kind of prediction and can win on smooth
-    // content. But when feature dry_pass_prune_tip >= 1, NEWMV mode is skipped
-    // for TIP.
-    if (apply_dry_pass_shortcuts && is_inter_ref_frame(ref_frame) &&
-        ref_frame > dry_pass_cfg.ref_rank_cap && !is_tip_ref_frame(ref_frame))
-      continue;
-    if (apply_dry_pass_shortcuts && is_tip_ref_frame(ref_frame) &&
-        inter_sf->dry_pass_prune_tip >= 1 && this_mode == NEWMV)
-      continue;
-    // Dry pass: same limit for the second reference of a compound mode.
-    if (apply_dry_pass_shortcuts && is_inter_ref_frame(second_ref_frame) &&
-        second_ref_frame > dry_pass_cfg.ref_rank_cap)
-      continue;
-    // Dry pass: mostly skip compound modes that use the same reference twice.
-    // They pay for two MVs but rarely win the partition choice. When the frame
-    // has references on both sides they are dropped completely; otherwise the
-    // top same_ref_compound_rank_cap ranks are kept.
-    if (apply_dry_pass_shortcuts && comp_pred &&
-        ref_frame == second_ref_frame &&
-        (has_both_sides_refs ||
-         ref_frame > dry_pass_cfg.same_ref_compound_rank_cap))
-      continue;
-    if (skip_inter_modes_by_none_part && is_intermode_selected(this_mode))
-      continue;
-    // Static 256x256 superblock (see dry_static_256): the wet pass only
-    // re-evaluates NEARMV; the dry pass already rejected everything else on
-    // a block that carries no residual.
-    if (cpi->sf.part_sf.wet_static_256_nearmv_only &&
-        x->two_pass.may_consume_dry_pass_info && x->two_pass.dry_static_256 &&
-        bsize == BLOCK_256X256 && this_mode != NEARMV)
-      continue;
     // Reused dry-pass refs: only the dry pass's reference frames and TIP.
-    if (dry_reuse &&
+    if (UNLIKELY(dry_reuse != NULL) &&
         !(ref_frame == dry_reuse->ref_frame[0] &&
           second_ref_frame == dry_reuse->ref_frame[1]) &&
         !(is_tip_ref_frame(ref_frame) && !is_inter_ref_frame(second_ref_frame)))
-      continue;
-    if (this_mode == WARPMV && !warpmv_allowed) continue;
-    if (this_mode == WARP_NEWMV && (!warpmv_allowed || !warp_newmv_allowed))
-      continue;
-    if (this_mode >= NEAR_NEARMV_OPTFLOW && !opfl_modes_allowed) continue;
-    if (inter_sf->prune_opfl >= 2 &&
-        (this_mode == NEAR_NEWMV_OPTFLOW || this_mode == NEW_NEARMV_OPTFLOW ||
-         this_mode == JOINT_NEWMV_OPTFLOW))
-      continue;
-    if (is_joint_mvd_coding_mode(this_mode) && enable_joint_mvd == 0) continue;
-    if (inter_sf->skip_near_new_mv_modes &&
-        (this_mode == NEW_NEARMV || this_mode == NEAR_NEWMV))
       continue;
 
     if (bru_enabled) {
@@ -10532,7 +10607,7 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
     }
 
     const MV_REFERENCE_FRAME ref_frames[2] = { ref_frame, second_ref_frame };
-    init_mbmi(mbmi, this_mode, ref_frames, cm, xd, xd->sbi);
+    init_mbmi(mbmi, this_mode, ref_frames, cm, xd, xd->sbi, false);
     mbmi->fsc_mode[PLANE_TYPE_Y] = 0;
     mbmi->fsc_mode[PLANE_TYPE_UV] = 0;
     mbmi->angle_delta[PLANE_TYPE_Y] = 0;
@@ -10683,7 +10758,9 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
       // ref frame is far from the best across all refs. See
       // prune_newmv_modes_by_prior_rd() for source selection and
       // exemptions.
-      if (prune_newmv_modes_by_prior_rd(cpi, &search_state, this_mode,
+      if (use_single_inter_rd &&
+          (this_mode == NEWMV || this_mode == WARP_NEWMV) &&
+          prune_newmv_modes_by_prior_rd(cpi, &search_state, this_mode,
                                         ref_frame, mbmi->use_amvd)) {
         continue;
       }
@@ -10707,9 +10784,10 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
       av2_init_rd_stats(&rd_stats);
 
       int64_t *const pool =
-          enable_tx_prune
-              ? (share_across_modes ? pool_shared : pool_per_mode[this_mode])
-              : NULL;
+          enable_tx_prune ? (share_across_modes
+                                 ? pool_shared
+                                 : pool_per_mode[this_mode - INTER_MODE_START])
+                          : NULL;
       const int is_best_mode_warp =
           is_warp_mode(search_state.best_mbmode.motion_mode);
       int64_t this_rd = handle_inter_mode(
