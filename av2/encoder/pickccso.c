@@ -1133,48 +1133,22 @@ static uint64_t ccso_run_rows(const AV2_COMMON *cm, CcsoCtx *ctx,
   return distortion;
 }
 
-int get_ccso_context(const int sb_y, const int sb_x, const int ccso_nhfb,
-                     bool *m_filter_control) {
-  int neighbor0_sb_y = -1;
-  int neighbor0_sb_x = -1;
-  int neighbor1_sb_y = -1;
-  int neighbor1_sb_x = -1;
-  int neighbor0_sb_idx = -1;
-  int neighbor1_sb_idx = -1;
+// Derives the context of the CCSO block control flag of the filter unit at
+// (unit_y, unit_x), matching av2_get_ccso_context() and the spec: only the left
+// filter unit is used, and only if it is inside the current tile, whose first
+// filter unit column is tile_unit_x0. The filter unit is never smaller than the
+// superblock, so the above neighbors are never available.
+static int get_ccso_context(int unit_y, int unit_x, int tile_unit_x0,
+                            int ccso_nhfb, const bool *m_filter_control) {
+  if (unit_x <= tile_unit_x0) return 0;
+  return m_filter_control[unit_y * ccso_nhfb + unit_x - 1] ? 2 : 0;
+}
 
-  int is_neighbor0_ccso = 0;
-  int is_neighbor1_ccso = 0;
-
-  if (sb_y > 0 && sb_x > 0) {
-    neighbor0_sb_y = sb_y;
-    neighbor0_sb_x = sb_x - 1;
-    neighbor1_sb_y = sb_y - 1;
-    neighbor1_sb_x = sb_x;
-
-    neighbor0_sb_idx = neighbor0_sb_y * ccso_nhfb + neighbor0_sb_x;
-    neighbor1_sb_idx = neighbor1_sb_y * ccso_nhfb + neighbor1_sb_x;
-
-    is_neighbor0_ccso = m_filter_control[neighbor0_sb_idx];
-    is_neighbor1_ccso = m_filter_control[neighbor1_sb_idx];
-
-    return is_neighbor0_ccso && is_neighbor1_ccso
-               ? 3
-               : is_neighbor0_ccso || is_neighbor1_ccso;
-  } else if (sb_y > 0 || sb_x > 0) {
-    if (sb_x > 0) {
-      neighbor0_sb_y = sb_y;
-      neighbor0_sb_x = sb_x - 1;
-    } else {
-      neighbor0_sb_y = sb_y - 1;
-      neighbor0_sb_x = sb_x;
-    }
-    neighbor0_sb_idx = neighbor0_sb_y * ccso_nhfb + neighbor0_sb_x;
-    is_neighbor0_ccso = m_filter_control[neighbor0_sb_idx];
-
-    return is_neighbor0_ccso ? 2 : 0;
-  } else {
-    return 0;
-  }
+// Gets the first filter unit column of a tile. The signaled filter units of a
+// tile are those whose top-left mi is inside the tile.
+static int get_ccso_tile_first_unit_col(const TileInfo *tile_info,
+                                        int unit_mi_log2) {
+  return (tile_info->mi_col_start + (1 << unit_mi_log2) - 1) >> unit_mi_log2;
 }
 
 /* Derive block level on/off for CCSO */
@@ -1215,6 +1189,8 @@ static void derive_blk_md(AV2_COMMON *cm, CcsoCtx *ctx, MACROBLOCKD *xd,
       const int mi_row_end = tile_info.mi_row_end;
       const int mi_col_start = tile_info.mi_col_start;
       const int mi_col_end = tile_info.mi_col_end;
+      const int tile_unit_x0 = get_ccso_tile_first_unit_col(
+          &tile_info, ccso_blk_size - MI_SIZE_LOG2);
 
       // Visit the filter units of the tile: their top-left mi positions are
       // the multiples of the filter unit size.
@@ -1224,9 +1200,9 @@ static void derive_blk_md(AV2_COMMON *cm, CcsoCtx *ctx, MACROBLOCKD *xd,
              mi_col < mi_col_end; mi_col += blk_size_x + 1) {
           sb_idx = (mi_row / (blk_size_y + 1)) * ccso_nhfb +
                    (mi_col / (blk_size_x + 1));
-          const int ccso_ctx = get_ccso_context((mi_row / (blk_size_y + 1)),
-                                                (mi_col / (blk_size_x + 1)),
-                                                ccso_nhfb, m_filter_control);
+          const int ccso_ctx = get_ccso_context(
+              mi_row / (blk_size_y + 1), mi_col / (blk_size_x + 1),
+              tile_unit_x0, ccso_nhfb, m_filter_control);
           uint64_t ssd;
           uint64_t best_ssd = UINT64_MAX;
           int best_rate = INT_MAX;
@@ -2141,8 +2117,14 @@ static void finalize_ccso_plane(AV2_COMMON *cm, CcsoCtx *ctx, ThreadData *td,
         }
 
 #if CONFIG_ENTROPY_STATS
-        const int ccso_ctx = get_ccso_context(y_sb, x_sb, s->ccso_nhfb,
-                                              ctx->final_filter_control);
+        TileInfo tile_info;
+        av2_tile_init(&tile_info, cm,
+                      get_tile_row_from_mi_row(&cm->tiles, f_h * y_sb),
+                      get_tile_col_from_mi_col(&cm->tiles, f_w * x_sb));
+        const int tile_unit_x0 = get_ccso_tile_first_unit_col(
+            &tile_info, s->ccso_blk_size - MI_SIZE_LOG2);
+        const int ccso_ctx = get_ccso_context(
+            y_sb, x_sb, tile_unit_x0, s->ccso_nhfb, ctx->final_filter_control);
 
         ++td->counts->default_ccso_cnts
               [plane][ccso_ctx]
