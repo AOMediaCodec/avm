@@ -18,10 +18,6 @@
 #include "avm_dsp/avm_filter.h"
 #include "avm_dsp/x86/synonyms.h"
 
-typedef void (*high_variance_fn_t)(const uint16_t *src, int src_stride,
-                                   const uint16_t *ref, int ref_stride,
-                                   uint32_t *sse, int *sum, int n);
-
 static AVM_FORCE_INLINE __m256i highbd_add_sse32_to_sse64_avx2(
     __m256i v_sse_64, __m256i v_sse_32, __m256i v_zeros) {
   return _mm256_add_epi64(
@@ -29,8 +25,56 @@ static AVM_FORCE_INLINE __m256i highbd_add_sse32_to_sse64_avx2(
                                  _mm256_unpackhi_epi32(v_sse_32, v_zeros)));
 }
 
-static AVM_FORCE_INLINE uint64_t highbd_reduce_sum32_sse64_avx2(
-    const __m256i v_sum_32, const __m256i v_sse_64, int64_t *sum_out) {
+// Number of SIMD registers that can be summed without overflow for
+// bd = 8, 10, 12:
+// - 16-bit signed sum: floor(INT16_MAX / (2^bd - 1)) -> 128, 32, 8
+// - 32-bit unsigned SSE: floor(UINT32_MAX / (2 * (2^bd - 1)^2)) ->
+//   32768, 2048, 128
+static AVM_FORCE_INLINE int highbd_add_sum16_to_sum32_avx2(
+    int *num_summed_regs_in_16bit, int bd, __m256i v_ones, __m256i *v_sum_16,
+    __m256i *v_sum_32) {
+  static const int max_regs_to_sum_in_16bit_lut[3] = { 128, 32, 8 };
+  assert(bd == 8 || bd == 10 || bd == 12);
+  const int max_regs_to_sum_in_16bit =
+      max_regs_to_sum_in_16bit_lut[(bd - 8) >> 1];
+  if (*num_summed_regs_in_16bit == max_regs_to_sum_in_16bit) {
+    *num_summed_regs_in_16bit = 0;
+    // Upscale 16-bit sum lanes to 32-bit before 16-bit overflow.
+    *v_sum_32 =
+        _mm256_add_epi32(*v_sum_32, _mm256_madd_epi16(*v_sum_16, v_ones));
+    *v_sum_16 = _mm256_setzero_si256();
+    return max_regs_to_sum_in_16bit;
+  }
+  return 0;
+}
+
+static AVM_FORCE_INLINE void highbd_add_sum16_sse32_to_sum32_sse64_avx2(
+    int *num_summed_regs_in_16bit, int *num_summed_regs_in_32bit, int bd,
+    __m256i v_ones, __m256i v_zeros, __m256i *v_sum_16, __m256i *v_sum_32,
+    __m256i *v_sse_32, __m256i *v_sse_64) {
+  static const int max_regs_to_sum_in_32bit_lut[3] = { 32768, 2048, 128 };
+  assert(bd == 8 || bd == 10 || bd == 12);
+  const int max_regs_to_sum_in_32bit =
+      max_regs_to_sum_in_32bit_lut[(bd - 8) >> 1];
+  const int added_regs = highbd_add_sum16_to_sum32_avx2(
+      num_summed_regs_in_16bit, bd, v_ones, v_sum_16, v_sum_32);
+  if (added_regs) {
+    *num_summed_regs_in_32bit += added_regs;
+    if (*num_summed_regs_in_32bit == max_regs_to_sum_in_32bit) {
+      *num_summed_regs_in_32bit = 0;
+      // Upscale 32-bit SSE lanes to 64-bit before 32-bit overflow.
+      *v_sse_64 = highbd_add_sse32_to_sse64_avx2(*v_sse_64, *v_sse_32, v_zeros);
+      *v_sse_32 = _mm256_setzero_si256();
+    }
+  }
+}
+
+static AVM_FORCE_INLINE uint64_t highbd_reduce_sum_sse_avx2(
+    __m256i v_sum_16, __m256i v_sum_32, __m256i v_sse_32, __m256i v_sse_64,
+    __m256i v_ones, __m256i v_zeros, int64_t *sum_out) {
+  v_sum_32 = _mm256_add_epi32(v_sum_32, _mm256_madd_epi16(v_sum_16, v_ones));
+  v_sse_64 = highbd_add_sse32_to_sse64_avx2(v_sse_64, v_sse_32, v_zeros);
+
   __m128i v_sum_128 = _mm_add_epi32(_mm256_castsi256_si128(v_sum_32),
                                     _mm256_extracti128_si256(v_sum_32, 1));
   v_sum_128 = _mm_add_epi32(v_sum_128, _mm_srli_si128(v_sum_128, 8));
@@ -64,334 +108,222 @@ static AVM_FORCE_INLINE uint32_t get_variance(uint64_t sse_long, int64_t sum,
   return (var >= 0) ? (uint32_t)var : 0;
 }
 
-void avm_highbd_calc8xNvar_avx2(const uint16_t *src, int src_stride,
-                                const uint16_t *ref, int ref_stride,
-                                uint32_t *sse, int *sum, int n) {
-  __m256i v_sum_d = _mm256_setzero_si256();
-  __m256i v_sse_d = _mm256_setzero_si256();
-  for (int i = 0; i < n; i += 2) {
-    const __m128i v_p_a0 = _mm_loadu_si128((const __m128i *)src);
-    const __m128i v_p_a1 = _mm_loadu_si128((const __m128i *)(src + src_stride));
-    const __m128i v_p_b0 = _mm_loadu_si128((const __m128i *)ref);
-    const __m128i v_p_b1 = _mm_loadu_si128((const __m128i *)(ref + ref_stride));
-    __m256i v_p_a = _mm256_castsi128_si256(v_p_a0);
-    __m256i v_p_b = _mm256_castsi128_si256(v_p_b0);
-    v_p_a = _mm256_inserti128_si256(v_p_a, v_p_a1, 1);
-    v_p_b = _mm256_inserti128_si256(v_p_b, v_p_b1, 1);
-    const __m256i v_diff = _mm256_sub_epi16(v_p_a, v_p_b);
-    const __m256i v_sqrdiff = _mm256_madd_epi16(v_diff, v_diff);
-    v_sum_d = _mm256_add_epi16(v_sum_d, v_diff);
-    v_sse_d = _mm256_add_epi32(v_sse_d, v_sqrdiff);
-    src += src_stride * 2;
-    ref += ref_stride * 2;
-  }
-  __m256i v_sum00 = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(v_sum_d));
-  __m256i v_sum01 = _mm256_cvtepi16_epi32(_mm256_extracti128_si256(v_sum_d, 1));
-  __m256i v_sum0 = _mm256_add_epi32(v_sum00, v_sum01);
-  __m256i v_d_l = _mm256_unpacklo_epi32(v_sum0, v_sse_d);
-  __m256i v_d_h = _mm256_unpackhi_epi32(v_sum0, v_sse_d);
-  __m256i v_d_lh = _mm256_add_epi32(v_d_l, v_d_h);
-  const __m128i v_d0_d = _mm256_castsi256_si128(v_d_lh);
-  const __m128i v_d1_d = _mm256_extracti128_si256(v_d_lh, 1);
-  __m128i v_d = _mm_add_epi32(v_d0_d, v_d1_d);
-  v_d = _mm_add_epi32(v_d, _mm_srli_si128(v_d, 8));
-  *sum = _mm_extract_epi32(v_d, 0);
-  *sse = _mm_extract_epi32(v_d, 1);
+static AVM_FORCE_INLINE void highbd_var_row_avx2(__m256i v_src, __m256i v_ref,
+                                                 __m256i *v_sum_16,
+                                                 __m256i *v_sse_32) {
+  const __m256i v_diff = _mm256_sub_epi16(v_src, v_ref);
+  *v_sum_16 = _mm256_add_epi16(*v_sum_16, v_diff);
+  *v_sse_32 = _mm256_add_epi32(*v_sse_32, _mm256_madd_epi16(v_diff, v_diff));
 }
 
-// TODO(any): Rewrite this function to make it work for 12-bit input
-// Overflows for 12-bit inputs
-void avm_highbd_calc16xNvar_avx2(const uint16_t *src, int src_stride,
-                                 const uint16_t *ref, int ref_stride,
-                                 uint32_t *sse, int *sum, int n) {
-  __m256i v_sum_d = _mm256_setzero_si256();
-  __m256i v_sse_d = _mm256_setzero_si256();
-  const __m256i one = _mm256_set1_epi16(1);
-  for (int i = 0; i < n; ++i) {
-    const __m256i v_p_a = _mm256_loadu_si256((const __m256i *)src);
-    const __m256i v_p_b = _mm256_loadu_si256((const __m256i *)ref);
-    const __m256i v_diff = _mm256_sub_epi16(v_p_a, v_p_b);
-    const __m256i v_sqrdiff = _mm256_madd_epi16(v_diff, v_diff);
-    v_sum_d = _mm256_add_epi16(v_sum_d, v_diff);
-    v_sse_d = _mm256_add_epi32(v_sse_d, v_sqrdiff);
-    src += src_stride;
-    ref += ref_stride;
-  }
-  __m256i v_sum0 = _mm256_madd_epi16(v_sum_d, one);
-  __m256i v_d_l = _mm256_unpacklo_epi32(v_sum0, v_sse_d);
-  __m256i v_d_h = _mm256_unpackhi_epi32(v_sum0, v_sse_d);
-  __m256i v_d_lh = _mm256_add_epi32(v_d_l, v_d_h);
-  const __m128i v_d0_d = _mm256_castsi256_si128(v_d_lh);
-  const __m128i v_d1_d = _mm256_extracti128_si256(v_d_lh, 1);
-  __m128i v_d = _mm_add_epi32(v_d0_d, v_d1_d);
-  v_d = _mm_add_epi32(v_d, _mm_srli_si128(v_d, 8));
-  *sum = _mm_extract_epi32(v_d, 0);
-  *sse = _mm_extract_epi32(v_d, 1);
+static AVM_FORCE_INLINE void highbd_var_2rows_w8_avx2(
+    const uint16_t *src_ptr, int src_stride, const uint16_t *ref_ptr,
+    int ref_stride, __m256i *v_sum_16, __m256i *v_sse_32) {
+  const __m256i v_src = _mm256_inserti128_si256(
+      _mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)src_ptr)),
+      _mm_loadu_si128((const __m128i *)(src_ptr + src_stride)), 1);
+  const __m256i v_ref = _mm256_inserti128_si256(
+      _mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)ref_ptr)),
+      _mm_loadu_si128((const __m128i *)(ref_ptr + ref_stride)), 1);
+  highbd_var_row_avx2(v_src, v_ref, v_sum_16, v_sse_32);
 }
 
-static AVM_INLINE void avm_highbd_calc4xNvar_avx2(const uint16_t *src,
-                                                  int src_stride,
-                                                  const uint16_t *ref,
-                                                  int ref_stride, int h,
-                                                  uint32_t *sse, int *sum) {
-  __m256i v_sum_d = _mm256_setzero_si256();
-  __m256i v_sse_d = _mm256_setzero_si256();
-  const __m256i one = _mm256_set1_epi16(1);
-  for (int j = 0; j < h; j += 8) {
-    const __m128i a0 = _mm_loadl_epi64((__m128i const *)(src + 0 * src_stride));
-    const __m128i a1 = _mm_loadl_epi64((__m128i const *)(src + 1 * src_stride));
-    const __m128i a2 = _mm_loadl_epi64((__m128i const *)(src + 2 * src_stride));
-    const __m128i a3 = _mm_loadl_epi64((__m128i const *)(src + 3 * src_stride));
-    const __m128i a4 = _mm_loadl_epi64((__m128i const *)(src + 4 * src_stride));
-    const __m128i a5 = _mm_loadl_epi64((__m128i const *)(src + 5 * src_stride));
-    const __m128i a6 = _mm_loadl_epi64((__m128i const *)(src + 6 * src_stride));
-    const __m128i a7 = _mm_loadl_epi64((__m128i const *)(src + 7 * src_stride));
+static AVM_FORCE_INLINE void highbd_var_4rows_w4_avx2(
+    const uint16_t *src_ptr, int src_stride, const uint16_t *ref_ptr,
+    int ref_stride, __m256i *v_sum_16, __m256i *v_sse_32) {
+  const __m128i v_src_0 = _mm_loadl_epi64((const __m128i *)src_ptr);
+  const __m128i v_src_1 =
+      _mm_loadl_epi64((const __m128i *)(src_ptr + src_stride));
+  const __m128i v_src_2 =
+      _mm_loadl_epi64((const __m128i *)(src_ptr + 2 * src_stride));
+  const __m128i v_src_3 =
+      _mm_loadl_epi64((const __m128i *)(src_ptr + 3 * src_stride));
+  const __m128i v_ref_0 = _mm_loadl_epi64((const __m128i *)ref_ptr);
+  const __m128i v_ref_1 =
+      _mm_loadl_epi64((const __m128i *)(ref_ptr + ref_stride));
+  const __m128i v_ref_2 =
+      _mm_loadl_epi64((const __m128i *)(ref_ptr + 2 * ref_stride));
+  const __m128i v_ref_3 =
+      _mm_loadl_epi64((const __m128i *)(ref_ptr + 3 * ref_stride));
 
-    const __m128i b0 = _mm_loadl_epi64((__m128i const *)(ref + 0 * ref_stride));
-    const __m128i b1 = _mm_loadl_epi64((__m128i const *)(ref + 1 * ref_stride));
-    const __m128i b2 = _mm_loadl_epi64((__m128i const *)(ref + 2 * ref_stride));
-    const __m128i b3 = _mm_loadl_epi64((__m128i const *)(ref + 3 * ref_stride));
-    const __m128i b4 = _mm_loadl_epi64((__m128i const *)(ref + 4 * ref_stride));
-    const __m128i b5 = _mm_loadl_epi64((__m128i const *)(ref + 5 * ref_stride));
-    const __m128i b6 = _mm_loadl_epi64((__m128i const *)(ref + 6 * ref_stride));
-    const __m128i b7 = _mm_loadl_epi64((__m128i const *)(ref + 7 * ref_stride));
-
-    // a00 a10 a01 a11 a02 a12 a03 a13
-    const __m128i u0 = _mm_unpacklo_epi16(a0, a1);
-    // a20 a30 a21 a31 a22 a32 a23 a33
-    const __m128i u1 = _mm_unpacklo_epi16(a2, a3);
-    // a00 a10 a01 a11 a02 a12 a03 a13
-    const __m128i u2 = _mm_unpacklo_epi16(a4, a5);
-    // a20 a30 a21 a31 a22 a32 a23 a33
-    const __m128i u3 = _mm_unpacklo_epi16(a6, a7);
-
-    // b00 b10 b01 b11 b02 b12 b03 b13
-    const __m128i u4 = _mm_unpacklo_epi16(b0, b1);
-    // b20 b30 b21 b31 b22 b32 b23 b33
-    const __m128i u5 = _mm_unpacklo_epi16(b2, b3);
-    // b00 b10 b01 b11 b02 b12 b03 b13
-    const __m128i u6 = _mm_unpacklo_epi16(b4, b5);
-    // b20 b30 b21 b31 b22 b32 b23 b33
-    const __m128i u7 = _mm_unpacklo_epi16(b6, b7);
-
-    const __m256i x1 =
-        _mm256_insertf128_si256(_mm256_castsi128_si256(u0), u1, 0x1);
-    const __m256i x2 =
-        _mm256_insertf128_si256(_mm256_castsi128_si256(u2), u3, 0x1);
-    const __m256i y1 =
-        _mm256_insertf128_si256(_mm256_castsi128_si256(u4), u5, 0x1);
-    const __m256i y2 =
-        _mm256_insertf128_si256(_mm256_castsi128_si256(u6), u7, 0x1);
-
-    const __m256i v_diff1 = _mm256_sub_epi16(x1, y1);
-    const __m256i v_diff2 = _mm256_sub_epi16(x2, y2);
-
-    const __m256i v_sqrdiff1 = _mm256_madd_epi16(v_diff1, v_diff1);
-    const __m256i v_sqrdiff2 = _mm256_madd_epi16(v_diff2, v_diff2);
-
-    v_sum_d = _mm256_add_epi16(v_sum_d, _mm256_add_epi16(v_diff1, v_diff2));
-
-    v_sse_d =
-        _mm256_add_epi32(v_sse_d, _mm256_add_epi32(v_sqrdiff1, v_sqrdiff2));
-
-    src += 8 * src_stride;
-    ref += 8 * ref_stride;
-  }
-  const __m256i v_sum0 = _mm256_madd_epi16(v_sum_d, one);
-  const __m256i v_d_l = _mm256_unpacklo_epi32(v_sum0, v_sse_d);
-  const __m256i v_d_h = _mm256_unpackhi_epi32(v_sum0, v_sse_d);
-  const __m256i v_d_lh = _mm256_add_epi32(v_d_l, v_d_h);
-  const __m128i v_d0_d = _mm256_castsi256_si128(v_d_lh);
-  const __m128i v_d1_d = _mm256_extracti128_si256(v_d_lh, 1);
-  __m128i v_d = _mm_add_epi32(v_d0_d, v_d1_d);
-  v_d = _mm_add_epi32(v_d, _mm_srli_si128(v_d, 8));
-  *sum = _mm_extract_epi32(v_d, 0);
-  *sse = _mm_extract_epi32(v_d, 1);
+  const __m256i v_src = _mm256_inserti128_si256(
+      _mm256_castsi128_si256(_mm_unpacklo_epi64(v_src_0, v_src_1)),
+      _mm_unpacklo_epi64(v_src_2, v_src_3), 1);
+  const __m256i v_ref = _mm256_inserti128_si256(
+      _mm256_castsi128_si256(_mm_unpacklo_epi64(v_ref_0, v_ref_1)),
+      _mm_unpacklo_epi64(v_ref_2, v_ref_3), 1);
+  highbd_var_row_avx2(v_src, v_ref, v_sum_16, v_sse_32);
 }
 
-static AVM_FORCE_INLINE void highbd_variance_avx2(
+static AVM_FORCE_INLINE void highbd_var_block_w4_avx2(
     const uint16_t *src, int src_stride, const uint16_t *ref, int ref_stride,
-    int w, int h, uint64_t *sse, int64_t *sum, high_variance_fn_t var_fn,
-    int block_size) {
-  int i, j;
-  uint64_t sse_long = 0;
-  int64_t sum_long = 0;
-  const int tmp_h = h < block_size ? h : block_size;
-  for (i = 0; i < h; i += tmp_h) {
-    for (j = 0; j < w; j += block_size) {
-      unsigned int sse0;
-      int sum0;
-      var_fn(src + src_stride * i + j, src_stride, ref + ref_stride * i + j,
-             ref_stride, &sse0, &sum0, tmp_h);
-      sse_long += sse0;
-      sum_long += sum0;
+    int h, int bd, uint64_t *sse_out, int64_t *sum_out) {
+  assert(h >= 8 && h <= 64 && (h & 7) == 0);
+
+  const __m256i v_ones = _mm256_set1_epi16(1);
+  const __m256i v_zeros = _mm256_setzero_si256();
+  __m256i v_sum_16 = _mm256_setzero_si256();
+  __m256i v_sum_32 = _mm256_setzero_si256();
+  __m256i v_sse_32 = _mm256_setzero_si256();
+  int num_summed_regs_in_16bit = 0;
+
+  const uint16_t *src_ptr = src;
+  const uint16_t *ref_ptr = ref;
+  for (int r = 0; r < h; r += 8) {
+    highbd_var_4rows_w4_avx2(src_ptr, src_stride, ref_ptr, ref_stride,
+                             &v_sum_16, &v_sse_32);
+    highbd_var_4rows_w4_avx2(src_ptr + 4 * src_stride, src_stride,
+                             ref_ptr + 4 * ref_stride, ref_stride, &v_sum_16,
+                             &v_sse_32);
+    src_ptr += 8 * src_stride;
+    ref_ptr += 8 * ref_stride;
+    num_summed_regs_in_16bit += 2;
+    highbd_add_sum16_to_sum32_avx2(&num_summed_regs_in_16bit, bd, v_ones,
+                                   &v_sum_16, &v_sum_32);
+  }
+
+  *sse_out = highbd_reduce_sum_sse_avx2(v_sum_16, v_sum_32, v_sse_32, v_zeros,
+                                        v_ones, v_zeros, sum_out);
+}
+
+static AVM_FORCE_INLINE void highbd_var_block_w8_avx2(
+    const uint16_t *src, int src_stride, const uint16_t *ref, int ref_stride,
+    int h, int bd, uint64_t *sse_out, int64_t *sum_out) {
+  assert(h >= 4 && h <= 64 && (h & 3) == 0);
+
+  const __m256i v_ones = _mm256_set1_epi16(1);
+  const __m256i v_zeros = _mm256_setzero_si256();
+  __m256i v_sum_16 = _mm256_setzero_si256();
+  __m256i v_sum_32 = _mm256_setzero_si256();
+  __m256i v_sse_32 = _mm256_setzero_si256();
+  int num_summed_regs_in_16bit = 0;
+
+  const uint16_t *src_ptr = src;
+  const uint16_t *ref_ptr = ref;
+  for (int r = 0; r < h; r += 4) {
+    highbd_var_2rows_w8_avx2(src_ptr, src_stride, ref_ptr, ref_stride,
+                             &v_sum_16, &v_sse_32);
+    highbd_var_2rows_w8_avx2(src_ptr + 2 * src_stride, src_stride,
+                             ref_ptr + 2 * ref_stride, ref_stride, &v_sum_16,
+                             &v_sse_32);
+    src_ptr += 4 * src_stride;
+    ref_ptr += 4 * ref_stride;
+    num_summed_regs_in_16bit += 2;
+    highbd_add_sum16_to_sum32_avx2(&num_summed_regs_in_16bit, bd, v_ones,
+                                   &v_sum_16, &v_sum_32);
+  }
+
+  *sse_out = highbd_reduce_sum_sse_avx2(v_sum_16, v_sum_32, v_sse_32, v_zeros,
+                                        v_ones, v_zeros, sum_out);
+}
+
+static AVM_FORCE_INLINE void highbd_var_block_w_gteq_16_avx2(
+    const uint16_t *src, int src_stride, const uint16_t *ref, int ref_stride,
+    int w, int h, int bd, uint64_t *sse_out, int64_t *sum_out) {
+  assert(w >= 16 && (w & 15) == 0);
+  assert((h & 3) == 0);
+
+  const __m256i v_ones = _mm256_set1_epi16(1);
+  const __m256i v_zeros = _mm256_setzero_si256();
+  __m256i v_sum_16 = _mm256_setzero_si256();
+  __m256i v_sum_32 = _mm256_setzero_si256();
+  __m256i v_sse_32 = _mm256_setzero_si256();
+  __m256i v_sse_64 = _mm256_setzero_si256();
+  int num_summed_regs_in_16bit = 0;
+  int num_summed_regs_in_32bit = 0;
+
+  const uint16_t *src_ptr = src;
+  const uint16_t *ref_ptr = ref;
+  for (int r = 0; r < h; r += 2) {
+    for (int c = 0; c < w; c += 16) {
+      highbd_var_row_avx2(_mm256_loadu_si256((const __m256i *)(src_ptr + c)),
+                          _mm256_loadu_si256((const __m256i *)(ref_ptr + c)),
+                          &v_sum_16, &v_sse_32);
+      highbd_var_row_avx2(
+          _mm256_loadu_si256((const __m256i *)(src_ptr + src_stride + c)),
+          _mm256_loadu_si256((const __m256i *)(ref_ptr + ref_stride + c)),
+          &v_sum_16, &v_sse_32);
+      num_summed_regs_in_16bit += 2;
+      highbd_add_sum16_sse32_to_sum32_sse64_avx2(
+          &num_summed_regs_in_16bit, &num_summed_regs_in_32bit, bd, v_ones,
+          v_zeros, &v_sum_16, &v_sum_32, &v_sse_32, &v_sse_64);
     }
-  }
-  *sum = sum_long;
-  *sse = sse_long;
-}
-
-static AVM_INLINE void highbd_12_variance_avx2(
-    const uint16_t *src, int src_stride, const uint16_t *ref, int ref_stride,
-    int w, int h, uint32_t *sse, int *sum, high_variance_fn_t var_fn,
-    int block_size) {
-  uint64_t sse_long = 0;
-  int64_t sum_long = 0;
-
-  highbd_variance_avx2(src, src_stride, ref, ref_stride, w, h, &sse_long,
-                       &sum_long, var_fn, block_size);
-
-  *sum = (int)ROUND_POWER_OF_TWO(sum_long, 4);
-  *sse = (uint32_t)ROUND_POWER_OF_TWO(sse_long, 8);
-}
-
-static AVM_INLINE void highbd_10_variance_avx2(
-    const uint16_t *src, int src_stride, const uint16_t *ref, int ref_stride,
-    int w, int h, uint32_t *sse, int *sum, high_variance_fn_t var_fn,
-    int block_size) {
-  uint64_t sse_long = 0;
-  int64_t sum_long = 0;
-
-  highbd_variance_avx2(src, src_stride, ref, ref_stride, w, h, &sse_long,
-                       &sum_long, var_fn, block_size);
-
-  *sum = (int)ROUND_POWER_OF_TWO(sum_long, 2);
-  *sse = (uint32_t)ROUND_POWER_OF_TWO(sse_long, 4);
-}
-
-static AVM_INLINE void highbd_8_variance_avx2(
-    const uint16_t *src, int src_stride, const uint16_t *ref, int ref_stride,
-    int w, int h, uint32_t *sse, int *sum, high_variance_fn_t var_fn,
-    int block_size) {
-  uint64_t sse_long = 0;
-  int64_t sum_long = 0;
-
-  highbd_variance_avx2(src, src_stride, ref, ref_stride, w, h, &sse_long,
-                       &sum_long, var_fn, block_size);
-
-  *sum = (int)sum_long;
-  *sse = (uint32_t)sse_long;
-}
-// Specialized functions to handle width equal to 4 case.
-#define VAR_FN_WD4(h, shift)                                               \
-  uint32_t avm_highbd_10_variance4x##h##_avx2(                             \
-      const uint16_t *src, int src_stride, const uint16_t *ref,            \
-      int ref_stride, uint32_t *sse) {                                     \
-    int sum;                                                               \
-    avm_highbd_calc4xNvar_avx2(src, src_stride, ref, ref_stride, h, sse,   \
-                               &sum);                                      \
-    sum = (int)ROUND_POWER_OF_TWO(sum, 2);                                 \
-    *sse = (uint32_t)ROUND_POWER_OF_TWO(*sse, 4);                          \
-    const int64_t var = (int64_t)(*sse) - (((int64_t)sum * sum) >> shift); \
-    return (var >= 0) ? (uint32_t)var : 0;                                 \
-  }                                                                        \
-  uint32_t avm_highbd_8_variance4x##h##_avx2(                              \
-      const uint16_t *src, int src_stride, const uint16_t *ref,            \
-      int ref_stride, uint32_t *sse) {                                     \
-    int sum;                                                               \
-    int64_t var;                                                           \
-    avm_highbd_calc4xNvar_avx2(src, src_stride, ref, ref_stride, h, sse,   \
-                               &sum);                                      \
-    var = (int64_t)(*sse) - (((int64_t)sum * sum) >> shift);               \
-    return (var >= 0) ? (uint32_t)var : 0;                                 \
+    src_ptr += 2 * src_stride;
+    ref_ptr += 2 * ref_stride;
   }
 
-// The 12-bit function is separated out because avm_highbd_calc16x16var_avx2
-// currently cannot handle 12-bit inputs
-#define VAR_FN_BD12(w, h, block_size, shift)                                   \
-  uint32_t avm_highbd_12_variance##w##x##h##_avx2(                             \
-      const uint16_t *src, int src_stride, const uint16_t *ref,                \
-      int ref_stride, uint32_t *sse) {                                         \
-    int sum;                                                                   \
-    int64_t var;                                                               \
-    highbd_12_variance_avx2(src, src_stride, ref, ref_stride, w, h, sse, &sum, \
-                            avm_highbd_calc##block_size##xNvar_avx2,           \
-                            block_size);                                       \
-    var = (int64_t)(*sse) - (((int64_t)sum * sum) >> shift);                   \
-    return (var >= 0) ? (uint32_t)var : 0;                                     \
+  *sse_out = highbd_reduce_sum_sse_avx2(v_sum_16, v_sum_32, v_sse_32, v_sse_64,
+                                        v_ones, v_zeros, sum_out);
+}
+
+static void highbd_variance_avx2(const uint16_t *src, int src_stride,
+                                 const uint16_t *ref, int ref_stride, int w,
+                                 int h, int bd, uint64_t *sse_out,
+                                 int64_t *sum_out) {
+  switch (w) {
+    case 4:
+      highbd_var_block_w4_avx2(src, src_stride, ref, ref_stride, h, bd, sse_out,
+                               sum_out);
+      break;
+    case 8:
+      highbd_var_block_w8_avx2(src, src_stride, ref, ref_stride, h, bd, sse_out,
+                               sum_out);
+      break;
+    default:
+      highbd_var_block_w_gteq_16_avx2(src, src_stride, ref, ref_stride, w, h,
+                                      bd, sse_out, sum_out);
+      break;
+  }
+}
+
+#define HIGHBD_VAR_BD(BD, W, H, rshift)                              \
+  uint32_t avm_highbd_##BD##_variance##W##x##H##_avx2(               \
+      const uint16_t *src, int src_stride, const uint16_t *ref,      \
+      int ref_stride, uint32_t *sse) {                               \
+    uint64_t sse_long;                                               \
+    int64_t sum;                                                     \
+    highbd_variance_avx2(src, src_stride, ref, ref_stride, W, H, BD, \
+                         &sse_long, &sum);                           \
+    return get_variance(sse_long, sum, BD, rshift, sse);             \
   }
 
-#define VAR_FN(w, h, block_size, shift)                                        \
-  uint32_t avm_highbd_10_variance##w##x##h##_avx2(                             \
-      const uint16_t *src, int src_stride, const uint16_t *ref,                \
-      int ref_stride, uint32_t *sse) {                                         \
-    int sum;                                                                   \
-    int64_t var;                                                               \
-    highbd_10_variance_avx2(src, src_stride, ref, ref_stride, w, h, sse, &sum, \
-                            avm_highbd_calc##block_size##xNvar_avx2,           \
-                            block_size);                                       \
-    var = (int64_t)(*sse) - (((int64_t)sum * sum) >> shift);                   \
-    return (var >= 0) ? (uint32_t)var : 0;                                     \
-  }                                                                            \
-  uint32_t avm_highbd_8_variance##w##x##h##_avx2(                              \
-      const uint16_t *src, int src_stride, const uint16_t *ref,                \
-      int ref_stride, uint32_t *sse) {                                         \
-    int sum;                                                                   \
-    int64_t var;                                                               \
-    highbd_8_variance_avx2(src, src_stride, ref, ref_stride, w, h, sse, &sum,  \
-                           avm_highbd_calc##block_size##xNvar_avx2,            \
-                           block_size);                                        \
-    var = (int64_t)(*sse) - (((int64_t)sum * sum) >> shift);                   \
-    return (var >= 0) ? (uint32_t)var : 0;                                     \
-  }
+#define HIGHBD_VAR(W, H, rshift)  \
+  HIGHBD_VAR_BD(12, W, H, rshift) \
+  HIGHBD_VAR_BD(10, W, H, rshift) \
+  HIGHBD_VAR_BD(8, W, H, rshift)
 
-VAR_FN(256, 256, 16, 16);
-VAR_FN(256, 128, 16, 15);
-VAR_FN(128, 256, 16, 15);
-VAR_FN(128, 128, 16, 14);
-VAR_FN(128, 64, 16, 13);
-VAR_FN(64, 128, 16, 13);
-VAR_FN(64, 64, 16, 12);
-VAR_FN(64, 32, 16, 11);
-VAR_FN(32, 64, 16, 11);
-VAR_FN(32, 32, 16, 10);
-VAR_FN(32, 16, 16, 9);
-VAR_FN(16, 32, 16, 9);
-VAR_FN(16, 16, 16, 8);
-VAR_FN(16, 8, 16, 7);
-VAR_FN(8, 8, 8, 6);
-
-VAR_FN(8, 32, 8, 8);
-VAR_FN(32, 8, 16, 8);
-VAR_FN(16, 64, 16, 10);
-VAR_FN(64, 16, 16, 10);
-VAR_FN(8, 16, 8, 7);
-VAR_FN(16, 4, 16, 6);
-VAR_FN(8, 4, 8, 5);
-VAR_FN_WD4(16, 6);
-VAR_FN_WD4(8, 5);
-VAR_FN(64, 8, 16, 9);
-VAR_FN(8, 64, 8, 9);
-VAR_FN(64, 4, 16, 8);
-VAR_FN(32, 4, 16, 7);
-VAR_FN_WD4(64, 8);
-VAR_FN_WD4(32, 7);
-
-VAR_FN_BD12(256, 256, 8, 16);
-VAR_FN_BD12(256, 128, 8, 15);
-VAR_FN_BD12(128, 256, 8, 15);
-VAR_FN_BD12(128, 128, 8, 14);
-VAR_FN_BD12(128, 64, 8, 13);
-VAR_FN_BD12(64, 128, 8, 13);
-VAR_FN_BD12(64, 64, 8, 12);
-VAR_FN_BD12(64, 32, 8, 11);
-VAR_FN_BD12(32, 64, 8, 11);
-VAR_FN_BD12(32, 32, 8, 10);
-VAR_FN_BD12(32, 16, 8, 9);
-VAR_FN_BD12(16, 32, 8, 9);
-VAR_FN_BD12(16, 16, 8, 8);
-VAR_FN_BD12(16, 8, 8, 7);
-VAR_FN_BD12(8, 8, 8, 6);
-
-VAR_FN_BD12(8, 32, 8, 8);
-VAR_FN_BD12(32, 8, 8, 8);
-VAR_FN_BD12(16, 64, 8, 10);
-VAR_FN_BD12(64, 16, 8, 10);
-VAR_FN_BD12(8, 16, 8, 7);
-VAR_FN_BD12(64, 8, 8, 9);
-VAR_FN_BD12(8, 64, 8, 9);
-#undef VAR_FN
-#undef VAR_FN_BD12
+HIGHBD_VAR(256, 256, 16)
+HIGHBD_VAR(256, 128, 15)
+HIGHBD_VAR(128, 256, 15)
+HIGHBD_VAR(128, 128, 14)
+HIGHBD_VAR(128, 64, 13)
+HIGHBD_VAR(64, 128, 13)
+HIGHBD_VAR(64, 64, 12)
+HIGHBD_VAR(64, 32, 11)
+HIGHBD_VAR(32, 64, 11)
+HIGHBD_VAR(32, 32, 10)
+HIGHBD_VAR(32, 16, 9)
+HIGHBD_VAR(16, 32, 9)
+HIGHBD_VAR(16, 16, 8)
+HIGHBD_VAR(16, 8, 7)
+HIGHBD_VAR(8, 16, 7)
+HIGHBD_VAR(8, 8, 6)
+HIGHBD_VAR(8, 32, 8)
+HIGHBD_VAR(32, 8, 8)
+HIGHBD_VAR(16, 64, 10)
+HIGHBD_VAR(64, 16, 10)
+HIGHBD_VAR(64, 8, 9)
+HIGHBD_VAR(8, 64, 9)
+HIGHBD_VAR(16, 4, 6)
+HIGHBD_VAR(8, 4, 5)
+HIGHBD_VAR(4, 16, 6)
+HIGHBD_VAR(4, 8, 5)
+HIGHBD_VAR(64, 4, 8)
+HIGHBD_VAR(32, 4, 7)
+HIGHBD_VAR(4, 64, 8)
+HIGHBD_VAR(4, 32, 7)
+#undef HIGHBD_VAR
+#undef HIGHBD_VAR_BD
 
 // Reference 2-tap bilinear interpolation for offset (k) in [1, 7], where
 // bilinear_filters_2t[k] = {128 - 16 * k, 16 * k} (FILTER_BITS = 7), for two
@@ -437,28 +369,16 @@ static AVM_FORCE_INLINE void highbd_filter_row_bil_avx2(
     v_pred =
         _mm256_avg_epu16(v_pred, _mm256_loadu_si256((const __m256i *)sec_ptr));
   }
-  const __m256i v_diff =
-      _mm256_sub_epi16(v_pred, _mm256_loadu_si256((const __m256i *)dst_ptr));
-  *v_sum_16 = _mm256_add_epi16(*v_sum_16, v_diff);
-  *v_sse_32 = _mm256_add_epi32(*v_sse_32, _mm256_madd_epi16(v_diff, v_diff));
+  highbd_var_row_avx2(v_pred, _mm256_loadu_si256((const __m256i *)dst_ptr),
+                      v_sum_16, v_sse_32);
 }
 
 static AVM_FORCE_INLINE void highbd_filter_block2d_bil_core_avx2(
     const uint16_t *src, int src_stride, int w, int h, int xoffset, int yoffset,
     const uint16_t *dst, int dst_stride, const uint16_t *sec, int has_sec,
     int bd, uint64_t *sse_out, int64_t *sum_out) {
-  // Number of pixels that can be summed without overflow for bd = 8, 10, 12:
-  // - 16-bit signed sum: floor(INT16_MAX / (2^bd - 1)) -> 128, 32, 8
-  // - 32-bit unsigned SSE: floor(UINT32_MAX / (2 * (2^bd - 1)^2)) ->
-  //   32768, 2048, 128
-  static const int max_rows_to_sum_in_16bit_lut[3] = { 128, 32, 8 };
-  static const int max_rows_to_sum_in_32bit_lut[3] = { 32768, 2048, 128 };
   assert(w >= 16 && (w & 15) == 0);
   assert((h & 3) == 0);
-  assert(bd == 8 || bd == 10 || bd == 12);
-  const int bd_idx = (bd - 8) >> 1;
-  const int max_rows_to_sum_in_16bit = max_rows_to_sum_in_16bit_lut[bd_idx];
-  const int max_rows_to_sum_in_32bit = max_rows_to_sum_in_32bit_lut[bd_idx];
 
   const __m256i v_x_off = _mm256_set1_epi16((int16_t)xoffset);
   const __m256i v_y_off = _mm256_set1_epi16((int16_t)yoffset);
@@ -469,8 +389,8 @@ static AVM_FORCE_INLINE void highbd_filter_block2d_bil_core_avx2(
   __m256i v_sum_32 = _mm256_setzero_si256();
   __m256i v_sse_32 = _mm256_setzero_si256();
   __m256i v_sse_64 = _mm256_setzero_si256();
-  int num_rows_in_16bit = 0;
-  int num_rows_in_32bit = 0;
+  int num_summed_regs_in_16bit = 0;
+  int num_summed_regs_in_32bit = 0;
 
   for (int c = 0; c < w; c += 16) {
     const uint16_t *src_ptr = src + c;
@@ -505,31 +425,15 @@ static AVM_FORCE_INLINE void highbd_filter_block2d_bil_core_avx2(
       src_next_ptr += 4 * src_stride;
       dst_ptr += 4 * dst_stride;
       if (has_sec) sec_ptr += 4 * w;
-      num_rows_in_16bit += 4;
-      if (num_rows_in_16bit == max_rows_to_sum_in_16bit) {
-        num_rows_in_16bit = 0;
-        // Upscale 16-bit sum lanes to 32-bit before 16-bit overflow.
-        v_sum_32 =
-            _mm256_add_epi32(v_sum_32, _mm256_madd_epi16(v_sum_16, v_ones));
-        v_sum_16 = _mm256_setzero_si256();
-        num_rows_in_32bit += max_rows_to_sum_in_16bit;
-        if (num_rows_in_32bit == max_rows_to_sum_in_32bit) {
-          num_rows_in_32bit = 0;
-          // Upscale 32-bit SSE lanes to 64-bit before 32-bit overflow.
-          v_sse_64 =
-              highbd_add_sse32_to_sse64_avx2(v_sse_64, v_sse_32, v_zeros);
-          v_sse_32 = _mm256_setzero_si256();
-        }
-      }
+      num_summed_regs_in_16bit += 4;
+      highbd_add_sum16_sse32_to_sum32_sse64_avx2(
+          &num_summed_regs_in_16bit, &num_summed_regs_in_32bit, bd, v_ones,
+          v_zeros, &v_sum_16, &v_sum_32, &v_sse_32, &v_sse_64);
     }
   }
 
-  // Upscale remaining 16-bit sum and 32-bit SSE lanes and do one final
-  // horizontal reduction (signed 32-bit sum holds up to 256x256 across
-  // 8/10/12-bit).
-  v_sum_32 = _mm256_add_epi32(v_sum_32, _mm256_madd_epi16(v_sum_16, v_ones));
-  v_sse_64 = highbd_add_sse32_to_sse64_avx2(v_sse_64, v_sse_32, v_zeros);
-  *sse_out = highbd_reduce_sum32_sse64_avx2(v_sum_32, v_sse_64, sum_out);
+  *sse_out = highbd_reduce_sum_sse_avx2(v_sum_16, v_sum_32, v_sse_32, v_sse_64,
+                                        v_ones, v_zeros, sum_out);
 }
 
 static AVM_FORCE_INLINE void highbd_filter_block2d_bil_xy_avx2(
