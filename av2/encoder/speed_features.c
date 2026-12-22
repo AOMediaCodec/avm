@@ -410,6 +410,8 @@ static void set_good_speed_features_lowdelay_framesize_independent(
     sf->inter_sf.disable_bawp = 1;
     sf->tx_sf.enable_trellis_deadzone_boost = true;
     sf->rd_sf.enable_tcq_coeff_opt_threshold = true;
+    // The dry pass ranks the partitions without IntraBC.
+    sf->inter_sf.dry_pass_skip_intrabc = 1;
     if (!av2_is_strong_scc(cpi)) {
       // Pyramid levels >= 4: where the dry pass searches NEWMV on the other
       // references, the full-pel search stays within 4 pels of its start
@@ -1846,6 +1848,7 @@ static AVM_INLINE void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
   inter_sf->reuse_mv_for_warp_newmv = 0;
   inter_sf->skip_amvd_search_in_dry_pass = false;
   inter_sf->inter_cand_gate_level = 0;
+  inter_sf->dry_pass_skip_intrabc = 0;
 }
 
 static AVM_INLINE void init_interp_sf(INTERP_FILTER_SPEED_FEATURES *interp_sf) {

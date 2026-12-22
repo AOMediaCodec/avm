@@ -1271,6 +1271,10 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   int inter_cand_gate_level;
   // Staged inter candidate funnel, see INTER_CAND_FUNNEL. Off by default.
   INTER_CAND_FUNNEL inter_cand_funnel;
+
+  // Dry pass of the fast two-pass partition search: do not search IntraBC on
+  // inter frames. The wet pass still searches it.
+  int dry_pass_skip_intrabc;
 } INTER_MODE_SPEED_FEATURES;
 
 typedef struct INTERP_FILTER_SPEED_FEATURES {
