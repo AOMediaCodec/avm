@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -26,6 +27,13 @@
 #include "avm_mem/avm_mem.h"
 #include "avm_mem/include/avm_mem_intrnl.h"
 #include "avm_ports/avm_timer.h"
+#if CONFIG_AV2_ENCODER
+#include "avm/avm_encoder.h"
+#include "avm/avmcx.h"
+#include "avm_scale/yv12config.h"
+#include "av2/av2_iface_common.h"
+#include "av2/encoder/extend.h"
+#endif
 #include "test/acm_random.h"
 #include "test/register_state_check.h"
 
@@ -383,5 +391,249 @@ TEST(AvmImgUpshiftApiTest, FormatsMonochromeAndFlipped) {
     CheckImgUpshiftFormat<uint16_t>(fmt, fmt, &rnd);
   }
 }
+
+#if CONFIG_AV2_ENCODER
+
+void FillLowbdImage(avm_image_t *img, ACMRandom *rnd) {
+  for (int p = 0; p < 3; ++p) {
+    const auto [pw, ph] = PlaneDims(*img, p);
+    for (int y = 0; y < ph; ++y) {
+      uint8_t *row = img->planes[p] + y * img->stride[p];
+      for (int x = 0; x < pw; ++x) row[x] = rnd->Rand8();
+    }
+  }
+}
+
+using ImagePtr = std::unique_ptr<avm_image_t, decltype(&avm_img_free)>;
+
+ImagePtr AllocImage(avm_img_fmt_t fmt, unsigned int w, unsigned int h,
+                    unsigned int align) {
+  return ImagePtr(avm_img_alloc(nullptr, fmt, w, h, align), &avm_img_free);
+}
+
+TEST(ZeroCopyLowbdExtendTest, MatchesUpshiftThenExtend) {
+  ACMRandom rnd(ACMRandom::DeterministicSeed());
+  constexpr unsigned int kDims[][2] = {
+    { 17, 11 }, { 64, 34 }, { 129, 73 }, { 160, 120 }
+  };
+  for (avm_img_fmt_t fmt : { AVM_IMG_FMT_I420, AVM_IMG_FMT_YV12,
+                             AVM_IMG_FMT_I422, AVM_IMG_FMT_I444 }) {
+    for (const auto &dim : kDims) {
+      for (int mono = 0; mono <= 1; ++mono) {
+        const bool do_flip = (mono == 0 && (dim[1] & 1) == 0);
+        auto src = AllocImage(fmt, dim[0], dim[1], 16);
+        auto hbd = AllocImage(
+            static_cast<avm_img_fmt_t>(fmt | AVM_IMG_FMT_HIGHBITDEPTH), dim[0],
+            dim[1], 32);
+        ASSERT_NE(src, nullptr);
+        ASSERT_NE(hbd, nullptr);
+        FillLowbdImage(src.get(), &rnd);
+        src->monochrome = mono;
+        if (do_flip) avm_img_flip(src.get());
+
+        YV12_BUFFER_CONFIG sd_lowbd = {}, sd_ref = {};
+        image2yuvconfig_lowbd(src.get(), &sd_lowbd, mono);
+        image2yuvconfig_upshift(hbd.get(), src.get(), &sd_ref);
+
+        YV12_BUFFER_CONFIG dst[2] = {};
+        for (auto &d : dst) {
+          ASSERT_EQ(
+              avm_alloc_frame_buffer(&d, dim[0], dim[1], src->x_chroma_shift,
+                                     src->y_chroma_shift, 64, 32, false),
+              0);
+          memset(d.buffer_alloc, 0x5A, d.buffer_alloc_sz);
+        }
+        dst[0].flags = AVM_YV12_FLAG_LOWBD_SRC;
+
+        av2_copy_and_extend_frame(&sd_lowbd, &dst[0]);
+        av2_copy_and_extend_frame(&sd_ref, &dst[1]);
+
+        EXPECT_EQ(dst[0].flags & AVM_YV12_FLAG_LOWBD_SRC, 0);
+        ASSERT_EQ(dst[0].buffer_alloc_sz, dst[1].buffer_alloc_sz);
+        ASSERT_EQ(memcmp(dst[0].buffer_alloc, dst[1].buffer_alloc,
+                         dst[0].buffer_alloc_sz),
+                  0)
+            << "fmt=" << fmt << " " << dim[0] << "x" << dim[1]
+            << " mono=" << mono << " flip=" << do_flip;
+
+        for (auto &d : dst) avm_free_frame_buffer(&d);
+      }
+    }
+  }
+}
+
+std::vector<uint8_t> EncodeFrames(
+    const std::vector<const avm_image_t *> &frames, unsigned int threads,
+    int cpu_used, int tile_cols = 0, int monochrome = 0) {
+  avm_codec_enc_cfg_t cfg;
+  EXPECT_EQ(avm_codec_enc_config_default(avm_codec_av2_cx(), &cfg,
+                                         AVM_USAGE_REALTIME),
+            AVM_CODEC_OK);
+  cfg.g_w = frames[0]->d_w;
+  cfg.g_h = frames[0]->d_h;
+  cfg.g_timebase = { 1, 30 };
+  cfg.g_threads = threads;
+  cfg.g_lag_in_frames = 0;
+  cfg.rc_target_bitrate = 500;
+  cfg.rc_end_usage = AVM_CBR;
+  cfg.monochrome = monochrome;
+
+  avm_codec_ctx_t codec;
+  EXPECT_EQ(avm_codec_enc_init(&codec, avm_codec_av2_cx(), &cfg, 0),
+            AVM_CODEC_OK);
+  EXPECT_EQ(avm_codec_control(&codec, AVME_SET_CPUUSED, cpu_used),
+            AVM_CODEC_OK);
+  EXPECT_EQ(avm_codec_control(&codec, AV2E_SET_TILE_COLUMNS, tile_cols),
+            AVM_CODEC_OK);
+  EXPECT_EQ(avm_codec_control(&codec, AV2E_SET_ROW_MT, 0), AVM_CODEC_OK);
+
+  std::vector<uint8_t> bitstream;
+  for (size_t i = 0; i <= frames.size(); ++i) {
+    const avm_image_t *img = (i < frames.size()) ? frames[i] : nullptr;
+    EXPECT_EQ(avm_codec_encode(&codec, img, static_cast<avm_codec_pts_t>(i),
+                               img ? 1 : 0, 0),
+              AVM_CODEC_OK);
+    avm_codec_iter_t iter = nullptr;
+    while (const avm_codec_cx_pkt_t *pkt =
+               avm_codec_get_cx_data(&codec, &iter)) {
+      if (pkt->kind == AVM_CODEC_CX_FRAME_PKT) {
+        const auto *buf = static_cast<const uint8_t *>(pkt->data.frame.buf);
+        bitstream.insert(bitstream.end(), buf, buf + pkt->data.frame.sz);
+      }
+    }
+  }
+  EXPECT_EQ(avm_codec_destroy(&codec), AVM_CODEC_OK);
+  return bitstream;
+}
+
+TEST(ZeroCopyLowbdEncodeTest, BitExactVsHighbdAndMultiThread) {
+  constexpr unsigned int kW = 320;
+  constexpr unsigned int kH = 192;
+  constexpr int kNumFrames = 6;
+  ACMRandom rnd(ACMRandom::DeterministicSeed());
+
+  std::vector<ImagePtr> lowbd_owned, hbd_owned;
+  std::vector<const avm_image_t *> lowbd_frames, hbd_frames;
+  for (int i = 0; i < kNumFrames; ++i) {
+    auto src = AllocImage(AVM_IMG_FMT_I420, kW, kH, 16);
+    auto hbd = AllocImage(AVM_IMG_FMT_I42016, kW, kH, 32);
+    ASSERT_NE(src, nullptr);
+    ASSERT_NE(hbd, nullptr);
+    FillLowbdImage(src.get(), &rnd);
+    if (i == 2) avm_img_flip(src.get());
+    avm_img_upshift(hbd.get(), src.get(), 0);
+    lowbd_frames.push_back(src.get());
+    hbd_frames.push_back(hbd.get());
+    lowbd_owned.push_back(std::move(src));
+    hbd_owned.push_back(std::move(hbd));
+  }
+
+  for (int cpu_used : { 8, 7 }) {
+    const auto ref_1t = EncodeFrames(hbd_frames, 1, cpu_used);
+    EXPECT_FALSE(ref_1t.empty());
+    EXPECT_EQ(EncodeFrames(lowbd_frames, 1, cpu_used), ref_1t)
+        << "1T zero-copy mismatch cpu_used=" << cpu_used;
+
+#if CONFIG_MULTITHREAD
+    // Decoupled thread pool: 4T with tc=0, row-mt=0 uses workers for LPF/CDEF
+    // and stays bit-exact vs 1T.
+    EXPECT_EQ(EncodeFrames(lowbd_frames, 4, cpu_used), ref_1t)
+        << "4T tc=0 rmt=0 mismatch cpu_used=" << cpu_used;
+
+    // Tile-MT exercises persistent InterModesInfo, persistent worker pc_root,
+    // and slim prepare_enc_workers().
+    const auto ref_1t_tc1 = EncodeFrames(hbd_frames, 1, cpu_used, 1);
+    EXPECT_EQ(EncodeFrames(lowbd_frames, 4, cpu_used, 1), ref_1t_tc1)
+        << "4T tc=1 rmt=0 mismatch cpu_used=" << cpu_used;
+#endif  // CONFIG_MULTITHREAD
+  }
+
+  // Monochrome + odd-aligned plane pointer fallback path.
+  EXPECT_EQ(EncodeFrames(lowbd_frames, CONFIG_MULTITHREAD ? 2 : 1, 8, 0, 1),
+            EncodeFrames(hbd_frames, 1, 8, 0, 1));
+
+  std::vector<uint8_t> unaligned_raw(kW * kH * 3 / 2 + 16);
+  avm_image_t unaligned_img;
+  ASSERT_NE(avm_img_wrap(&unaligned_img, AVM_IMG_FMT_I420, kW, kH, 1,
+                         unaligned_raw.data() + 1),
+            nullptr);
+  FillLowbdImage(&unaligned_img, &rnd);
+  auto unaligned_hbd = AllocImage(AVM_IMG_FMT_I42016, kW, kH, 32);
+  ASSERT_NE(unaligned_hbd, nullptr);
+  avm_img_upshift(unaligned_hbd.get(), &unaligned_img, 0);
+  EXPECT_EQ(EncodeFrames({ &unaligned_img }, 1, 8),
+            EncodeFrames({ unaligned_hbd.get() }, 1, 8));
+}
+
+#if CONFIG_MULTITHREAD
+// Small frames where compute_max_num_workers() > 1 (e.g. CDEF/LR/LPF) while
+// av2_compute_num_enc_workers() == 1 must stay single-threaded during tile
+// encode (row_mt_enabled == 0) and remain bit-exact vs 1T.
+TEST(ZeroCopyLowbdEncodeTest, SmallFrameRowMtBitExactVsSingleThread) {
+  constexpr unsigned int kW = 128;
+  constexpr unsigned int kH = 192;
+  ACMRandom rnd(ACMRandom::DeterministicSeed());
+  std::vector<ImagePtr> owned;
+  std::vector<const avm_image_t *> frames;
+  for (int i = 0; i < 2; ++i) {
+    auto img = AllocImage(AVM_IMG_FMT_I42016, kW, kH, 32);
+    ASSERT_NE(img, nullptr);
+    auto low = AllocImage(AVM_IMG_FMT_I420, kW, kH, 16);
+    ASSERT_NE(low, nullptr);
+    FillLowbdImage(low.get(), &rnd);
+    avm_img_upshift(img.get(), low.get(), 0);
+    frames.push_back(img.get());
+    owned.push_back(std::move(img));
+  }
+
+  auto encode_good = [&](unsigned int threads) {
+    avm_codec_enc_cfg_t cfg;
+    EXPECT_EQ(avm_codec_enc_config_default(avm_codec_av2_cx(), &cfg,
+                                           AVM_USAGE_GOOD_QUALITY),
+              AVM_CODEC_OK);
+    cfg.g_w = kW;
+    cfg.g_h = kH;
+    cfg.g_timebase = { 1, 30 };
+    cfg.g_threads = threads;
+    cfg.g_lag_in_frames = 0;
+    cfg.rc_end_usage = AVM_Q;
+
+    avm_codec_ctx_t codec;
+    EXPECT_EQ(avm_codec_enc_init(&codec, avm_codec_av2_cx(), &cfg, 0),
+              AVM_CODEC_OK);
+    EXPECT_EQ(avm_codec_control(&codec, AVME_SET_CPUUSED, 6), AVM_CODEC_OK);
+    EXPECT_EQ(avm_codec_control(&codec, AVME_SET_QP, 160), AVM_CODEC_OK);
+    EXPECT_EQ(avm_codec_control(&codec, AV2E_SET_DELTAQ_MODE, 1), AVM_CODEC_OK);
+    EXPECT_EQ(avm_codec_control(&codec, AV2E_SET_SUPERBLOCK_SIZE,
+                                AVM_SUPERBLOCK_SIZE_64X64),
+              AVM_CODEC_OK);
+    EXPECT_EQ(avm_codec_control(&codec, AV2E_SET_ROW_MT, 1), AVM_CODEC_OK);
+
+    std::vector<uint8_t> bitstream;
+    for (size_t i = 0; i <= frames.size(); ++i) {
+      const avm_image_t *img = (i < frames.size()) ? frames[i] : nullptr;
+      EXPECT_EQ(avm_codec_encode(&codec, img, static_cast<avm_codec_pts_t>(i),
+                                 img ? 1 : 0, 0),
+                AVM_CODEC_OK);
+      avm_codec_iter_t iter = nullptr;
+      while (const avm_codec_cx_pkt_t *pkt =
+                 avm_codec_get_cx_data(&codec, &iter)) {
+        if (pkt->kind == AVM_CODEC_CX_FRAME_PKT) {
+          const auto *buf = static_cast<const uint8_t *>(pkt->data.frame.buf);
+          bitstream.insert(bitstream.end(), buf, buf + pkt->data.frame.sz);
+        }
+      }
+    }
+    EXPECT_EQ(avm_codec_destroy(&codec), AVM_CODEC_OK);
+    return bitstream;
+  };
+
+  const auto bs_1t = encode_good(1);
+  ASSERT_FALSE(bs_1t.empty());
+  EXPECT_EQ(encode_good(4), bs_1t);
+}
+#endif  // CONFIG_MULTITHREAD
+
+#endif  // CONFIG_AV2_ENCODER
 
 }  // namespace

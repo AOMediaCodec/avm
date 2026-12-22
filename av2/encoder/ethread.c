@@ -10,6 +10,9 @@
  * aomedia.org/license/patent-license/.
  */
 
+#include <assert.h>
+#include <stddef.h>
+
 #include "config/avm_dsp_rtcd.h"
 #include "config/avm_scale_rtcd.h"
 
@@ -403,6 +406,11 @@ static void set_encoding_done(AV2_COMP *cpi) {
   }
 }
 
+static AVM_INLINE void free_td_pc_root(ThreadData *td, const AV2_COMMON *cm) {
+  av2_free_pc_tree_recursive(td->pc_root, av2_num_planes(cm), 0, 0);
+  td->pc_root = NULL;
+}
+
 static int enc_row_mt_worker_hook(void *arg1, void *unused) {
   EncWorkerData *const thread_data = (EncWorkerData *)arg1;
   AV2_COMP *const cpi = thread_data->cpi;
@@ -428,9 +436,7 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
     pthread_mutex_unlock(enc_row_mt_mutex_);
 #endif
     set_encoding_done(cpi);
-    av2_free_pc_tree_recursive(thread_data->td->pc_root,
-                               av2_num_planes(&cpi->common), 0, 0);
-    thread_data->td->pc_root = NULL;
+    free_td_pc_root(thread_data->td, &cpi->common);
     return 0;
   }
   error_info->setjmp = 1;
@@ -440,7 +446,7 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
 
   assert(cur_tile_id != -1);
 
-  if (cpi->sf.rt_sf.use_nonrd_partition) {
+  if (cpi->sf.rt_sf.use_nonrd_partition && thread_data->td->pc_root == NULL) {
     thread_data->td->pc_root = av2_alloc_pc_tree_node(
         SHARED_PART, 0, 0, cm->sb_size, cm->sb_size, NULL, PARTITION_NONE, 0, 1,
         cm->seq_params.subsampling_x, cm->seq_params.subsampling_y);
@@ -467,7 +473,7 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
 #endif
     // When row_mt_exit is set to true, other workers need not pursue any
     // further jobs.
-    if (row_mt_exit) return 1;
+    if (row_mt_exit) break;
 
     if (end_of_frame == 1) break;
 
@@ -493,9 +499,9 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
     av2_init_above_context(&cm->above_contexts, av2_num_planes(cm), tile_row,
                            &td->mb.e_mbd);
 
-    av2_cfl_init(&td->mb.e_mbd.cfl, &cm->seq_params);
-    av2_crc32c_calculator_init(
-        &td->mb.txfm_search_info.mb_rd_record->crc_calculator);
+    if (cm->seq_params.enable_cfl_intra || cm->seq_params.enable_mhccp) {
+      av2_cfl_init(&td->mb.e_mbd.cfl, &cm->seq_params);
+    }
     av2_zero(td->mb.e_mbd.ref_mv_bank);
 
     av2_zero(td->mb.e_mbd.warp_param_bank);
@@ -510,9 +516,9 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
 #endif
   }
 
-  av2_free_pc_tree_recursive(thread_data->td->pc_root, av2_num_planes(cm), 0,
-                             0);
-  thread_data->td->pc_root = NULL;
+  // Worker threads persist pc_root across frames (freed on sb_size change or
+  // teardown). Free cpi->td.pc_root because single-threaded paths assume NULL.
+  if (thread_data->td == &cpi->td) free_td_pc_root(thread_data->td, cm);
   error_info->setjmp = 0;
   return 1;
 }
@@ -535,14 +541,12 @@ static int enc_worker_hook(void *arg1, void *arg2) {
   // before it returns.
   if (setjmp(error_info->jmp)) {
     error_info->setjmp = 0;
-    av2_free_pc_tree_recursive(thread_data->td->pc_root, av2_num_planes(cm), 0,
-                               0);
-    thread_data->td->pc_root = NULL;
+    free_td_pc_root(thread_data->td, cm);
     return 0;
   }
   error_info->setjmp = 1;
 
-  if (cpi->sf.rt_sf.use_nonrd_partition) {
+  if (cpi->sf.rt_sf.use_nonrd_partition && thread_data->td->pc_root == NULL) {
     thread_data->td->pc_root = av2_alloc_pc_tree_node(
         SHARED_PART, 0, 0, cm->sb_size, cm->sb_size, NULL, PARTITION_NONE, 0, 1,
         cm->seq_params.subsampling_x, cm->seq_params.subsampling_y);
@@ -558,9 +562,7 @@ static int enc_worker_hook(void *arg1, void *arg2) {
     av2_encode_tile(cpi, thread_data->td, tile_row, tile_col);
   }
 
-  av2_free_pc_tree_recursive(thread_data->td->pc_root, av2_num_planes(cm), 0,
-                             0);
-  thread_data->td->pc_root = NULL;
+  if (thread_data->td == &cpi->td) free_td_pc_root(thread_data->td, cm);
   error_info->setjmp = 0;
   return 1;
 }
@@ -582,12 +584,6 @@ static AVM_INLINE void create_enc_workers(AV2_COMP *cpi, int num_workers) {
                       avm_malloc(sizeof(*(enc_row_mt->mutex_))));
       if (enc_row_mt->mutex_) pthread_mutex_init(enc_row_mt->mutex_, NULL);
     }
-  }
-  AV2GlobalMotionSync *gm_sync = &mt_info->gm_sync;
-  if (gm_sync->mutex_ == NULL) {
-    CHECK_MEM_ERROR(cm, gm_sync->mutex_,
-                    avm_malloc(sizeof(*(gm_sync->mutex_))));
-    if (gm_sync->mutex_) pthread_mutex_init(gm_sync->mutex_, NULL);
   }
 #endif
 
@@ -709,6 +705,10 @@ static AVM_INLINE void create_enc_workers(AV2_COMP *cpi, int num_workers) {
     } else {
       // Main thread acts as a worker and uses the thread data in cpi.
       thread_data->td = &cpi->td;
+    }
+    if (thread_data->td->mb_rd_record != NULL) {
+      av2_crc32c_calculator_init(
+          &thread_data->td->mb_rd_record->crc_calculator);
     }
     if (cpi->oxcf.row_mt == 1)
       CHECK_MEM_ERROR(
@@ -895,7 +895,6 @@ static AVM_INLINE void accumulate_counters_enc_workers(AV2_COMP *cpi,
     cpi->intrabc_used |= thread_data->td->intrabc_used;
     cpi->deltaq_used |= thread_data->td->deltaq_used;
     cpi->palette_pixel_num += thread_data->td->mb.palette_pixels;
-    dealloc_inter_modes_info_data(&thread_data->td->mb);
 
     // Accumulate counters.
     if (i > 0) {
@@ -914,6 +913,106 @@ static AVM_INLINE void accumulate_counters_enc_workers(AV2_COMP *cpi,
     }
   }
 }
+
+typedef struct {
+  size_t start;
+  size_t end;
+} CopySkipRange;
+
+#define FIELD_END(type, field) \
+  (offsetof(type, field) + sizeof(((const type *)0)->field))
+#define SKIP_FIELD(type, field) \
+  { offsetof(type, field), FIELD_END(type, field) }
+
+// Copies [0, total_size) from src to dst excluding sorted non-overlapping
+// half-open intervals in skips[].
+static AVM_INLINE void copy_struct_excluding(void *dst, const void *src,
+                                             size_t total_size,
+                                             const CopySkipRange *skips,
+                                             size_t num_skips) {
+  size_t pos = 0;
+  for (size_t i = 0; i < num_skips; ++i) {
+    assert(skips[i].start >= pos && skips[i].end >= skips[i].start &&
+           skips[i].end <= total_size);
+    if (skips[i].start > pos) {
+      memcpy((uint8_t *)dst + pos, (const uint8_t *)src + pos,
+             skips[i].start - pos);
+    }
+    pos = skips[i].end;
+  }
+  if (pos < total_size) {
+    memcpy((uint8_t *)dst + pos, (const uint8_t *)src + pos, total_size - pos);
+  }
+}
+
+// Copies the full MACROBLOCK state from src to dst while preserving dst's
+// persistent inter_modes_info pointer. Used by firstpass and TPL stages that
+// share tile_thr_data with the main encoder and do not run per-SB encode
+// resets (e.g. blk_skip, ref_mv_bank, is_mi_coded).
+static AVM_INLINE void copy_macroblock_preserve_persistent(
+    MACROBLOCK *dst, const MACROBLOCK *src) {
+  struct inter_modes_info *const inter_modes_info = dst->inter_modes_info;
+  *dst = *src;
+  dst->inter_modes_info = inter_modes_info;
+}
+
+// Copies frame-level MACROBLOCK state from src to dst while skipping large
+// per-SB scratch fields (~715 KB) and preserving dst->inter_modes_info. Each
+// skipped entry spans exactly one field so newly inserted sibling fields are
+// copied by default.
+static AVM_INLINE void copy_macroblock_frame_state(MACROBLOCK *dst,
+                                                   const MACROBLOCK *src) {
+  static_assert(FIELD_END(MACROBLOCK, e_mbd.wienerns_info) <=
+                        offsetof(MACROBLOCK, e_mbd.seg_mask) &&
+                    FIELD_END(MACROBLOCK, e_mbd.seg_mask) <=
+                        offsetof(MACROBLOCK, e_mbd.cfl.recon_buf_q3) &&
+                    FIELD_END(MACROBLOCK, e_mbd.cfl.recon_buf_q3) <=
+                        offsetof(MACROBLOCK, e_mbd.cfl.ac_buf_q3) &&
+                    FIELD_END(MACROBLOCK, e_mbd.cfl.ac_buf_q3) <=
+                        offsetof(MACROBLOCK, e_mbd.cfl.mhccp_ref_buf_q3) &&
+                    FIELD_END(MACROBLOCK, e_mbd.cfl.mhccp_ref_buf_q3) <=
+                        offsetof(MACROBLOCK, e_mbd.refinemv_subinfo) &&
+                    FIELD_END(MACROBLOCK, e_mbd.refinemv_subinfo) <=
+                        offsetof(MACROBLOCK, e_mbd.mv_refined) &&
+                    FIELD_END(MACROBLOCK, e_mbd.mv_refined) <=
+                        offsetof(MACROBLOCK, sb_enc.tpl_inter_cost) &&
+                    FIELD_END(MACROBLOCK, sb_enc.tpl_inter_cost) <=
+                        offsetof(MACROBLOCK, sb_enc.tpl_intra_cost) &&
+                    FIELD_END(MACROBLOCK, sb_enc.tpl_intra_cost) <=
+                        offsetof(MACROBLOCK, sb_enc.tpl_mv) &&
+                    FIELD_END(MACROBLOCK, sb_enc.tpl_mv) <=
+                        offsetof(MACROBLOCK, picked_ref_frames_mask) &&
+                    FIELD_END(MACROBLOCK, picked_ref_frames_mask) <=
+                        offsetof(MACROBLOCK, txfm_search_info.tx_type_map_) &&
+                    FIELD_END(MACROBLOCK, txfm_search_info.tx_type_map_) <=
+                        offsetof(MACROBLOCK, txfm_search_info.cctx_type_map_) &&
+                    FIELD_END(MACROBLOCK, txfm_search_info.cctx_type_map_) <=
+                        offsetof(MACROBLOCK, two_pass.unit_dry_rd),
+                "MACROBLOCK skip table must be sorted and non-overlapping");
+  static const CopySkipRange kMacroblockSkipRanges[] = {
+    SKIP_FIELD(MACROBLOCK, e_mbd.wienerns_info),
+    SKIP_FIELD(MACROBLOCK, e_mbd.seg_mask),
+    SKIP_FIELD(MACROBLOCK, e_mbd.cfl.recon_buf_q3),
+    SKIP_FIELD(MACROBLOCK, e_mbd.cfl.ac_buf_q3),
+    SKIP_FIELD(MACROBLOCK, e_mbd.cfl.mhccp_ref_buf_q3),
+    SKIP_FIELD(MACROBLOCK, e_mbd.refinemv_subinfo),
+    SKIP_FIELD(MACROBLOCK, e_mbd.mv_refined),
+    SKIP_FIELD(MACROBLOCK, sb_enc.tpl_inter_cost),
+    SKIP_FIELD(MACROBLOCK, sb_enc.tpl_intra_cost),
+    SKIP_FIELD(MACROBLOCK, sb_enc.tpl_mv),
+    SKIP_FIELD(MACROBLOCK, picked_ref_frames_mask),
+    SKIP_FIELD(MACROBLOCK, txfm_search_info.tx_type_map_),
+    SKIP_FIELD(MACROBLOCK, txfm_search_info.cctx_type_map_),
+    SKIP_FIELD(MACROBLOCK, two_pass.unit_dry_rd),
+  };
+  struct inter_modes_info *const inter_modes_info = dst->inter_modes_info;
+  copy_struct_excluding(
+      dst, src, sizeof(*dst), kMacroblockSkipRanges,
+      sizeof(kMacroblockSkipRanges) / sizeof(kMacroblockSkipRanges[0]));
+  dst->inter_modes_info = inter_modes_info;
+}
+#undef SKIP_FIELD
+#undef FIELD_END
 
 static AVM_INLINE void prepare_enc_workers(AV2_COMP *cpi, AVxWorkerHook hook,
                                            int num_workers) {
@@ -937,7 +1036,7 @@ static AVM_INLINE void prepare_enc_workers(AV2_COMP *cpi, AVxWorkerHook hook,
 
     // Before encoding a frame, copy the thread data from cpi.
     if (thread_data->td != &cpi->td) {
-      thread_data->td->mb = cpi->td.mb;
+      copy_macroblock_frame_state(&thread_data->td->mb, &cpi->td.mb);
       thread_data->td->rd_counts = cpi->td.rd_counts;
 
       for (int x = 0; x < 2; x++) {
@@ -995,7 +1094,9 @@ static AVM_INLINE void prepare_enc_workers(AV2_COMP *cpi, AVxWorkerHook hook,
       av2_init_cyclic_refresh_counters(&thread_data->td->mb);
     }
 
-    alloc_inter_modes_info_data(&cpi->common, &thread_data->td->mb);
+    if (!cpi->sf.rt_sf.use_nonrd_pickmode || cm->seq_params.enable_sdp) {
+      alloc_inter_modes_info_data(&cpi->common, &thread_data->td->mb);
+    }
     if (thread_data->td->counts != &cpi->counts) {
       memcpy(thread_data->td->counts, &cpi->counts, sizeof(cpi->counts));
     }
@@ -1004,6 +1105,10 @@ static AVM_INLINE void prepare_enc_workers(AV2_COMP *cpi, AVxWorkerHook hook,
       av2_free_sms_tree(thread_data->td);
       av2_setup_sms_tree(cpi, thread_data->td);
       thread_data->td->sb_size = cpi->common.sb_size;
+    }
+    if (thread_data->td != &cpi->td && thread_data->td->pc_root != NULL &&
+        thread_data->td->pc_root->block_size != cm->sb_size) {
+      free_td_pc_root(thread_data->td, cm);
     }
 
     if (i > 0) {
@@ -1081,7 +1186,7 @@ static AVM_INLINE void fp_prepare_enc_workers(AV2_COMP *cpi, AVxWorkerHook hook,
 
     // Before encoding a frame, copy the thread data from cpi.
     if (thread_data->td != &cpi->td) {
-      thread_data->td->mb = cpi->td.mb;
+      copy_macroblock_preserve_persistent(&thread_data->td->mb, &cpi->td.mb);
     }
 
     if (i > 0) {
@@ -1534,7 +1639,7 @@ static AVM_INLINE void prepare_tpl_workers(AV2_COMP *cpi, AVxWorkerHook hook,
 
     // Before encoding a frame, copy the thread data from cpi.
     if (thread_data->td != &cpi->td) {
-      thread_data->td->mb = cpi->td.mb;
+      copy_macroblock_preserve_persistent(&thread_data->td->mb, &cpi->td.mb);
       thread_data->td->mb.mbmi_ext = thread_data->td->mbmi_ext;
     }
 
@@ -1575,9 +1680,11 @@ void av2_mc_flow_dispenser_mt(AV2_COMP *cpi) {
   int mb_rows = mi_params->mb_rows;
   int num_workers = compute_num_tpl_workers(cpi);
 
-  if (mt_info->num_enc_workers == 0)
-    create_enc_workers(cpi, mt_info->num_workers);
-  num_workers = AVMMIN(num_workers, mt_info->num_enc_workers);
+  if (num_workers > 1) {
+    if (mt_info->num_enc_workers == 0)
+      create_enc_workers(cpi, mt_info->num_workers);
+    num_workers = AVMMIN(num_workers, mt_info->num_enc_workers);
+  }
 
   if (mb_rows != tpl_sync->rows) {
     av2_tpl_dealloc(tpl_sync);
@@ -1641,17 +1748,24 @@ static int gm_mt_worker_hook(void *arg1, void *unused) {
 
   EncWorkerData *thread_data = (EncWorkerData *)arg1;
   AV2_COMP *cpi = thread_data->cpi;
-  MACROBLOCKD *const xd = &thread_data->td->mb.e_mbd;
+  struct avm_internal_error_info *const error_info = &thread_data->error_info;
   GlobalMotionInfo *gm_info = &cpi->gm_info;
   MultiThreadInfo *mt_info = &cpi->mt_info;
   JobInfo *job_info = &mt_info->gm_sync.job_info;
   int thread_id = thread_data->thread_id;
   GlobalMotionThreadData *gm_thread_data =
       &mt_info->gm_sync.thread_data[thread_id];
-  int cur_dir = job_info->thread_id_to_dir[thread_id];
 #if CONFIG_MULTITHREAD
   pthread_mutex_t *gm_mt_mutex_ = mt_info->gm_sync.mutex_;
 #endif
+
+  if (setjmp(error_info->jmp)) {
+    error_info->setjmp = 0;
+    return 0;
+  }
+  error_info->setjmp = 1;
+
+  int cur_dir = job_info->thread_id_to_dir[thread_id];
 
   while (1) {
     int ref_buf_idx = -1;
@@ -1684,7 +1798,7 @@ static int gm_mt_worker_hook(void *arg1, void *unused) {
 
     // Compute global motion for the given ref_buf_idx.
     av2_compute_gm_for_valid_ref_frames(
-        cpi, xd->error_info, gm_info->ref_buf, ref_buf_idx,
+        cpi, error_info, gm_info->ref_buf, ref_buf_idx,
         gm_thread_data->motion_models, gm_thread_data->segment_map,
         gm_info->segment_map_w, gm_info->segment_map_h);
 
@@ -1706,6 +1820,7 @@ static int gm_mt_worker_hook(void *arg1, void *unused) {
     pthread_mutex_unlock(gm_mt_mutex_);
 #endif
   }
+  error_info->setjmp = 0;
   return 1;
 }
 
@@ -1722,6 +1837,7 @@ static AVM_INLINE void prepare_gm_workers(AV2_COMP *cpi, AVxWorkerHook hook,
     worker->data2 = NULL;
 
     thread_data->cpi = cpi;
+    thread_data->thread_id = i;
   }
 }
 
@@ -1800,6 +1916,16 @@ void av2_global_motion_estimation_mt(AV2_COMP *cpi) {
   av2_zero(*job_info);
 
   int num_workers = compute_gm_workers(cpi);
+  if (num_workers <= 0) return;
+
+#if CONFIG_MULTITHREAD
+  if (gm_sync->mutex_ == NULL) {
+    AV2_COMMON *const cm = &cpi->common;
+    CHECK_MEM_ERROR(cm, gm_sync->mutex_,
+                    avm_malloc(sizeof(*(gm_sync->mutex_))));
+    if (gm_sync->mutex_) pthread_mutex_init(gm_sync->mutex_, NULL);
+  }
+#endif
 
   if (num_workers > gm_sync->allocated_workers ||
       cpi->source->y_width != gm_sync->allocated_width ||

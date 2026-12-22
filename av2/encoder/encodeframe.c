@@ -2871,7 +2871,8 @@ static AVM_INLINE void encode_frame_internal(AV2_COMP *cpi) {
   enc_row_mt->sync_write_ptr = av2_row_mt_sync_write_dummy;
   mt_info->row_mt_enabled = 0;
 
-  if (oxcf->row_mt && (mt_info->num_workers > 1)) {
+  if (oxcf->row_mt &&
+      av2_compute_num_enc_workers(cpi, mt_info->num_workers) > 1) {
     mt_info->row_mt_enabled = 1;
     enc_row_mt->sync_read_ptr = av2_row_mt_sync_read;
     enc_row_mt->sync_write_ptr = av2_row_mt_sync_write;

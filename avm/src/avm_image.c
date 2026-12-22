@@ -458,11 +458,6 @@ void avm_highbd_img_upshift_plane_c(uint8_t *dst, ptrdiff_t dst_stride,
   }
 }
 
-typedef void (*avm_img_upshift_plane_fn_t)(uint8_t *dst, ptrdiff_t dst_stride,
-                                           const uint8_t *src,
-                                           ptrdiff_t src_stride, int width,
-                                           int height, int input_shift);
-
 #if CONFIG_RUNTIME_CPU_DETECT && (HAVE_SSE2 || HAVE_AVX2)
 static avm_img_upshift_plane_fn_t g_lowbd_upshift_plane_fn = NULL;
 static avm_img_upshift_plane_fn_t g_highbd_upshift_plane_fn = NULL;
@@ -488,7 +483,7 @@ static void init_img_upshift_fns(void) {
 }
 #endif  // CONFIG_RUNTIME_CPU_DETECT && (HAVE_SSE2 || HAVE_AVX2)
 
-static avm_img_upshift_plane_fn_t select_upshift_plane_fn(int is_highbd) {
+avm_img_upshift_plane_fn_t avm_select_upshift_plane_fn(int is_highbd) {
 #if CONFIG_RUNTIME_CPU_DETECT && (HAVE_SSE2 || HAVE_AVX2)
   avm_once(init_img_upshift_fns);
   return is_highbd ? g_highbd_upshift_plane_fn : g_lowbd_upshift_plane_fn;
@@ -537,7 +532,7 @@ static void highbd_img_upshift(avm_image_t *dst, const avm_image_t *src,
     case AVM_IMG_FMT_I44416: break;
     default: fatal("Unsupported image conversion"); break;
   }
-  upshift_planes(dst, src, input_shift, select_upshift_plane_fn(1));
+  upshift_planes(dst, src, input_shift, avm_select_upshift_plane_fn(1));
 }
 
 static void lowbd_img_upshift(avm_image_t *dst, const avm_image_t *src,
@@ -555,7 +550,7 @@ static void lowbd_img_upshift(avm_image_t *dst, const avm_image_t *src,
     case AVM_IMG_FMT_I444: break;
     default: fatal("Unsupported image conversion"); break;
   }
-  upshift_planes(dst, src, input_shift, select_upshift_plane_fn(0));
+  upshift_planes(dst, src, input_shift, avm_select_upshift_plane_fn(0));
 }
 
 void avm_img_upshift(avm_image_t *dst, const avm_image_t *src,

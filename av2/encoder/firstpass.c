@@ -1156,7 +1156,7 @@ void av2_first_pass(AV2_COMP *cpi, const int64_t ts_duration) {
   enc_row_mt->sync_read_ptr = av2_row_mt_sync_read_dummy;
   enc_row_mt->sync_write_ptr = av2_row_mt_sync_write_dummy;
 
-  if (mt_info->num_workers > 1) {
+  if (mt_info->num_workers > 1 && av2_fp_compute_num_enc_workers(cpi) > 1) {
     enc_row_mt->sync_read_ptr = av2_row_mt_sync_read;
     enc_row_mt->sync_write_ptr = av2_row_mt_sync_write;
     av2_fp_encode_tiles_row_mt(cpi);

@@ -1541,11 +1541,13 @@ void av2_tpl_setup_stats(AV2_COMP *cpi, int gop_eval,
       continue;
 
     init_mc_flow_dispenser(cpi, frame_idx, pframe_qindex);
-    if (mt_info->num_workers > 1) {
+    if (av2_compute_num_enc_workers(cpi, mt_info->num_workers) > 1) {
       tpl_row_mt->sync_read_ptr = av2_tpl_row_mt_sync_read;
       tpl_row_mt->sync_write_ptr = av2_tpl_row_mt_sync_write;
       av2_mc_flow_dispenser_mt(cpi);
     } else {
+      tpl_row_mt->sync_read_ptr = av2_tpl_row_mt_sync_read_dummy;
+      tpl_row_mt->sync_write_ptr = av2_tpl_row_mt_sync_write_dummy;
       mc_flow_dispenser(cpi);
     }
 
