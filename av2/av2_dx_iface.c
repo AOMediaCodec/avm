@@ -239,6 +239,7 @@ static avm_codec_err_t decoder_peek_si_internal(const uint8_t *data,
   si->w = 0;
   si->h = 0;
   si->is_kf = 0;  // is_kf indicates whether the current packet contains a RAP
+  si->number_mlayers = 1;
 
   ObuHeader obu_header;
   memset(&obu_header, 0, sizeof(obu_header));
@@ -288,6 +289,7 @@ static avm_codec_err_t decoder_peek_si_internal(const uint8_t *data,
         avm_rb_read_bit(&rb);         // still_picture
         avm_rb_read_literal(&rb, TLAYER_BITS);
         int max_mlayer_id = avm_rb_read_literal(&rb, MLAYER_BITS);
+        si->number_mlayers = max_mlayer_id + 1;
         if (max_mlayer_id > 0) {
           int n = avm_ceil_log2(max_mlayer_id + 1);
           avm_rb_read_literal(&rb, n);

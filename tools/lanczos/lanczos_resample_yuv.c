@@ -368,13 +368,22 @@ int main(int argc, char *argv[]) {
     // show_resample_filter(&vert_rf[k]);
   }
 
+  FILE *fin = fopen(yuv_input, "rb");
+  if (!fin) {
+    fprintf(stderr, "Failed to open input file %s\n", yuv_input);
+    exit(1);
+  }
+  FILE *fout = fopen(yuv_output, "wb");
+  if (!fout) {
+    fprintf(stderr, "Failed to open output file %s\n", yuv_output);
+    fclose(fin);
+    exit(1);
+  }
+
   uint8_t *inbuf =
       (uint8_t *)malloc((ysize + 2 * uvsize) * bytes_per_pel * sizeof(uint8_t));
   uint8_t *outbuf = (uint8_t *)malloc((rysize + 2 * ruvsize) * bytes_per_pel *
                                       sizeof(uint8_t));
-
-  FILE *fin = fopen(yuv_input, "rb");
-  FILE *fout = fopen(yuv_output, "wb");
 
   ClipProfile clip = { bitdepth, 0 };
 

@@ -393,7 +393,7 @@ static int file_is_raw(struct AvxInputContext *input) {
     }
   }
 
-  rewind(input->file);
+  if (fseek(input->file, 0, SEEK_SET) != 0) return 0;
   return is_raw;
 }
 
@@ -718,6 +718,8 @@ static int main_loop(int argc, const char **argv_) {
   // video output related code can unconditionally use `outfile` for
   // single/multistream cases.
   FILE *outfile = NULL;
+  int close_outfile = 0;
+  int decode_started = 0;
   FILE *outfile_substream[AVM_MAX_NUM_STREAMS] = { NULL };
 
   int substream_frame_out[AVM_MAX_NUM_STREAMS] = { 0 };
@@ -924,21 +926,24 @@ static int main_loop(int argc, const char **argv_) {
     fprintf(stderr, "No input file specified!\n");
     usage_exit();
   }
-  /* Open file */
-  infile = strcmp(fn, "-") ? fopen(fn, "rb") : set_binary_mode(stdin);
-
-  if (!infile) {
-    fatal("Failed to open input file '%s'", strcmp(fn, "-") ? fn : "stdin");
-  }
 #if CONFIG_OS_SUPPORT
   /* Make sure we don't dump to the terminal, unless forced to with -o - */
   if (!outfile_pattern && isatty(STDOUT_FILENO) && !do_md5 && !noblit) {
     fprintf(stderr,
             "Not dumping raw video to your terminal. Use '-o -' to "
             "override.\n");
+    if (framestats_file) fclose(framestats_file);
+    if (icc_f) fclose(icc_f);
+    free(argv);
     return EXIT_FAILURE;
   }
 #endif
+  /* Open file */
+  infile = strcmp(fn, "-") ? fopen(fn, "rb") : set_binary_mode(stdin);
+
+  if (!infile) {
+    fatal("Failed to open input file '%s'", strcmp(fn, "-") ? fn : "stdin");
+  }
   input.avm_input_ctx->filename = fn;
   input.avm_input_ctx->file = infile;
   if (file_is_ivf(input.avm_input_ctx)) {
@@ -958,6 +963,9 @@ static int main_loop(int argc, const char **argv_) {
 #if !CONFIG_WEBM_IO
     fprintf(stderr, "avmdec was built without WebM container support.\n");
 #endif
+    if (infile != stdin) fclose(infile);
+    if (framestats_file) fclose(framestats_file);
+    if (icc_f) fclose(icc_f);
     free(argv);
     return EXIT_FAILURE;
   }
@@ -981,8 +989,12 @@ static int main_loop(int argc, const char **argv_) {
     } else {
       if (num_streams > 1) {
         // outfile will be set to outfile_substream[stream_id] below.
+      } else if (strcmp("-", outfile_name) == 0) {
+        set_binary_mode(stdout);
+        outfile = stdout;
       } else {
         outfile = open_outfile(outfile_name);
+        close_outfile = 1;
       }
     }
   }
@@ -992,7 +1004,7 @@ static int main_loop(int argc, const char **argv_) {
       fprintf(stderr,
               "YUV4MPEG2 not supported with output patterns,"
               " try --i420 or --yv12 or --rawvideo.\n");
-      return EXIT_FAILURE;
+      goto fail2;
     }
 
 #if CONFIG_WEBM_IO
@@ -1001,7 +1013,7 @@ static int main_loop(int argc, const char **argv_) {
         fprintf(stderr,
                 "Failed to guess framerate -- error parsing "
                 "webm file?\n");
-        return EXIT_FAILURE;
+        goto fail2;
       }
     }
 #endif
@@ -1031,6 +1043,7 @@ static int main_loop(int argc, const char **argv_) {
             avm_codec_error(&decoder));
     goto fail2;
   }
+  decode_started = 1;
 
   if (!quiet) fprintf(stderr, "%s\n", decoder.name);
 
@@ -1452,7 +1465,7 @@ fail:
 fail2:
 
   if (!noblit && single_file) {
-    if (do_md5) {
+    if (do_md5 && decode_started) {
       if (num_streams > 1) {
         for (int sub = 0; sub < num_streams; sub++) {
           MD5Final(md5_digest_substream[sub], &md5_ctx_substream[sub]);
@@ -1473,7 +1486,7 @@ fail2:
           fclose(outfile_substream[sub]);
         }
       } else {
-        if (outfile != stdout) fclose(outfile);
+        if (close_outfile) fclose(outfile);
       }
     }
   }

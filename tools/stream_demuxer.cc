@@ -10,6 +10,9 @@
  * aomedia.org/license/patent-license/.
  */
 
+#include <fstream>
+#include <memory>
+
 #include "tools/stream_mux.h"
 // This function read a multi-stream decoder operation OBU.
 static int read_multi_stream_decoder_operation(struct avm_read_bit_buffer *rb,
@@ -302,6 +305,10 @@ static std::vector<std::string> generate_filenames(
   return file_names;
 }
 
+struct FileCloser {
+  void operator()(FILE *f) const { fclose(f); }
+};
+
 int main(int argc, const char *argv[]) {
   if (argc != 3) {
     fprintf(stderr, "command: %s [inputfile] [outfile]\n", argv[0]);
@@ -313,8 +320,7 @@ int main(int argc, const char *argv[]) {
   const std::string base_filename = argv[2];
 
   // Initialize file read for the merged stream
-  FILE *fin;
-  fin = fopen(argv[1], "rb");
+  std::unique_ptr<FILE, FileCloser> fin(fopen(argv[1], "rb"));
 
   if (fin == nullptr) {
     fprintf(stderr, "Error: failed to open the output file: %s",
@@ -335,7 +341,7 @@ int main(int argc, const char *argv[]) {
 #endif
 
   input_ctx.Init();
-  avx_ctx.file = fin;
+  avx_ctx.file = fin.get();
   avx_ctx.file_type = GetFileType(&input_ctx);
 
   // behavior underneath the function calls.
@@ -351,12 +357,12 @@ int main(int argc, const char *argv[]) {
   const std::vector<std::string> output_file_names =
       generate_filenames(base_filename, AVM_MAX_NUM_STREAMS);
 
-  FILE *fout[AVM_MAX_NUM_STREAMS];
+  std::ofstream fout[AVM_MAX_NUM_STREAMS];
 
   for (int i = 0; i < num_streams; ++i) {
-    fout[i] = fopen(output_file_names[i].c_str(), "wb");
+    fout[i].open(output_file_names[i], std::ios::binary);
 
-    if (fout[i] == nullptr) {
+    if (!fout[i].is_open()) {
       fprintf(stderr, "Error: failed to open the output file: %s",
               output_file_names[i].c_str());
       exit(1);
@@ -398,11 +404,13 @@ int main(int argc, const char *argv[]) {
           return -1;
         } else if (updated_num_streams > num_streams) {
           for (int i = num_streams; i < updated_num_streams; ++i) {
-            fout[i] = fopen(output_file_names[i].c_str(), "wb");
-            if (fout[i] == nullptr) {
-              fprintf(stderr, "Error: failed to open the output file: %s",
-                      output_file_names[i].c_str());
-              exit(1);
+            if (!fout[i].is_open()) {
+              fout[i].open(output_file_names[i], std::ios::binary);
+              if (!fout[i].is_open()) {
+                fprintf(stderr, "Error: failed to open the output file: %s",
+                        output_file_names[i].c_str());
+                exit(1);
+              }
             }
           }
         }
@@ -412,8 +420,9 @@ int main(int argc, const char *argv[]) {
       // Write each stream's OBUs to its output file.
       for (int i = 0; i < num_streams; ++i) {
         if (!per_stream_obus[i].empty()) {
-          fwrite(per_stream_obus[i].data(), 1, per_stream_obus[i].size(),
-                 fout[i]);
+          fout[i].write(
+              reinterpret_cast<const char *>(per_stream_obus[i].data()),
+              static_cast<std::streamsize>(per_stream_obus[i].size()));
 #if PRINT_TU_INFO
           printf("Stream Id %d\n", stream_ids[i]);
           printf("Temporal unit %d\n", unit_number[i]);
@@ -438,7 +447,6 @@ int main(int argc, const char *argv[]) {
            unit_number[i]);
   printf("\n ========= Completed demuxing bitstreams ========= \n\n");
 #endif  // PRINT_TU_INFO
-  for (int i = 0; i < num_streams; ++i) fclose(fout[i]);
 
   return EXIT_SUCCESS;
 }

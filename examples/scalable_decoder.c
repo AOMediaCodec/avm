@@ -100,7 +100,7 @@ int main(int argc, char **argv) {
   size_t buffer_size = 0;
   struct AvxInputContext avm_input_ctx;
   struct ObuDecInputContext obu_ctx = { &avm_input_ctx, NULL, 0, 0 };
-  avm_codec_stream_info_t si;
+  avm_codec_stream_info_t si = { 0 };
   uint8_t tmpbuf[32];
   unsigned int i;
 
@@ -129,6 +129,9 @@ int main(int argc, char **argv) {
   if (ret != 32) die_codec(&codec, "Input is not a valid obu file");
   if (avm_codec_peek_stream_info(decoder, tmpbuf, 32, &si)) {
     die_codec(&codec, "Input is not a valid obu file");
+  }
+  if (si.number_mlayers == 0 || si.number_mlayers > MAX_LAYERS) {
+    die_codec(&codec, "Invalid number of layers.");
   }
   fseek(inputfile, -32, SEEK_CUR);
 

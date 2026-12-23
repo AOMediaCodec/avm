@@ -31,6 +31,7 @@
  *  cCr <ar_coeff_cr_0> ....
  * E <start-time> ...
  */
+#include <ctype.h>
 #include <string.h>
 #include <stdio.h>
 #include "avm_dsp/avm_dsp_common.h"
@@ -63,9 +64,15 @@ static void grain_table_entry_read(FILE *file,
                          "Unable to read entry params. Read %d != 13",
                          num_read);
     }
-    if (!fscanf(file, "\tsY %d ", &pars->fgm_points[0])) {
+    if (1 != fscanf(file, "\tsY %d ", &pars->fgm_points[0])) {
       avm_internal_error(error_info, AVM_CODEC_ERROR,
                          "Unable to read num y points");
+    }
+    if (pars->fgm_points[0] < 0 ||
+        pars->fgm_points[0] > (int)(sizeof(pars->fgm_scaling_points_0) /
+                                    sizeof(pars->fgm_scaling_points_0[0]))) {
+      avm_internal_error(error_info, AVM_CODEC_ERROR,
+                         "Invalid num y points: %d", pars->fgm_points[0]);
     }
     for (int i = 0; i < pars->fgm_points[0]; ++i) {
       if (2 != fscanf(file, "%d %d", &pars->fgm_scaling_points_0[i][0],
@@ -74,9 +81,15 @@ static void grain_table_entry_read(FILE *file,
                            "Unable to read y scaling points");
       }
     }
-    if (!fscanf(file, "\n\tsCb %d", &pars->fgm_points[1])) {
+    if (1 != fscanf(file, "\n\tsCb %d", &pars->fgm_points[1])) {
       avm_internal_error(error_info, AVM_CODEC_ERROR,
                          "Unable to read num cb points");
+    }
+    if (pars->fgm_points[1] < 0 ||
+        pars->fgm_points[1] > (int)(sizeof(pars->fgm_scaling_points_1) /
+                                    sizeof(pars->fgm_scaling_points_1[0]))) {
+      avm_internal_error(error_info, AVM_CODEC_ERROR,
+                         "Invalid num cb points: %d", pars->fgm_points[1]);
     }
     for (int i = 0; i < pars->fgm_points[1]; ++i) {
       if (2 != fscanf(file, "%d %d", &pars->fgm_scaling_points_1[i][0],
@@ -85,9 +98,15 @@ static void grain_table_entry_read(FILE *file,
                            "Unable to read cb scaling points");
       }
     }
-    if (!fscanf(file, "\n\tsCr %d", &pars->fgm_points[2])) {
+    if (1 != fscanf(file, "\n\tsCr %d", &pars->fgm_points[2])) {
       avm_internal_error(error_info, AVM_CODEC_ERROR,
                          "Unable to read num cr points");
+    }
+    if (pars->fgm_points[2] < 0 ||
+        pars->fgm_points[2] > (int)(sizeof(pars->fgm_scaling_points_2) /
+                                    sizeof(pars->fgm_scaling_points_2[0]))) {
+      avm_internal_error(error_info, AVM_CODEC_ERROR,
+                         "Invalid num cr points: %d", pars->fgm_points[2]);
     }
     for (int i = 0; i < pars->fgm_points[2]; ++i) {
       if (2 != fscanf(file, "%d %d", &pars->fgm_scaling_points_2[i][0],
@@ -128,7 +147,6 @@ static void grain_table_entry_read(FILE *file,
                            "Unable to read Cr coeffs");
       }
     }
-    (void)fscanf(file, "\n");
   }
 }
 
@@ -276,12 +294,22 @@ avm_codec_err_t avm_film_grain_table_read(
 
     avm_film_grain_table_entry_t *prev_entry = NULL;
     for (;;) {
-      // Check for end of file before attempting to read.
-      int c = fgetc(file);
+      // Skip whitespace and check for end of file or stream error before
+      // attempting to read the next entry.
+      int c;
+      while ((c = fgetc(file)) != EOF && isspace((unsigned char)c)) {
+      }
       if (c == EOF) {
+        if (ferror(file)) {
+          avm_internal_error(error_info, AVM_CODEC_ERROR,
+                             "Error reading grain table file");
+        }
         break;
       }
-      ungetc(c, file);
+      if (ungetc(c, file) == EOF) {
+        avm_internal_error(error_info, AVM_CODEC_ERROR,
+                           "Error pushing back character in grain table file");
+      }
 
       avm_film_grain_table_entry_t *entry = avm_malloc(sizeof(*entry));
       if (!entry) {

@@ -39,8 +39,11 @@ int stats_open_file(stats_io_t *stats, const char *fpf, int pass) {
     if (fseek(stats->file, 0, SEEK_END))
       fatal("First-pass stats file must be seekable!");
 
-    stats->buf.sz = stats->buf_alloc_sz = ftell(stats->file);
-    rewind(stats->file);
+    const long file_size = ftell(stats->file);
+    if (file_size < 0) fatal("Failed to determine first-pass stats file size!");
+    stats->buf.sz = stats->buf_alloc_sz = (size_t)file_size;
+    if (fseek(stats->file, 0, SEEK_SET) != 0)
+      fatal("Failed to rewind first-pass stats file!");
 
     stats->buf.buf = malloc(stats->buf_alloc_sz);
 
