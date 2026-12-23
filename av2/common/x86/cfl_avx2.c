@@ -29,7 +29,7 @@
   CFL_SUBSAMPLE(avx2, sub, bd, 64, 8)                                      \
   CFL_SUBSAMPLE(avx2, sub, bd, 64, 16)                                     \
   av2_cfl_subsample_##bd##_fn                                              \
-      av2_cfl_get_luma_subsampling_##sub##_##bd##_avx2(TX_SIZE tx_size) {  \
+  av2_cfl_get_luma_subsampling_##sub##_##bd##_avx2(TX_SIZE tx_size) {      \
     static const av2_cfl_subsample_##bd##_fn subfn_##sub[TX_SIZES_ALL] = { \
       av2_cfl_subsample_##bd##_##sub##_4x4_ssse3,   /* 4x4 */              \
       av2_cfl_subsample_##bd##_##sub##_8x8_ssse3,   /* 8x8 */              \

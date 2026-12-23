@@ -11,7 +11,7 @@ on:
         required: false
       container-image:
         type: string
-        default: docker-registry-internal.aom-infra.org/aomediacodec/aom-testing/ubuntu2404:20260116205104
+        default: docker-registry-internal.aom-infra.org/aomediacodec/aom-testing/ubuntu2604:20261223221117
         required: false
       timeout-minutes:
         type: number
@@ -66,7 +66,7 @@ jobs:
         run: |
           if [ "${AVM_SANITIZER_TYPE}" = "memory" ]; then
             # Memory sanitizer must be built using an msan-enabled LLVM
-            LLVM_MSAN_DIR="/usr/lib/llvm-18-msan"
+            LLVM_MSAN_DIR="/usr/lib/llvm-21-msan"
 
             MSAN_CFLAGS="-fsanitize=memory -fsanitize-memory-track-origins=2"
             MSAN_CFLAGS="${MSAN_CFLAGS} -fno-omit-frame-pointer -g -O2"

@@ -63,9 +63,7 @@
       { -2, 1, 7 }, { 1, 2, 8 }, { -1, -2, 8 }, { 1, -2, 9 }, { -1, 2, 9 },   \
       { 3, 0, 10 }, { -3, 0, 10 }, { 0, 3, 11 }, { 0, -3, 11 }, { 4, 0, 12 }, \
       { -4, 0, 12 }, { 0, 4, 13 }, { 0, -4, 13 }, { 3, 3, 14 },               \
-      { -3, -3, 14 }, { 3, -3, 15 }, {                                        \
-    -3, 3, 15                                                                 \
-  }
+      { -3, -3, 14 }, { 3, -3, 15 }, { -3, 3, 15 }
 
 const int wienerns_coeff_large_y[][WIENERNS_COEFCFG_LEN] = {
   AVM_WIENERNS_COEFF(WIENERNS_PREC_BITS_Y, 5, -12, 0),
@@ -1166,7 +1164,7 @@ static void pc_wiener_stripe_highbd(const RestorationUnitInfo *rui,
   (void)bit_depth;
   const int set_index =
       get_filter_set_index(rui->base_qindex, rui->qindex_offset);
-  const int16_t(*pcwiener_filters_luma)[NUM_PC_WIENER_TAPS_LUMA] =
+  const int16_t (*pcwiener_filters_luma)[NUM_PC_WIENER_TAPS_LUMA] =
       get_filter_set(set_index);
   const uint8_t *filter_selector = get_filter_selector(set_index);
   assert(rui->pcwiener_buffers->buffer_width > 0);

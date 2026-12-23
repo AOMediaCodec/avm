@@ -80,9 +80,9 @@ static INLINE int get_coeff_cost_eob(int ci, tran_low_t abs_qc, int sign,
   const int row = ci >> bwl;
   const int col = ci - (row << bwl);
   int limits = get_lf_limits(row, col, tx_class, plane);
-  const int(*base_lf_eob_cost_ptr)[LF_BASE_SYMBOLS - 1] =
+  const int (*base_lf_eob_cost_ptr)[LF_BASE_SYMBOLS - 1] =
       plane > 0 ? txb_costs->base_lf_eob_cost_uv : txb_costs->base_lf_eob_cost;
-  const int(*base_eob_cost_ptr)[3] =
+  const int (*base_eob_cost_ptr)[3] =
       plane > 0 ? txb_costs->base_eob_cost_uv : txb_costs->base_eob_cost;
 
   cost += limits ? base_lf_eob_cost_ptr[coeff_ctx]
@@ -138,8 +138,8 @@ static INLINE int get_coeff_cost_def(tran_low_t abs_qc, int coeff_ctx,
   int base_ctx = get_base_diag_ctx(diag_ctx) + get_base_ctx(coeff_ctx);
   int mid_ctx = get_mid_ctx(coeff_ctx);
 
-  const int(*base_cost_ptr)[TCQ_CTXS][8] = txb_costs->base_cost;
-  const int(*base_cost_uv_ptr)[8] = txb_costs->base_cost_uv;
+  const int (*base_cost_ptr)[TCQ_CTXS][8] = txb_costs->base_cost;
+  const int (*base_cost_uv_ptr)[8] = txb_costs->base_cost_uv;
   int cost = plane > 0 ? base_cost_uv_ptr[base_ctx][AVMMIN(abs_qc, 3)]
                        : base_cost_ptr[base_ctx][q_i][AVMMIN(abs_qc, 3)];
 
@@ -164,9 +164,9 @@ static INLINE int get_coeff_cost_general(int ci, tran_low_t abs_qc, int sign,
                                          const int32_t *tmp_sign, int plane,
                                          int limits, int q_i) {
   int cost = 0;
-  const int(*base_lf_cost_ptr)[TCQ_CTXS][LF_BASE_SYMBOLS * 2] =
+  const int (*base_lf_cost_ptr)[TCQ_CTXS][LF_BASE_SYMBOLS * 2] =
       txb_costs->base_lf_cost;
-  const int(*base_lf_cost_uv_ptr)[LF_BASE_SYMBOLS * 2] =
+  const int (*base_lf_cost_uv_ptr)[LF_BASE_SYMBOLS * 2] =
       txb_costs->base_lf_cost_uv;
   int base_lf_cost =
       plane > 0
@@ -174,8 +174,8 @@ static INLINE int get_coeff_cost_general(int ci, tran_low_t abs_qc, int sign,
           : base_lf_cost_ptr[coeff_ctx][q_i]
                             [AVMMIN(abs_qc, LF_BASE_SYMBOLS - 1)];
 
-  const int(*base_cost_ptr)[TCQ_CTXS][8] = txb_costs->base_cost;
-  const int(*base_cost_uv_ptr)[8] = txb_costs->base_cost_uv;
+  const int (*base_cost_ptr)[TCQ_CTXS][8] = txb_costs->base_cost;
+  const int (*base_cost_uv_ptr)[8] = txb_costs->base_cost_uv;
   int base_cost = plane > 0 ? base_cost_uv_ptr[coeff_ctx][AVMMIN(abs_qc, 3)]
                             : base_cost_ptr[coeff_ctx][q_i][AVMMIN(abs_qc, 3)];
 
@@ -736,11 +736,11 @@ void av2_get_rate_dist_lf_luma_q1_c(const struct tcq_param_t *p,
   int dc_sign_ctx = p->dc_sign_ctx;
   int base_diag_ctx = get_base_diag_ctx(diag_ctx);
 
-  const uint16_t(*cost_zero)[LF_SIG_COEF_CONTEXTS] =
+  const uint16_t (*cost_zero)[LF_SIG_COEF_CONTEXTS] =
       txb_costs->base_lf_cost_zero;
-  const uint16_t(*cost_low_tbl)[LF_SIG_COEF_CONTEXTS][TCQ_CTXS][2] =
+  const uint16_t (*cost_low_tbl)[LF_SIG_COEF_CONTEXTS][TCQ_CTXS][2] =
       txb_costs->base_lf_cost_low_tbl;
-  const uint16_t(*cost_eob_tbl)[SIG_COEF_CONTEXTS_EOB][2] =
+  const uint16_t (*cost_eob_tbl)[SIG_COEF_CONTEXTS_EOB][2] =
       txb_costs->base_lf_eob_cost_tbl;
   const int idx = 0;
 
@@ -785,10 +785,10 @@ void av2_get_rate_dist_def_luma_q1_c(const struct tcq_param_t *p,
   (void)blk_pos;
   (void)pq;
   const LV_MAP_COEFF_COST *txb_costs = p->txb_costs;
-  const int32_t(*cost_zero)[SIG_COEF_CONTEXTS] = txb_costs->base_cost_zero;
-  const uint16_t(*cost_low_tbl)[SIG_COEF_CONTEXTS][TCQ_CTXS][2] =
+  const int32_t (*cost_zero)[SIG_COEF_CONTEXTS] = txb_costs->base_cost_zero;
+  const uint16_t (*cost_low_tbl)[SIG_COEF_CONTEXTS][TCQ_CTXS][2] =
       txb_costs->base_cost_low_tbl;
-  const uint16_t(*cost_eob_tbl)[SIG_COEF_CONTEXTS_EOB][2] =
+  const uint16_t (*cost_eob_tbl)[SIG_COEF_CONTEXTS_EOB][2] =
       txb_costs->base_eob_cost_tbl;
   int base_diag_ctx = get_base_diag_ctx(diag_ctx);
   const int idx = 0;

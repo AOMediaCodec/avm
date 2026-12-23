@@ -201,7 +201,7 @@ jobs:
           for gcda_dir in ../coverage.parallel/gcov.*; do
             echo "merging ${gcda_dir}"
 
-            gcov-tool-14 merge \
+            gcov-tool-15 merge \
               --output ../coverage.merged \
               ${gcda_dir} \
               ../coverage.merged
@@ -229,7 +229,7 @@ jobs:
           cd avm_nightly_build
           gcovr \
             --merge-mode-functions=merge-use-line-min \
-            --gcov-executable gcov-14 \
+            --gcov-executable gcov-15 \
             --gcov-ignore-parse-errors \
             --gcov-ignore-errors=no_working_dir_found \
             --exclude ../third_party \
@@ -269,7 +269,7 @@ jobs:
           cd avm_nightly_build
 
           gcovr \
-            --gcov-executable gcov-14 \
+            --gcov-executable gcov-15 \
             --add-tracefile coverage.json \
             --exclude ../third_party \
             --exclude _deps \

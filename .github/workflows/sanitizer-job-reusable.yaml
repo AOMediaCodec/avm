@@ -11,7 +11,7 @@ on:
         required: false
       container-image:
         type: string
-        default: docker-registry-internal.aom-infra.org/aomediacodec/aom-testing/ubuntu2404:20260116205104
+        default: docker-registry-internal.aom-infra.org/aomediacodec/aom-testing/ubuntu2604:20261223221117
         required: false
       max-total-shards:
         type: number
@@ -116,7 +116,7 @@ jobs:
               export MSAN_OPTIONS
 
               # use msan-enabled libs
-              export LD_LIBRARY_PATH="${LD_LIBRARY_PATH}:/usr/lib/llvm-18-msan/lib"
+              export LD_LIBRARY_PATH="${LD_LIBRARY_PATH}:/usr/lib/llvm-21-msan/lib"
               ;;
             thread)
               # The thread sanitizer uses a subset.

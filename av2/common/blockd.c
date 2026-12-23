@@ -462,8 +462,8 @@ void translate_pcwiener_filters_to_wienerns(AV2_COMMON *cm) {
   const int set_index = 0;  // get_filter_set_index(base_qindex, qindex_offset);
 
   const int num_pc_wiener_filters = NUM_PC_WIENER_FILTERS;
-  const int(*wienerns_coeffs)[WIENERNS_COEFCFG_LEN] = nsfilter_params->coeffs;
-  const int16_t(*pcwiener_filters_luma)[NUM_PC_WIENER_TAPS_LUMA] =
+  const int (*wienerns_coeffs)[WIENERNS_COEFCFG_LEN] = nsfilter_params->coeffs;
+  const int16_t (*pcwiener_filters_luma)[NUM_PC_WIENER_TAPS_LUMA] =
       get_filter_set(set_index);
   const int precision_diff =
       PC_WIENER_PREC_FILTER - nsfilter_params->nsfilter_config.prec_bits;

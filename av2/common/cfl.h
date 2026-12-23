@@ -267,76 +267,76 @@ void av2_cfl_load_dc_pred(MACROBLOCKD *const xd, uint16_t *dst, int dst_stride,
   }
 
 // Declare size-specific wrappers for all valid CfL sizes.
-#define CFL_SUBSAMPLE_FUNCTIONS(arch, sub, bd)                              \
-  CFL_SUBSAMPLE(arch, sub, bd, 4, 4)                                        \
-  CFL_SUBSAMPLE(arch, sub, bd, 8, 8)                                        \
-  CFL_SUBSAMPLE(arch, sub, bd, 16, 16)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 32, 32)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 4, 8)                                        \
-  CFL_SUBSAMPLE(arch, sub, bd, 8, 4)                                        \
-  CFL_SUBSAMPLE(arch, sub, bd, 8, 16)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 16, 8)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 16, 32)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 32, 16)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 4, 16)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 16, 4)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 8, 32)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 32, 8)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 4, 32)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 32, 4)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 64, 64)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 32, 64)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 16, 64)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 8, 64)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 4, 64)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 64, 32)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 64, 16)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 64, 8)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 64, 4)                                       \
-  av2_cfl_subsample_##bd##_fn                                               \
-      av2_cfl_get_luma_subsampling_##sub##_##bd##_##arch(TX_SIZE tx_size) { \
-    CFL_SUBSAMPLE_FUNCTION_ARRAY(arch, sub, bd)                             \
-    return subfn_##sub[tx_size];                                            \
+#define CFL_SUBSAMPLE_FUNCTIONS(arch, sub, bd)                          \
+  CFL_SUBSAMPLE(arch, sub, bd, 4, 4)                                    \
+  CFL_SUBSAMPLE(arch, sub, bd, 8, 8)                                    \
+  CFL_SUBSAMPLE(arch, sub, bd, 16, 16)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 32, 32)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 4, 8)                                    \
+  CFL_SUBSAMPLE(arch, sub, bd, 8, 4)                                    \
+  CFL_SUBSAMPLE(arch, sub, bd, 8, 16)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 16, 8)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 16, 32)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 32, 16)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 4, 16)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 16, 4)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 8, 32)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 32, 8)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 4, 32)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 32, 4)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 64, 64)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 32, 64)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 16, 64)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 8, 64)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 4, 64)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 64, 32)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 64, 16)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 64, 8)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 64, 4)                                   \
+  av2_cfl_subsample_##bd##_fn                                           \
+  av2_cfl_get_luma_subsampling_##sub##_##bd##_##arch(TX_SIZE tx_size) { \
+    CFL_SUBSAMPLE_FUNCTION_ARRAY(arch, sub, bd)                         \
+    return subfn_##sub[tx_size];                                        \
   }
 
-#define CFL_SUBSAMPLE_FUNCTIONS_NEON(arch, sub, bd)                         \
-  CFL_SUBSAMPLE(arch, sub, bd, 4, 4)                                        \
-  CFL_SUBSAMPLE(arch, sub, bd, 8, 8)                                        \
-  CFL_SUBSAMPLE(arch, sub, bd, 16, 16)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 32, 32)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 4, 8)                                        \
-  CFL_SUBSAMPLE(arch, sub, bd, 8, 4)                                        \
-  CFL_SUBSAMPLE(arch, sub, bd, 8, 16)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 16, 8)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 16, 32)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 32, 16)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 4, 16)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 16, 4)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 8, 32)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 32, 8)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 4, 32)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 32, 4)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 64, 64)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 32, 64)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 16, 64)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 8, 64)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 4, 64)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 64, 32)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 64, 16)                                      \
-  CFL_SUBSAMPLE(arch, sub, bd, 64, 8)                                       \
-  CFL_SUBSAMPLE(arch, sub, bd, 64, 4)                                       \
-  av2_cfl_subsample_##bd##_fn                                               \
-      av2_cfl_get_luma_subsampling_##sub##_##bd##_##arch(TX_SIZE tx_size) { \
-    CFL_SUBSAMPLE_FUNCTION_ARRAY(arch, sub, bd)                             \
-    switch (tx_size) {                                                      \
-      case TX_64X64:                                                        \
-      case TX_64X32:                                                        \
-      case TX_64X16:                                                        \
-      case TX_64X8:                                                         \
-      case TX_64X4:                                                         \
-        return av2_cfl_get_luma_subsampling_##sub##_##bd##_c(tx_size);      \
-    }                                                                       \
-    return subfn_##sub[tx_size];                                            \
+#define CFL_SUBSAMPLE_FUNCTIONS_NEON(arch, sub, bd)                     \
+  CFL_SUBSAMPLE(arch, sub, bd, 4, 4)                                    \
+  CFL_SUBSAMPLE(arch, sub, bd, 8, 8)                                    \
+  CFL_SUBSAMPLE(arch, sub, bd, 16, 16)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 32, 32)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 4, 8)                                    \
+  CFL_SUBSAMPLE(arch, sub, bd, 8, 4)                                    \
+  CFL_SUBSAMPLE(arch, sub, bd, 8, 16)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 16, 8)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 16, 32)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 32, 16)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 4, 16)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 16, 4)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 8, 32)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 32, 8)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 4, 32)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 32, 4)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 64, 64)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 32, 64)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 16, 64)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 8, 64)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 4, 64)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 64, 32)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 64, 16)                                  \
+  CFL_SUBSAMPLE(arch, sub, bd, 64, 8)                                   \
+  CFL_SUBSAMPLE(arch, sub, bd, 64, 4)                                   \
+  av2_cfl_subsample_##bd##_fn                                           \
+  av2_cfl_get_luma_subsampling_##sub##_##bd##_##arch(TX_SIZE tx_size) { \
+    CFL_SUBSAMPLE_FUNCTION_ARRAY(arch, sub, bd)                         \
+    switch (tx_size) {                                                  \
+      case TX_64X64:                                                    \
+      case TX_64X32:                                                    \
+      case TX_64X16:                                                    \
+      case TX_64X8:                                                     \
+      case TX_64X4:                                                     \
+        return av2_cfl_get_luma_subsampling_##sub##_##bd##_c(tx_size);  \
+    }                                                                   \
+    return subfn_##sub[tx_size];                                        \
   }
 
 // Declare an architecture-specific array of function pointers for size-specific
@@ -459,36 +459,36 @@ void av2_cfl_load_dc_pred(MACROBLOCKD *const xd, uint16_t *dst, int dst_stride,
                                                   output_q3, width, height); \
   }
 
-#define CFL_SUBSAMPLE_COLOCATED_FUNCTIONS(arch)                                \
-  CFL_SUBSAMPLE_COLOCATED(arch, 4, 4)                                          \
-  CFL_SUBSAMPLE_COLOCATED(arch, 8, 8)                                          \
-  CFL_SUBSAMPLE_COLOCATED(arch, 16, 16)                                        \
-  CFL_SUBSAMPLE_COLOCATED(arch, 32, 32)                                        \
-  CFL_SUBSAMPLE_COLOCATED(arch, 64, 64)                                        \
-  CFL_SUBSAMPLE_COLOCATED(arch, 4, 8)                                          \
-  CFL_SUBSAMPLE_COLOCATED(arch, 8, 4)                                          \
-  CFL_SUBSAMPLE_COLOCATED(arch, 8, 16)                                         \
-  CFL_SUBSAMPLE_COLOCATED(arch, 16, 8)                                         \
-  CFL_SUBSAMPLE_COLOCATED(arch, 16, 32)                                        \
-  CFL_SUBSAMPLE_COLOCATED(arch, 32, 16)                                        \
-  CFL_SUBSAMPLE_COLOCATED(arch, 32, 64)                                        \
-  CFL_SUBSAMPLE_COLOCATED(arch, 64, 32)                                        \
-  CFL_SUBSAMPLE_COLOCATED(arch, 4, 16)                                         \
-  CFL_SUBSAMPLE_COLOCATED(arch, 16, 4)                                         \
-  CFL_SUBSAMPLE_COLOCATED(arch, 8, 32)                                         \
-  CFL_SUBSAMPLE_COLOCATED(arch, 32, 8)                                         \
-  CFL_SUBSAMPLE_COLOCATED(arch, 16, 64)                                        \
-  CFL_SUBSAMPLE_COLOCATED(arch, 64, 16)                                        \
-  CFL_SUBSAMPLE_COLOCATED(arch, 4, 32)                                         \
-  CFL_SUBSAMPLE_COLOCATED(arch, 32, 4)                                         \
-  CFL_SUBSAMPLE_COLOCATED(arch, 8, 64)                                         \
-  CFL_SUBSAMPLE_COLOCATED(arch, 64, 8)                                         \
-  CFL_SUBSAMPLE_COLOCATED(arch, 4, 64)                                         \
-  CFL_SUBSAMPLE_COLOCATED(arch, 64, 4)                                         \
-  av2_cfl_subsample_hbd_fn                                                     \
-      av2_cfl_get_luma_subsampling_420_hbd_colocated_##arch(TX_SIZE tx_size) { \
-    CFL_SUBSAMPLE_COLOCATED_FUNCTION_ARRAY(arch)                               \
-    return subfn_420_colocated[tx_size];                                       \
+#define CFL_SUBSAMPLE_COLOCATED_FUNCTIONS(arch)                            \
+  CFL_SUBSAMPLE_COLOCATED(arch, 4, 4)                                      \
+  CFL_SUBSAMPLE_COLOCATED(arch, 8, 8)                                      \
+  CFL_SUBSAMPLE_COLOCATED(arch, 16, 16)                                    \
+  CFL_SUBSAMPLE_COLOCATED(arch, 32, 32)                                    \
+  CFL_SUBSAMPLE_COLOCATED(arch, 64, 64)                                    \
+  CFL_SUBSAMPLE_COLOCATED(arch, 4, 8)                                      \
+  CFL_SUBSAMPLE_COLOCATED(arch, 8, 4)                                      \
+  CFL_SUBSAMPLE_COLOCATED(arch, 8, 16)                                     \
+  CFL_SUBSAMPLE_COLOCATED(arch, 16, 8)                                     \
+  CFL_SUBSAMPLE_COLOCATED(arch, 16, 32)                                    \
+  CFL_SUBSAMPLE_COLOCATED(arch, 32, 16)                                    \
+  CFL_SUBSAMPLE_COLOCATED(arch, 32, 64)                                    \
+  CFL_SUBSAMPLE_COLOCATED(arch, 64, 32)                                    \
+  CFL_SUBSAMPLE_COLOCATED(arch, 4, 16)                                     \
+  CFL_SUBSAMPLE_COLOCATED(arch, 16, 4)                                     \
+  CFL_SUBSAMPLE_COLOCATED(arch, 8, 32)                                     \
+  CFL_SUBSAMPLE_COLOCATED(arch, 32, 8)                                     \
+  CFL_SUBSAMPLE_COLOCATED(arch, 16, 64)                                    \
+  CFL_SUBSAMPLE_COLOCATED(arch, 64, 16)                                    \
+  CFL_SUBSAMPLE_COLOCATED(arch, 4, 32)                                     \
+  CFL_SUBSAMPLE_COLOCATED(arch, 32, 4)                                     \
+  CFL_SUBSAMPLE_COLOCATED(arch, 8, 64)                                     \
+  CFL_SUBSAMPLE_COLOCATED(arch, 64, 8)                                     \
+  CFL_SUBSAMPLE_COLOCATED(arch, 4, 64)                                     \
+  CFL_SUBSAMPLE_COLOCATED(arch, 64, 4)                                     \
+  av2_cfl_subsample_hbd_fn                                                 \
+  av2_cfl_get_luma_subsampling_420_hbd_colocated_##arch(TX_SIZE tx_size) { \
+    CFL_SUBSAMPLE_COLOCATED_FUNCTION_ARRAY(arch)                           \
+    return subfn_420_colocated[tx_size];                                   \
   }
 
 #define CFL_SUBSAMPLE_COLOCATED_FUNCTION_ARRAY(arch)                          \
