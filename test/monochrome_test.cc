@@ -21,17 +21,26 @@
 
 namespace {
 
-class MonochromeTestLarge
-    : public ::libavm_test::CodecTestWithParam<libavm_test::TestMode>,
+class MonochromeTest
+    : public ::libavm_test::CodecTestWith2Params<libavm_test::TestMode, int>,
       public ::libavm_test::EncoderTest {
  protected:
-  MonochromeTestLarge() : EncoderTest(GET_PARAM(0)), frame0_psnr_y_(0.) {}
+  MonochromeTest()
+      : EncoderTest(GET_PARAM(0)), set_cpu_used_(GET_PARAM(2)),
+        frame0_psnr_y_(0.) {}
 
-  virtual ~MonochromeTestLarge() {}
+  virtual ~MonochromeTest() {}
 
   virtual void SetUp() {
     InitializeConfig();
     SetMode(GET_PARAM(1));
+  }
+
+  virtual void PreEncodeFrameHook(::libavm_test::VideoSource *video,
+                                  ::libavm_test::Encoder *encoder) {
+    if (video->frame() == 0) {
+      encoder->Control(AVME_SET_CPUUSED, set_cpu_used_);
+    }
   }
 
   virtual void DecompressedFrameHook(const avm_image_t &img,
@@ -84,50 +93,60 @@ class MonochromeTestLarge
     EXPECT_NEAR(pkt->data.psnr.psnr[1], frame0_psnr_y_, 2.5);
   }
 
+  void DoTest() {
+    ::libavm_test::I420VideoSource video("hantro_collage_w352h288.yuv", 352,
+                                         288, 30, 1, 0, 5);
+
+    init_flags_ = AVM_CODEC_USE_PSNR;
+
+    cfg_.g_w = 352;
+    cfg_.g_h = 288;
+
+    cfg_.rc_buf_initial_sz = 500;
+    cfg_.rc_buf_optimal_sz = 600;
+    cfg_.rc_buf_sz = 1000;
+    cfg_.rc_min_quantizer = 8;
+    cfg_.rc_max_quantizer = 164;
+    cfg_.rc_undershoot_pct = 50;
+    cfg_.rc_overshoot_pct = 50;
+    cfg_.rc_end_usage = AVM_CBR;
+    cfg_.kf_mode = AVM_KF_AUTO;
+    cfg_.g_lag_in_frames = 1;
+    cfg_.kf_min_dist = cfg_.kf_max_dist = 3000;
+    // Enable dropped frames.
+    cfg_.rc_dropframe_thresh = 1;
+    // Disable error_resilience mode.
+    cfg_.g_error_resilient = 0;
+    // Run at low bitrate.
+    cfg_.rc_target_bitrate = 40;
+    // Set monochrome encoding flag
+    cfg_.monochrome = 1;
+
+    ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
+
+    // Check that the chroma planes are equal across all frames
+    std::vector<int>::const_iterator iter = chroma_value_list_.begin();
+    int initial_chroma_value = *iter;
+    for (; iter != chroma_value_list_.end(); ++iter) {
+      // Check that all decoded frames have the same constant chroma planes.
+      EXPECT_EQ(*iter, initial_chroma_value);
+    }
+  }
+
+  int set_cpu_used_;
   std::vector<int> chroma_value_list_;
   double frame0_psnr_y_;
 };
 
-TEST_P(MonochromeTestLarge, TestMonochromeEncoding) {
-  ::libavm_test::I420VideoSource video("hantro_collage_w352h288.yuv", 352, 288,
-                                       30, 1, 0, 5);
+TEST_P(MonochromeTest, TestMonochromeEncoding) { DoTest(); }
 
-  init_flags_ = AVM_CODEC_USE_PSNR;
+class MonochromeTestLarge : public MonochromeTest {};
 
-  cfg_.g_w = 352;
-  cfg_.g_h = 288;
+TEST_P(MonochromeTestLarge, TestMonochromeEncoding) { DoTest(); }
 
-  cfg_.rc_buf_initial_sz = 500;
-  cfg_.rc_buf_optimal_sz = 600;
-  cfg_.rc_buf_sz = 1000;
-  cfg_.rc_min_quantizer = 8;
-  cfg_.rc_max_quantizer = 164;
-  cfg_.rc_undershoot_pct = 50;
-  cfg_.rc_overshoot_pct = 50;
-  cfg_.rc_end_usage = AVM_CBR;
-  cfg_.kf_mode = AVM_KF_AUTO;
-  cfg_.g_lag_in_frames = 1;
-  cfg_.kf_min_dist = cfg_.kf_max_dist = 3000;
-  // Enable dropped frames.
-  cfg_.rc_dropframe_thresh = 1;
-  // Disable error_resilience mode.
-  cfg_.g_error_resilient = 0;
-  // Run at low bitrate.
-  cfg_.rc_target_bitrate = 40;
-  // Set monochrome encoding flag
-  cfg_.monochrome = 1;
-
-  ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
-
-  // Check that the chroma planes are equal across all frames
-  std::vector<int>::const_iterator iter = chroma_value_list_.begin();
-  int initial_chroma_value = *iter;
-  for (; iter != chroma_value_list_.end(); ++iter) {
-    // Check that all decoded frames have the same constant chroma planes.
-    EXPECT_EQ(*iter, initial_chroma_value);
-  }
-}
-
-AV2_INSTANTIATE_TEST_SUITE(MonochromeTestLarge, GOODQUALITY_TEST_MODES);
+AV2_INSTANTIATE_TEST_SUITE(MonochromeTest, GOODQUALITY_TEST_MODES,
+                           ::testing::Values(6));
+AV2_INSTANTIATE_TEST_SUITE(MonochromeTestLarge, GOODQUALITY_TEST_MODES,
+                           ::testing::Values(2));
 
 }  // namespace
