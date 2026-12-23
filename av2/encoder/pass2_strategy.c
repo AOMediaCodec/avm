@@ -182,8 +182,14 @@ static const double q_pow_term[(QINDEX_RANGE_8_BITS >> 5) + 1] = {
 };
 #define ERR_DIVISOR 96.0
 static double calc_correction_factor(double err_per_mb, int q,
-                                     avm_bit_depth_t bit_depth) {
-  const double error_term = err_per_mb / ERR_DIVISOR;
+                                     avm_bit_depth_t bit_depth,
+                                     double inactive_zone,
+                                     int lower_qindex_on_static_frame,
+                                     int is_vbr) {
+  double error_term = err_per_mb / ERR_DIVISOR;
+  if (lower_qindex_on_static_frame) {
+    error_term *= (1.0 - AVMMIN(0.6, inactive_zone));
+  }
   const int q_8bit =
       clamp(q - ((int)bit_depth - AVM_BITS_8) * MAXQ_OFFSET, 0, MAXQ_8_BITS);
   const int index = q_8bit >> 5;
@@ -192,7 +198,11 @@ static double calc_correction_factor(double err_per_mb, int q,
       q_pow_term[index] +
       (((q_pow_term[index + 1] - q_pow_term[index]) * (q_8bit % 32)) / 32.0);
   assert(error_term >= 0.0);
-  return fclamp(pow(error_term, power_term), 0.05, 5.0);
+  const double min_fac = is_vbr ? 0.012 : 0.05;
+  const double max_fac =
+      is_vbr ? fclamp(12.0 - 7.0 * ((double)(q_8bit - 128) / 48.0), 5.0, 12.0)
+             : 5.0;
+  return fclamp(pow(error_term, power_term), min_fac, max_fac);
 }
 
 // Based on history adjust expectations of bits per macroblock.
@@ -242,33 +252,94 @@ static void twopass_update_bpm_factor(AV2_COMP *cpi, int rate_err_tol) {
   const double min_fac = 1.0 - adj_limit;
   const double max_fac = 1.0 + adj_limit;
 
-  if (rc->bits_off_target && total_actual_bits > 0) {
+  if ((bits_off_target != 0 || rolling_arf_group_target_bits > 100.0) &&
+      total_actual_bits > 0) {
     if (cpi->lap_enabled) {
       rate_err_factor = rolling_arf_group_actual_bits /
                         DOUBLE_DIVIDE_CHECK(rolling_arf_group_target_bits);
-    } else {
-      rate_err_factor = 1.0 - ((double)bits_off_target / total_bits_estimate);
-    }
-
-    // Adjustment is damped if this is 1 pass with look ahead processing
-    // (as there are only ever a few frames of data) and for all but the first
-    // GOP in normal two pass.
-    if ((twopass->bpm_factor != 1.0) || cpi->lap_enabled) {
       rate_err_factor = 1.0 + ((rate_err_factor - 1.0) / damp_fac);
+      rate_err_factor = AVMMAX(min_fac, AVMMIN(max_fac, rate_err_factor));
+      if ((rate_err_factor < 1.0 && err_estimate >= 0) ||
+          (rate_err_factor > 1.0 && err_estimate <= 0)) {
+        twopass->bpm_factor *= rate_err_factor;
+        if (rate_err_tol >= 100) {
+          twopass->bpm_factor =
+              AVMMAX(min_fac, AVMMIN(max_fac, twopass->bpm_factor));
+        } else {
+          twopass->bpm_factor = AVMMAX(0.1, AVMMIN(10.0, twopass->bpm_factor));
+        }
+      }
+      return;
     }
-    rate_err_factor = AVMMAX(min_fac, AVMMIN(max_fac, rate_err_factor));
-  }
 
-  // Is the rate control trending in the right direction. Only make
-  // an adjustment if things are getting worse.
-  if ((rate_err_factor < 1.0 && err_estimate >= 0) ||
-      (rate_err_factor > 1.0 && err_estimate <= 0)) {
+    // Asymmetric, scene-cut-aware short-chunk PI controller in log-rate space.
+    // On a natural scene-cut keyframe, ignore the prior scene's gop_factor and
+    // gently relax extreme bpm_factor toward 1.0 so an easy Scene 1 cannot
+    // cause a hard Scene 2 to blow past its budget.
+    const int is_scenecut_kf =
+        (rc->frames_since_key == 0 && !rc->this_key_frame_forced);
+    double gop_factor = 1.0;
+    const int have_gop =
+        (!is_scenecut_kf && rolling_arf_group_target_bits > 100.0 &&
+         rolling_arf_group_actual_bits > 100.0);
+    if (have_gop) {
+      gop_factor =
+          fclamp(rolling_arf_group_actual_bits / rolling_arf_group_target_bits,
+                 0.5, 2.0);
+    }
+    const double cum_factor =
+        fclamp(1.0 - ((double)bits_off_target / total_bits_estimate), 0.5, 2.0);
+
+    // In CQBB (AVM_CQ), undershooting the bitrate cap is normal when the CQ
+    // floor governs. Keep bpm_factor >= 0.88 while safely below cap.
+    const int cq_below_cap =
+        (cpi->oxcf.rc_cfg.mode == AVM_CQ && bits_off_target > 0);
+    if (cq_below_cap) {
+      gop_factor = AVMMAX(gop_factor, 0.92);
+    }
+
+    if (is_scenecut_kf) {
+      // Relax extreme prior-scene bpm_factor 30% back toward 1.0, then apply
+      // mild cumulative drift correction.
+      twopass->bpm_factor = 1.0 + 0.70 * (twopass->bpm_factor - 1.0);
+      rate_err_factor = pow(cum_factor, 0.20);
+    } else {
+      const int aligned = (gop_factor >= 1.0 && bits_off_target <= 0) ||
+                          (gop_factor <= 1.0 && bits_off_target >= 0);
+      if (aligned && have_gop) {
+        if (gop_factor >= 1.0) {
+          // Overshooting: respond promptly to raise active_worst_quality.
+          rate_err_factor = pow(gop_factor, 0.25) * pow(cum_factor, 0.30);
+        } else {
+          // Undershooting: lower bpm_factor conservatively to avoid whiplash.
+          rate_err_factor = pow(gop_factor, 0.15) * pow(cum_factor, 0.20);
+        }
+      } else if (fabs((double)bits_off_target / total_bits_estimate) > 0.04) {
+        rate_err_factor = pow(cum_factor, 0.20);
+      } else if (have_gop) {
+        rate_err_factor = pow(gop_factor, 0.12);
+      } else {
+        rate_err_factor = pow(cum_factor, 0.15);
+      }
+    }
+
+    const double under_frac =
+        (cpi->oxcf.rc_cfg.mode == AVM_VBR && total_bits_estimate > 0.0 &&
+         bits_off_target > 0)
+            ? ((double)bits_off_target / total_bits_estimate)
+            : 0.0;
+    const double up_cap = AVMMIN(adj_limit, 0.18);
+    const double down_cap =
+        (under_frac > 0.12) ? AVMMIN(adj_limit, 0.24) : AVMMIN(adj_limit, 0.12);
+    rate_err_factor = fclamp(rate_err_factor, 1.0 - down_cap, 1.0 + up_cap);
     twopass->bpm_factor *= rate_err_factor;
+    const double min_bpm =
+        cq_below_cap ? 0.88 : (under_frac > 0.12 ? 0.20 : 0.45);
     if (rate_err_tol >= 100) {
       twopass->bpm_factor =
           AVMMAX(min_fac, AVMMIN(max_fac, twopass->bpm_factor));
     } else {
-      twopass->bpm_factor = AVMMAX(0.1, AVMMIN(10.0, twopass->bpm_factor));
+      twopass->bpm_factor = AVMMAX(min_bpm, AVMMIN(10.0, twopass->bpm_factor));
     }
   }
 }
@@ -276,28 +347,41 @@ static void twopass_update_bpm_factor(AV2_COMP *cpi, int rate_err_tol) {
 // The base value is about 0.8x of libaom's 1125750 scaled by 1/2 (to account
 // for av2_convert_qindex_to_q() returning the unitary normalized q step size),
 // since AVM spends fewer bits than AV1 at a given q step size.
-static int qbpm_enumerator(int rate_err_tol) {
-  return 450000 + 150000 * AVMMIN(75, AVMMAX(rate_err_tol - 25, 0)) / 75;
+static int qbpm_enumerator(int rate_err_tol, int is_vbr) {
+  const int base = is_vbr ? 425000 : 450000;
+  return base + 150000 * AVMMIN(75, AVMMAX(rate_err_tol - 25, 0)) / 75;
 }
 
 // Similar to find_qindex_by_rate() function in ratectrl.c, but includes
 // calculation of a correction_factor.
 static int find_qindex_by_rate_with_correction(
-    int desired_bits_per_mb, avm_bit_depth_t bit_depth, double error_per_mb,
-    double group_weight_factor, int rate_err_tol, int best_qindex,
+    uint64_t desired_bits_per_mb, avm_bit_depth_t bit_depth,
+    double error_per_mb, double inactive_zone, int lower_qindex_on_static_frame,
+    double group_weight_factor, int rate_err_tol, int is_vbr, int best_qindex,
     int worst_qindex) {
   assert(best_qindex <= worst_qindex);
+  const int enumerator = qbpm_enumerator(rate_err_tol, is_vbr);
+  if (best_qindex == 0 && worst_qindex > 0) {
+    const double q1_factor =
+        calc_correction_factor(error_per_mb, 1, bit_depth, inactive_zone,
+                               lower_qindex_on_static_frame, is_vbr);
+    const double q1 = av2_convert_qindex_to_q(1, bit_depth);
+    const uint64_t q1_bpm =
+        (uint64_t)((enumerator * q1_factor * group_weight_factor) / q1);
+    if (desired_bits_per_mb > q1_bpm) return 0;
+    best_qindex = 1;
+  }
   int low = best_qindex;
   int high = worst_qindex;
 
   while (low < high) {
     const int mid = (low + high) >> 1;
     const double mid_factor =
-        calc_correction_factor(error_per_mb, mid, bit_depth);
+        calc_correction_factor(error_per_mb, mid, bit_depth, inactive_zone,
+                               lower_qindex_on_static_frame, is_vbr);
     const double q = av2_convert_qindex_to_q(mid, bit_depth);
-    const int enumerator = qbpm_enumerator(rate_err_tol);
-    const int mid_bits_per_mb =
-        (int)((enumerator * mid_factor * group_weight_factor) / q);
+    const uint64_t mid_bits_per_mb =
+        (uint64_t)((enumerator * mid_factor * group_weight_factor) / q);
 
     if (mid_bits_per_mb > desired_bits_per_mb) {
       low = mid + 1;
@@ -306,6 +390,39 @@ static int find_qindex_by_rate_with_correction(
     }
   }
   return low;
+}
+
+static double robust_awq_spike_reduction(const double *coded,
+                                         const double *intra, int n,
+                                         double avg_motion) {
+  if (n < 4) return 0.0;
+  double sorted[256];
+  const int m = AVMMIN(n, 256);
+  for (int k = 0; k < m; ++k) {
+    const double v = coded[k];
+    int j = k;
+    while (j > 0 && sorted[j - 1] > v) {
+      sorted[j] = sorted[j - 1];
+      --j;
+    }
+    sorted[j] = v;
+  }
+  const double p75 = sorted[(3 * m) / 4];
+  if (p75 <= 0.0) return 0.0;
+  const int allow_static_scroll = (avg_motion < 0.06);
+  double reduction = 0.0;
+  for (int k = 0; k < m; ++k) {
+    const double v = coded[k];
+    double capped = v;
+    if (k > 0 && k + 1 < m && v > 6.0 * p75 && v > 0.65 * intra[k] &&
+        intra[k] > 1.8 * intra[k - 1] && intra[k] > 1.8 * intra[k + 1]) {
+      capped = AVMMIN(v, 3.0 * p75);
+    } else if (allow_static_scroll && v > 10.0 * p75 && v < 0.55 * intra[k]) {
+      capped = AVMMIN(v, 6.0 * p75);
+    }
+    reduction += (v - capped);
+  }
+  return reduction;
 }
 
 /*!\brief Choose a target maximum Q for a group of frames
@@ -327,12 +444,19 @@ static int find_qindex_by_rate_with_correction(
  *                                   Here we want to ignore the bands at the
  *                                   top and bottom.
  * \param[in]    av_target_bandwidth The target bits per frame
+ * \param[in]    allow_static_q_lower Whether to allow lower worst Q on static
+ *                                   sections
+ * \param[in]    arf_stats           First pass stats of the ARF of this group,
+ *                                   or NULL for a clip-level estimate made
+ *                                   before any group is defined
  *
  * \return The maximum Q for frames in the group.
  */
 static int get_twopass_worst_quality(AV2_COMP *cpi, const double av_frame_err,
                                      double inactive_zone,
-                                     int av_target_bandwidth) {
+                                     int av_target_bandwidth,
+                                     int allow_static_q_lower,
+                                     const FIRSTPASS_STATS *arf_stats) {
   const RATE_CONTROL *const rc = &cpi->rc;
   const AV2EncoderConfig *const oxcf = &cpi->oxcf;
   const RateControlCfg *const rc_cfg = &oxcf->rc_cfg;
@@ -346,19 +470,25 @@ static int get_twopass_worst_quality(AV2_COMP *cpi, const double av_frame_err,
                             : cpi->common.mi_params.MBs;
     const int active_mbs = AVMMAX(1, num_mbs - (int)(num_mbs * inactive_zone));
     const double av_err_per_mb = av_frame_err / active_mbs;
-    const int target_norm_bits_per_mb =
-        (int)((uint64_t)av_target_bandwidth << BPER_MB_NORMBITS) / active_mbs;
+    const uint64_t target_norm_bits_per_mb =
+        ((uint64_t)av_target_bandwidth << BPER_MB_NORMBITS) / active_mbs;
     int rate_err_tol = AVMMIN(rc_cfg->under_shoot_pct, rc_cfg->over_shoot_pct);
 
     // Update bpm correction factor based on previous GOP rate error.
     twopass_update_bpm_factor(cpi, rate_err_tol);
 
+    const int lower_qindex_on_static_frame =
+        rc_cfg->mode == AVM_VBR && allow_static_q_lower &&
+        inactive_zone > 0.0 &&
+        (arf_stats == NULL ||
+         (arf_stats->coded_error / AVMMAX(1, num_mbs)) < 2.0 * av_err_per_mb);
     // Try and pick a max Q that will be high enough to encode the
     // content at the given rate.
     int q = find_qindex_by_rate_with_correction(
         target_norm_bits_per_mb, cpi->common.seq_params.bit_depth,
-        av_err_per_mb, cpi->twopass.bpm_factor, rate_err_tol, rc->best_quality,
-        rc->worst_quality);
+        av_err_per_mb, inactive_zone, lower_qindex_on_static_frame,
+        cpi->twopass.bpm_factor, rate_err_tol, cpi->oxcf.rc_cfg.mode == AVM_VBR,
+        rc->best_quality, rc->worst_quality);
 
     // Restriction on active max q for constrained quality mode.
     if (rc_cfg->mode == AVM_CQ) q = AVMMAX(q, rc_cfg->qp);
@@ -943,6 +1073,30 @@ static int adjust_boost_bits_for_target_level(const AV2_COMP *const cpi,
   return bits_assigned;
 }
 
+// Returns the maximum bits a single inter frame may be raised to: the maximum
+// frame bandwidth, further limited to 4 times the per-frame bits of any target
+// level (matching the ARF limit in adjust_boost_bits_for_target_level()).
+static int get_max_inter_frame_bits(const AV2_COMP *cpi) {
+  const AV2_COMMON *const cm = &cpi->common;
+  const SequenceHeader *const seq_params = &cm->seq_params;
+  double max_bits = cpi->rc.max_frame_bandwidth;
+  for (int index = 0; index < seq_params->operating_points_cnt_minus_1 + 1;
+       ++index) {
+    if (!is_in_operating_point(seq_params->operating_point_idc[index],
+                               cm->tlayer_id, cm->mlayer_id)) {
+      continue;
+    }
+    const AV2_LEVEL target_level =
+        cpi->level_params.target_seq_level_idx[index];
+    if (target_level >= SEQ_LEVELS) continue;
+    const double level_bitrate_limit = av2_get_max_bitrate_for_level(
+        target_level, seq_params->seq_tier, seq_params->seq_profile_idc,
+        cpi->level_params.multi_stream_scaling_x);
+    max_bits = AVMMIN(max_bits, 4.0 * level_bitrate_limit / cpi->framerate);
+  }
+  return (int)max_bits;
+}
+
 // Allocate bits to each frame in a GF / ARF group
 double layer_fraction[MAX_ARF_LAYERS + 1] = { 1.0,  0.70, 0.55, 0.60,
                                               0.60, 1.0,  1.0 };
@@ -992,9 +1146,16 @@ static void allocate_gf_group_bits(GF_GROUP *gf_group, int64_t gf_group_bits,
   int i;
   int layer_extra_bits[MAX_ARF_LAYERS + 1] = { 0 };
   for (i = 1; i <= max_arf_layer; ++i) {
-    double fraction = (i == max_arf_layer) ? 1.0 : layer_fraction[i];
-    layer_extra_bits[i] =
-        (int)((gf_arf_bits * fraction) / AVMMAX(1, layer_frames[i]));
+    if (layer_frames[i] == 0) continue;
+    int has_deeper = 0;
+    for (int j = i + 1; j <= max_arf_layer; ++j) {
+      if (layer_frames[j] > 0) {
+        has_deeper = 1;
+        break;
+      }
+    }
+    double fraction = (!has_deeper) ? 1.0 : layer_fraction[i];
+    layer_extra_bits[i] = (int)((gf_arf_bits * fraction) / layer_frames[i]);
     gf_arf_bits -= (int)(gf_arf_bits * fraction);
   }
 
@@ -2071,21 +2232,55 @@ static void define_gf_group(AV2_COMP *cpi, FIRSTPASS_STATS *this_frame,
   const int active_max_gf_interval =
       AVMMIN(rc->max_gf_interval, max_gop_length);
 
+  const int has_valid_initial_frame =
+      is_intra_only || (this_frame->count > 0.0);
+  double gf_group_motion_sum = 0.0;
+  double gf_group_tr_ce_sum = 0.0;
+  double gf_group_zm_sum = 0.0;
+  int gf_group_motion_cnt = 0;
+  double gop_coded_errs[256];
+  double gop_intra_errs[256];
+  int gop_err_cnt = 0;
   i = 0;
   // get the determined gf group length from rc->gf_intervals
   while (i <= rc->gf_intervals[rc->cur_gf_index]) {
     ++i;
-    // Accumulate error score of frames in this gf group.
-    mod_frame_err =
-        calculate_modified_err(frame_info, twopass, oxcf, this_frame);
-    // accumulate stats for this frame
-    accumulate_this_frame_stats(this_frame, mod_frame_err, &gf_stats);
+    // Skip accumulating zeroed this_frame on non-KF GOP entry; it is populated
+    // from the first real frame read below.
+    if (i > 1 || has_valid_initial_frame) {
+      // Accumulate error score of frames in this gf group.
+      mod_frame_err =
+          calculate_modified_err(frame_info, twopass, oxcf, this_frame);
+      // accumulate stats for this frame
+      accumulate_this_frame_stats(this_frame, mod_frame_err, &gf_stats);
+      if (!(is_intra_only && i == 1)) {
+        gf_group_motion_sum += this_frame->pcnt_motion;
+        gf_group_tr_ce_sum +=
+            this_frame->tr_coded_error / AVMMAX(1.0, this_frame->coded_error);
+        gf_group_zm_sum +=
+            AVMMAX(0.0, this_frame->pcnt_inter - this_frame->pcnt_motion);
+        ++gf_group_motion_cnt;
+        if (gop_err_cnt < 256) {
+          gop_coded_errs[gop_err_cnt] = this_frame->coded_error;
+          gop_intra_errs[gop_err_cnt] = this_frame->intra_error;
+          ++gop_err_cnt;
+        }
+      }
+    }
 
     // read in the next frame
     if (EOF == input_stats(twopass, &next_frame)) {
       // Avoid baseline_gf_interval being set as 0 at EOF
       if (rc->frames_to_key <= 1 && i == 1) i++;
       break;
+    }
+
+    if (i == 1 && !has_valid_initial_frame) {
+      first_frame_stats.frame_err =
+          calculate_modified_err(frame_info, twopass, oxcf, &next_frame);
+      first_frame_stats.frame_coded_error = next_frame.coded_error;
+      first_frame_stats.frame_sr_coded_error = next_frame.sr_coded_error;
+      first_frame_stats.frame_tr_coded_error = next_frame.tr_coded_error;
     }
 
     // Test for the case where there is a brief flash but the prediction
@@ -2300,18 +2495,32 @@ static void define_gf_group(AV2_COMP *cpi, FIRSTPASS_STATS *this_frame,
   if ((rc_cfg->mode != AVM_Q) && (rc->baseline_gf_interval > 1)) {
     const int vbr_group_bits_per_frame =
         (int)(gf_group_bits / rc->baseline_gf_interval);
+    const double group_av_motion =
+        (gf_group_motion_cnt > 0) ? (gf_group_motion_sum / gf_group_motion_cnt)
+                                  : 1.0;
+    const double spike_red =
+        (rc_cfg->mode == AVM_VBR && gop_err_cnt >= 4)
+            ? robust_awq_spike_reduction(gop_coded_errs, gop_intra_errs,
+                                         gop_err_cnt, group_av_motion)
+            : 0.0;
     const double group_av_err =
-        gf_stats.gf_group_raw_error / rc->baseline_gf_interval;
+        AVMMAX(0.0, gf_stats.gf_group_raw_error - spike_red) /
+        rc->baseline_gf_interval;
     const double group_av_skip_pct =
         gf_stats.gf_group_skip_pct / rc->baseline_gf_interval;
     const double group_av_inactive_zone =
         ((gf_stats.gf_group_inactive_zone_rows * 2) /
          (rc->baseline_gf_interval * (double)cm->mi_params.mb_rows));
 
+    const FIRSTPASS_STATS *const arf_stats =
+        read_frame_stats(twopass, rc->baseline_gf_interval - 1);
+    const int allow_static_lower =
+        (arf_stats != NULL && group_av_inactive_zone > 0.10 &&
+         group_av_motion < 0.25);
     int tmp_q;
     tmp_q = get_twopass_worst_quality(
         cpi, group_av_err, (group_av_skip_pct + group_av_inactive_zone),
-        vbr_group_bits_per_frame);
+        vbr_group_bits_per_frame, allow_static_lower, arf_stats);
     rc->active_worst_quality = AVMMAX(tmp_q, rc->active_worst_quality >> 1);
   }
 #endif
@@ -2335,6 +2544,39 @@ static void define_gf_group(AV2_COMP *cpi, FIRSTPASS_STATS *this_frame,
   // Reset rolling actual and target bits counters for ARF groups.
   twopass->rolling_arf_group_target_bits = 1;
   twopass->rolling_arf_group_actual_bits = 1;
+
+  if (rc_cfg->mode != AVM_Q && !cpi->lap_enabled) {
+    avm_clear_system_state();
+    rc->cur_gop_av_motion = (gf_group_motion_cnt > 0)
+                                ? (gf_group_motion_sum / gf_group_motion_cnt)
+                                : 0.0;
+    rc->cur_gop_tr_ce_ratio = (gf_group_motion_cnt > 0)
+                                  ? (gf_group_tr_ce_sum / gf_group_motion_cnt)
+                                  : 0.0;
+    const double cur_gop_av_err =
+        gf_stats.gf_group_raw_error / AVMMAX(1, rc->baseline_gf_interval);
+    if (frame_params->frame_type == KEY_FRAME) {
+      rc->prev_gop_av_err = cur_gop_av_err;
+    } else if (cur_gop_av_err > 0.0) {
+      const double cur_gop_av_zm = (gf_group_motion_cnt > 0)
+                                       ? (gf_group_zm_sum / gf_group_motion_cnt)
+                                       : 1.0;
+      // Treat a >5x complexity surge as a scene-regime change only when it is
+      // sustained over a full-length non-static sub-GOP (moving or high-intra
+      // bursts like grain/cuts); one-frame slide flips and short tail sub-GOPs
+      // keep the per-layer static statistics.
+      if (rc->prev_gop_av_err > 0.0 &&
+          cur_gop_av_err > rc->prev_gop_av_err * 5.0 &&
+          rc->baseline_gf_interval >= 8 && (1.0 - cur_gop_av_zm) >= 0.25) {
+        for (int l = 0; l <= MAX_ARF_LAYERS; ++l) {
+          rc->scene_layer_bits_avg[l] = 0.0;
+          rc->scene_layer_count[l] = 0;
+        }
+      }
+      rc->prev_gop_av_err = cur_gop_av_err;
+    }
+    avm_clear_system_state();
+  }
 
   av2_gop_bit_allocation(cpi, rc, gf_group,
                          frame_params->frame_type == KEY_FRAME, use_alt_ref,
@@ -2365,6 +2607,107 @@ void av2_gop_bit_allocation(const AV2_COMP *cpi, RATE_CONTROL *const rc,
   // Allocate bits to each of the frames in the GF group.
   allocate_gf_group_bits(gf_group, gf_group_bits, gf_arf_bits, is_key_frame,
                          use_arf);
+
+  // Leaf-gated closed-loop pyramid bit-share rebalancing: when prior GOPs in
+  // the current scene show unreferenced bottom leaves (L6) spending well below
+  // 70% of their VP8-era allocation while L1 ARF exceeds its prior share,
+  // shift the stranded budget upward proportionally while strictly conserving
+  // total gf_group_bits. Balanced/high-motion scenes are untouched (alpha = 0).
+  const int cq_below_cap =
+      (cpi->oxcf.rc_cfg.mode == AVM_CQ && rc->vbr_bits_off_target >= 0);
+  if (!is_key_frame && use_arf && !cpi->lap_enabled && !cq_below_cap &&
+      cpi->oxcf.rc_cfg.mode != AVM_Q && gf_group_bits > 0 &&
+      rc->scene_layer_count[1] > 0 &&
+      rc->scene_layer_count[MAX_ARF_LAYERS] > 0) {
+    const int n = gf_group->size;
+    double w_obs[MAX_STATIC_GF_GROUP_LENGTH + 1];
+    int64_t prior[MAX_STATIC_GF_GROUP_LENGTH + 1];
+    double sum_prior = 0.0, sum_seen_obs = 0.0, sum_seen_prior = 0.0;
+    double l1_prior_sum = 0.0, l6_prior_sum = 0.0;
+    for (int idx = 0; idx < n; ++idx) {
+      prior[idx] = gf_group->bit_allocation[idx];
+      if (prior[idx] <= 0) {
+        w_obs[idx] = 0.0;
+        continue;
+      }
+      sum_prior += (double)prior[idx];
+      const int l = AVMMIN(gf_group->layer_depth[idx], MAX_ARF_LAYERS);
+      if (l == 1) l1_prior_sum += (double)prior[idx];
+      if (l == MAX_ARF_LAYERS) l6_prior_sum += (double)prior[idx];
+      if (l >= 1 && rc->scene_layer_count[l] > 0 &&
+          rc->scene_layer_bits_avg[l] > 0.0) {
+        sum_seen_obs += rc->scene_layer_bits_avg[l];
+        sum_seen_prior += (double)prior[idx];
+      }
+    }
+    if (sum_prior > 0.0 && sum_seen_obs > 0.0 && sum_seen_prior > 0.0) {
+      const double scale_fb = sum_seen_obs / sum_seen_prior;
+      double sum_w = 0.0, l1_obs_sum = 0.0, l6_obs_sum = 0.0;
+      for (int idx = 0; idx < n; ++idx) {
+        if (prior[idx] <= 0) continue;
+        const int l = AVMMIN(gf_group->layer_depth[idx], MAX_ARF_LAYERS);
+        if (l >= 1 && rc->scene_layer_count[l] > 0 &&
+            rc->scene_layer_bits_avg[l] > 0.0) {
+          w_obs[idx] = rc->scene_layer_bits_avg[l];
+        } else {
+          w_obs[idx] = (double)prior[idx] * scale_fb;
+        }
+        if (l == 1) l1_obs_sum += w_obs[idx];
+        if (l == MAX_ARF_LAYERS) l6_obs_sum += w_obs[idx];
+        sum_w += w_obs[idx];
+      }
+      if (sum_w > 0.0 && l1_prior_sum > 0.0 && l6_prior_sum > 0.0) {
+        const double norm = sum_prior / sum_w;
+        const double l1_ratio = (l1_obs_sum * norm) / l1_prior_sum;
+        const double l6_ratio = (l6_obs_sum * norm) / l6_prior_sum;
+        const double alpha =
+            (l1_ratio > 1.05 && l6_ratio < 0.70)
+                ? 0.75 * fclamp((0.70 - l6_ratio) / 0.30, 0.0, 1.0)
+                : 0.0;
+        if (alpha > 0.01) {
+          double mix[MAX_STATIC_GF_GROUP_LENGTH + 1];
+          double sum_mix = 0.0;
+          for (int idx = 0; idx < n; ++idx) {
+            if (prior[idx] <= 0) {
+              mix[idx] = 0.0;
+              continue;
+            }
+            const double p = (double)prior[idx];
+            const double o = w_obs[idx] * norm;
+            const double m = (1.0 - alpha) * p + alpha * o;
+            mix[idx] = fclamp(m, p * 0.15, p * 3.0);
+            sum_mix += mix[idx];
+          }
+          if (sum_mix > 0.0) {
+            // Never raise a frame above max_bits. Any bits left unassigned stay
+            // in kf_group_bits for later groups.
+            const int max_bits = get_max_inter_frame_bits(cpi);
+            const double renorm = sum_prior / sum_mix;
+            int64_t assigned = 0;
+            int top_idx = -1;
+            for (int idx = 0; idx < n; ++idx) {
+              if (prior[idx] <= 0) continue;
+              const int v = (int)fclamp(mix[idx] * renorm + 0.5, 1.0,
+                                        (double)AVMMAX(prior[idx], max_bits));
+              gf_group->bit_allocation[idx] = v;
+              assigned += v;
+              if (top_idx < 0 || v > gf_group->bit_allocation[top_idx]) {
+                top_idx = idx;
+              }
+            }
+            if (top_idx >= 0) {
+              const int64_t top_bits = gf_group->bit_allocation[top_idx] +
+                                       (int64_t)sum_prior - assigned;
+              if (top_bits > 0) {
+                gf_group->bit_allocation[top_idx] =
+                    (int)AVMMIN(top_bits, AVMMAX(prior[top_idx], max_bits));
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 // Minimum % intra coding observed in first pass (1.0 = 100%)
@@ -3311,15 +3654,20 @@ static void process_first_pass_stats(AV2_COMP *cpi,
     const double section_inactive_zone =
         (twopass->stats_buf_ctx->total_left_stats->inactive_zone_rows * 2) /
         ((double)cm->mi_params.mb_rows * section_length);
+    const double section_motion =
+        twopass->stats_buf_ctx->total_left_stats->pcnt_motion /
+        AVMMAX(1.0, section_length);
+    const int allow_static_lower =
+        (section_inactive_zone > 0.10 && section_motion < 0.25);
     const int tmp_q = get_twopass_worst_quality(
         cpi, section_error, section_intra_skip + section_inactive_zone,
-        section_target_bandwidth);
+        section_target_bandwidth, allow_static_lower, NULL);
 
     rc->active_worst_quality = tmp_q;
     rc->last_q[INTER_FRAME] = tmp_q;
     rc->avg_q = av2_convert_qindex_to_q(tmp_q, cm->seq_params.bit_depth);
     rc->avg_frame_qindex[INTER_FRAME] = tmp_q;
-    rc->last_q[KEY_FRAME] = (tmp_q + cpi->oxcf.rc_cfg.best_allowed_q) / 2;
+    rc->last_q[KEY_FRAME] = AVMMAX(cpi->oxcf.rc_cfg.best_allowed_q, tmp_q - 24);
     rc->avg_frame_qindex[KEY_FRAME] = rc->last_q[KEY_FRAME];
   }
 
@@ -3570,7 +3918,9 @@ void av2_get_second_pass_params(AV2_COMP *cpi,
       int num_frames_to_detect_scenecut, frames_to_key;
       double kf_group_err = 0.0;
       num_frames_to_detect_scenecut = MAX_GF_LENGTH_LAP + 1;
-      frames_to_key = define_kf_interval(cpi, &this_frame, &kf_group_err,
+      // define_kf_interval() advances the stats it is given, so use a copy.
+      FIRSTPASS_STATS scan_frame = this_frame;
+      frames_to_key = define_kf_interval(cpi, &scan_frame, &kf_group_err,
                                          num_frames_to_detect_scenecut);
       if (frames_to_key != -1)
         rc->frames_to_key = AVMMIN(rc->frames_to_key, frames_to_key);
@@ -3796,7 +4146,7 @@ void av2_twopass_postencode_update(AV2_COMP *cpi) {
   twopass->bits_left = AVMMAX(twopass->bits_left - bits_used, 0);
 
   // Target vs actual bits for this arf group.
-  twopass->rolling_arf_group_target_bits += rc->this_frame_target;
+  twopass->rolling_arf_group_target_bits += rc->base_frame_target;
   twopass->rolling_arf_group_actual_bits += rc->projected_frame_size;
 
   // Calculate the pct rc error.
@@ -3830,6 +4180,55 @@ void av2_twopass_postencode_update(AV2_COMP *cpi) {
     }
   }
 
+  // A no-show forward keyframe is coded inside the previous keyframe group, so
+  // its surplus must not be redistributed here.
+  if (cpi->common.current_frame.frame_type == KEY_FRAME &&
+      !cpi->no_show_fwd_kf && rc_cfg->mode == AVM_VBR && !cpi->lap_enabled &&
+      !rc->this_key_frame_forced && rc->frames_to_key >= 4 &&
+      twopass->kf_group_bits > 0 && rc->base_frame_target > 0 &&
+      rc->projected_frame_size > 0) {
+    avm_clear_system_state();
+    const int64_t kf_delta =
+        (int64_t)rc->base_frame_target - (int64_t)rc->projected_frame_size;
+    const int64_t raw_adj = (int64_t)llround((double)kf_delta * 0.80);
+    const int64_t old_rem = twopass->kf_group_bits;
+    // Redistribute keyframe budget only on surplus (kf_delta > 0).
+    // On overshoot (kf_delta < 0), slashing a short scene-cut KF group
+    // starves its tail sub-GOP and latches active_worst_quality near MAXQ;
+    // leave negative deltas in vbr_bits_off_target to amortize clip-wide.
+    const int64_t adj = (raw_adj > 0) ? AVMMIN(raw_adj, (old_rem * 4) / 5) : 0;
+    if (adj > 0) {
+      twopass->kf_group_bits = old_rem + adj;
+      twopass->bits_left += adj;
+      rc->vbr_bits_off_target -= adj;
+      if (rc->total_actual_bits > 0) {
+        rc->rate_error_estimate =
+            (int)((rc->vbr_bits_off_target * 100) / rc->total_actual_bits);
+        rc->rate_error_estimate = clamp(rc->rate_error_estimate, -100, 100);
+      }
+      const double rate_ratio = (double)old_rem / (double)(old_rem + adj);
+      const double q_scale = fclamp(pow(rate_ratio, 0.85), 0.60, 1.35);
+      const double cur_q = av2_convert_qindex_to_q(
+          rc->active_worst_quality, cpi->common.seq_params.bit_depth);
+      const int dq = av2_compute_qdelta(rc, cur_q, cur_q * q_scale,
+                                        cpi->common.seq_params.bit_depth);
+      rc->active_worst_quality = clamp(rc->active_worst_quality + dq,
+                                       rc->best_quality, rc->worst_quality);
+      const int gop_idx = cpi->gf_group.index;
+      const int gop_sz = cpi->gf_group.size;
+      const double gop_mult = fclamp(1.0 / rate_ratio, 0.70, 1.60);
+      const int max_bits = get_max_inter_frame_bits(cpi);
+      // Keep the group budget in sync for the TPL-driven reallocation.
+      rc->gf_group_bits = (int64_t)llround(rc->gf_group_bits * gop_mult);
+      for (int k = gop_idx + 1; k < gop_sz; ++k) {
+        const int prior_bits = cpi->gf_group.bit_allocation[k];
+        if (prior_bits > 0) {
+          cpi->gf_group.bit_allocation[k] = (int)clamp64(
+              llround(prior_bits * gop_mult), 1, AVMMAX(prior_bits, max_bits));
+        }
+      }
+    }
+  }
   if (cpi->common.current_frame.frame_type != KEY_FRAME) {
     twopass->kf_group_bits -= bits_used;
     twopass->last_kfgroup_zeromotion_pct = twopass->kf_zeromotion_pct;
@@ -3837,61 +4236,88 @@ void av2_twopass_postencode_update(AV2_COMP *cpi) {
   twopass->kf_group_bits = AVMMAX(twopass->kf_group_bits, 0);
 
   // If the rate control is drifting consider adjustment to min or maxq.
-  if ((rc_cfg->mode != AVM_Q) && !cpi->rc.is_src_frame_alt_ref) {
+  if ((rc_cfg->mode != AVM_Q) && !cpi->rc.is_src_frame_alt_ref &&
+      (rc->rolling_target_bits > 0)) {
     const int maxq_adj_limit = rc->worst_quality - rc->active_worst_quality;
     const int minq_adj_limit =
         (rc_cfg->mode == AVM_CQ ? MINQ_ADJ_LIMIT_CQ : MINQ_ADJ_LIMIT);
+    int minq_step = 0;
 
-    // Undershoot.
-    if (rc->rate_error_estimate > rc_cfg->under_shoot_pct) {
-      --twopass->extend_maxq;
-      if (rc->rolling_target_bits >= rc->rolling_actual_bits)
-        ++twopass->extend_minq;
+    // Undershoot (port of libaom rolling pct_error feedback).
+    if ((rc_cfg->under_shoot_pct < 100) &&
+        (rc->rolling_actual_bits < rc->rolling_target_bits)) {
+      const int pct_error =
+          (int)(((int64_t)(rc->rolling_target_bits - rc->rolling_actual_bits) *
+                 100) /
+                rc->rolling_target_bits);
+      if ((pct_error >= rc_cfg->under_shoot_pct) &&
+          (rc->rate_error_estimate > 0)) {
+        minq_step = 1;
+      }
+      twopass->extend_maxq -= 1;
       // Overshoot.
-    } else if (rc->rate_error_estimate < -rc_cfg->over_shoot_pct) {
-      --twopass->extend_minq;
-      if (rc->rolling_target_bits < rc->rolling_actual_bits)
-        ++twopass->extend_maxq;
+    } else if ((rc_cfg->over_shoot_pct <= 100) &&
+               (rc->rolling_actual_bits > rc->rolling_target_bits)) {
+      const int pct_error =
+          (int)(((int64_t)(rc->rolling_actual_bits - rc->rolling_target_bits) *
+                 100) /
+                rc->rolling_target_bits);
+      // In VBR, do not bump extend_maxq on rolling-overshoot hysteresis when
+      // the current frame already stayed within its own target budget.
+      if ((pct_error >= rc_cfg->over_shoot_pct) &&
+          (rc->rate_error_estimate < 0) &&
+          (rc_cfg->mode != AVM_VBR ||
+           rc->projected_frame_size >= rc->this_frame_target)) {
+        const int step =
+            (rc_cfg->mode == AVM_CQ) ? (1 + AVMMIN(8, pct_error / 25)) : 1;
+        twopass->extend_maxq += step;
+      } else if (rc_cfg->mode == AVM_CQ && rc->vbr_bits_off_target < 0 &&
+                 rc->projected_frame_size >
+                     ((int64_t)rc->base_frame_target * 3) / 2) {
+        twopass->extend_maxq += 2;
+      }
+      // Unwind positive values on any overshoot, but go negative only when the
+      // overshoot is out of tolerance both locally and clip-wide.
+      if (twopass->extend_minq > 0 || (pct_error >= rc_cfg->over_shoot_pct &&
+                                       rc->rate_error_estimate < 0)) {
+        minq_step = -1;
+      }
     } else {
       // Adjustment for extreme local overshoot.
-      if (rc->projected_frame_size > (2 * rc->base_frame_target) &&
-          rc->projected_frame_size > (2 * rc->avg_frame_bandwidth))
+      if (rc->projected_frame_size > 2 * (int64_t)rc->base_frame_target &&
+          rc->projected_frame_size > 2 * (int64_t)rc->avg_frame_bandwidth)
         ++twopass->extend_maxq;
-
-      // Unwind undershoot or overshoot adjustment.
-      if (rc->rolling_target_bits < rc->rolling_actual_bits)
-        --twopass->extend_minq;
       else if (rc->rolling_target_bits > rc->rolling_actual_bits)
         --twopass->extend_maxq;
     }
 
-    twopass->extend_minq = clamp(twopass->extend_minq, 0, minq_adj_limit);
+    // Unwind negative values on rolling undershoot or once the clip is back
+    // within budget.
+    if (twopass->extend_minq < 0 && minq_step == 0 &&
+        (rc->rolling_actual_bits < rc->rolling_target_bits ||
+         rc->vbr_bits_off_target >= 0)) {
+      minq_step = 1;
+    }
+
+    twopass->extend_minq = clamp(twopass->extend_minq + minq_step,
+                                 -minq_adj_limit, minq_adj_limit);
     twopass->extend_maxq = clamp(twopass->extend_maxq, 0, maxq_adj_limit);
 
-    // If there is a big and undexpected undershoot then feed the extra
-    // bits back in quickly. One situation where this may happen is if a
-    // frame is unexpectedly almost perfectly predicted by the ARF or GF
-    // but not very well predcited by the previous frame.
-    if (!frame_is_kf_gf_arf(cpi) && !cpi->rc.is_src_frame_alt_ref) {
+    // If there is a big and unexpected undershoot then feed the extra
+    // bits back in quickly.
+    if (rc_cfg->mode == AVM_CQ && rc->vbr_bits_off_target <= 0) {
+      rc->vbr_bits_off_target_fast = 0;
+    } else if (!frame_is_kf_gf_arf(cpi) && !cpi->rc.is_src_frame_alt_ref &&
+               (rc_cfg->mode != AVM_CQ ||
+                cpi->gf_group.update_type[cpi->gf_group.index] !=
+                    INTNL_ARF_UPDATE)) {
       int fast_extra_thresh = rc->base_frame_target / HIGH_UNDERSHOOT_RATIO;
       if (rc->projected_frame_size < fast_extra_thresh) {
         rc->vbr_bits_off_target_fast +=
             fast_extra_thresh - rc->projected_frame_size;
         rc->vbr_bits_off_target_fast =
-            AVMMIN(rc->vbr_bits_off_target_fast, (4 * rc->avg_frame_bandwidth));
-
-        // Fast adaptation of minQ if necessary to use up the extra bits.
-        if (rc->avg_frame_bandwidth) {
-          twopass->extend_minq_fast =
-              (int)(rc->vbr_bits_off_target_fast * 8 / rc->avg_frame_bandwidth);
-        }
-        twopass->extend_minq_fast = AVMMIN(
-            twopass->extend_minq_fast, minq_adj_limit - twopass->extend_minq);
-      } else if (rc->vbr_bits_off_target_fast) {
-        twopass->extend_minq_fast = AVMMIN(
-            twopass->extend_minq_fast, minq_adj_limit - twopass->extend_minq);
-      } else {
-        twopass->extend_minq_fast = 0;
+            AVMMIN(rc->vbr_bits_off_target_fast,
+                   (4 * (int64_t)rc->avg_frame_bandwidth));
       }
     }
   }
