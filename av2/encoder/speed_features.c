@@ -1037,13 +1037,12 @@ static void set_good_speed_features_framesize_independent(
             : 1;
 
     sf->tpl_sf.prune_starting_mv = !is_720p_or_larger ? 2 : 3;
-
-    sf->intra_sf.uv_search_luma_bound = true;
-    sf->intra_sf.uv_search_rd_bound_alpha16 = 12;
-    sf->intra_sf.reuse_uv_cfl_search = 2;
   }
 
   if (speed >= 5) {
+    sf->intra_sf.uv_search_luma_bound = true;
+    sf->intra_sf.uv_search_rd_bound_alpha16 = 12;
+    sf->intra_sf.reuse_uv_cfl_search = 2;
     // Rank the chroma intra modes without the CCTX search in all frames; the
     // winner is re-evaluated with CCTX.
     sf->intra_sf.uv_mode_rank_skip_cctx = true;
