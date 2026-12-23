@@ -4204,6 +4204,13 @@ static uint64_t ref_mv_idx_to_search(AV2_COMP *const cpi, MACROBLOCK *x,
       good_indices = MAX_REF_MV_STACK_SIZE;
   }
 
+  // Lightweight RT RD compound only evaluates a single DRL candidate (0, 0),
+  // so running a separate simple-translation luma MC + model_rd pass here
+  // duplicates av2_interpolation_filter_search() and runs even for candidates
+  // pruned by the MV-divergence cutoff.
+  if (cpi->sf.rt_sf.use_comp_ref_rd && has_second_ref(mbmi))
+    return good_indices;
+
   // Only prune in NEARMV mode, if the speed feature is set, and the block
   // size is large enough. If these conditions are not met, return all good
   // indices found so far. With prune_drl_candidates, modes without NEARMV keep
@@ -5281,6 +5288,11 @@ static AVM_INLINE int needs_comp_type_eval(const AV2_COMP *cpi,
   const AV2_COMMON *cm = &cpi->common;
   // Not a compound prediction; nothing to evaluate.
   if (!is_comp_pred) return 0;
+  // Lightweight RT RD compound only evaluates COMPOUND_AVERAGE / CWP_EQUAL,
+  // avoiding a redundant luma predictor build and estimate_yrd_for_sb() pass.
+  if (cpi->sf.rt_sf.use_comp_ref_rd && !cm->seq_params.enable_masked_compound &&
+      !cm->features.enable_cwp)
+    return 0;
   // OPFL modes bypass compound processing unless RD pruning is active.
   if (is_opfl_mode && !cpi->sf.inter_sf.prune_comp_mode_eval_using_est_rd)
     return 0;
@@ -5464,7 +5476,9 @@ static void evaluate_inter_predictor(AV2_COMP *const cpi,
           env->args->modelled_rd[mode0][get_ref_mv_idx(mbmi, 0)][refs[0]],
           env->args->modelled_rd[mode1][get_ref_mv_idx(mbmi, 1)][refs[1]]);
 
-      if ((rd >> 3) * 6 > mrd && *search_state->ref_best_rd < INT64_MAX) {
+      if ((cpi->sf.rt_sf.use_comp_ref_rd ? (rd >> 3) * 7 : (rd >> 3) * 6) >
+              mrd &&
+          *search_state->ref_best_rd < INT64_MAX) {
         restore_dst_buf(xd, *env->orig_dst, num_planes);
         return;
       }
@@ -5937,6 +5951,12 @@ static void handle_compound_inter_prediction(
     if (!build_cur_mv(cur_mv, this_mode, cm, x, skip_repeated_ref_mv)) {
       continue;
     }
+    if (cpi->sf.rt_sf.use_comp_ref_rd &&
+        llabs((int64_t)cur_mv[0].as_mv.row - cur_mv[1].as_mv.row) +
+                llabs((int64_t)cur_mv[0].as_mv.col - cur_mv[1].as_mv.col) >=
+            128) {
+      continue;
+    }
 
     if (cpi->sf.flexmv_sf.skip_similar_ref_mv &&
         skip_similar_ref_mv(cpi, x, bsize)) {
@@ -6351,6 +6371,10 @@ static int64_t handle_inter_mode(
   if (!is_comp_pred && this_mode != WARPMV &&
       cpi->sf.inter_sf.limit_single_ref_mv_idx > 0) {
     ref_set[0] = AVMMIN(ref_set[0], cpi->sf.inter_sf.limit_single_ref_mv_idx);
+  }
+  if (is_comp_pred && cpi->sf.rt_sf.use_comp_ref_rd) {
+    ref_set[0] = AVMMIN(ref_set[0], 1);
+    ref_set[1] = AVMMIN(ref_set[1], 1);
   }
 
   const int bawp_mode_count =
@@ -8220,6 +8244,15 @@ static AVM_INLINE bool can_prune_by_skip_ref_frame_mask(
 
 // Please add/modify parameter setting in this function, making it consistent
 // and easy to read and maintain.
+// Block-level eligibility filter for lightweight RT RD compound prediction.
+// Shared between set_params_rd_pick_inter_mode() and
+// av2_rd_pick_inter_mode_sb() so mode_context setup and evaluation stay in
+// sync.
+static AVM_INLINE bool skip_rt_rd_comp_block(BLOCK_SIZE bsize,
+                                             const MACROBLOCK *x) {
+  return num_pels_log2_lookup[bsize] < 8 || x->source_sad_level >= kHighSad;
+}
+
 static AVM_INLINE void set_params_rd_pick_inter_mode(
     const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
     mode_skip_mask_t *mode_skip_mask, unsigned int *ref_costs_single,
@@ -8266,9 +8299,14 @@ static AVM_INLINE void set_params_rd_pick_inter_mode(
     setup_buffer_ref_mvs_inter(cpi, x, TIP_FRAME, bsize, yv12_mb);
   }
 
-  if (is_comp_ref_allowed(bsize)) {
+  if (is_comp_ref_allowed(bsize) &&
+      cm->current_frame.reference_mode != SINGLE_REFERENCE) {
+    const bool use_comp_ref_rd = cpi->sf.rt_sf.use_comp_ref_rd != 0;
+    const bool skip_comp_rd_setup =
+        use_comp_ref_rd && skip_rt_rd_comp_block(bsize, x);
     // No second reference on RT ref set, so no need to initialize
-    for (; ref_frame < MODE_CTX_REF_FRAMES - 1; ++ref_frame) {
+    for (; !skip_comp_rd_setup && ref_frame < MODE_CTX_REF_FRAMES - 1;
+         ++ref_frame) {
       x->mbmi_ext->mode_context[ref_frame] = 0;
       mbmi_ext->ref_mv_count[ref_frame] = UINT8_MAX;
       MV_REFERENCE_FRAME rf[2];
@@ -8280,6 +8318,7 @@ static AVM_INLINE void set_params_rd_pick_inter_mode(
             (cm->ref_frame_flags & (1 << rf[1])))) {
         continue;
       }
+      if (use_comp_ref_rd && (rf[0] == rf[1] || rf[0] > 0)) continue;
       // In the partition search dry pass, compound modes are capped to
       // dry_pass_cfg->ref_rank_cap, so populating the reference MV stack for
       // higher-ranked compound pairs is wasted work.
@@ -8294,6 +8333,14 @@ static AVM_INLINE void set_params_rd_pick_inter_mode(
       if (prune_ref_frame(cpi, x, ref_frame)) continue;
       if (can_skip_by_mask &&
           (skip_ref_frame_mask & ((uint64_t)1 << ref_frame))) {
+        continue;
+      }
+      if (use_comp_ref_rd) {
+        // Lightweight RT RD compound only evaluates NEAR_NEARMV, which uses
+        // the per-reference single MV stacks (has_second_drl == 1) and only
+        // requires the compound mode context.
+        mbmi_ext->ref_mv_count[ref_frame] = 0;
+        av2_find_mode_ctx(cm, xd, mbmi_ext->mode_context, ref_frame);
         continue;
       }
       av2_find_mv_refs(
@@ -8702,7 +8749,12 @@ static int inter_mode_search_order_independent_skip(
                                 ? 1
                                 : 0;
     if (cpi->sf.inter_sf.prune_ref_frames >= 3 && ref_type > primary_ref) {
-      if (search_state->best_rd != INT64_MAX) {
+      if (cpi->sf.rt_sf.use_comp_ref_rd && ref_type >= INTER_REFS_PER_FRAME &&
+          ref_type < INTRA_FRAME) {
+        // Keep lightweight RT RD compound pairs enabled on sub-blocks even
+        // when earlier sub-blocks in the SB picked only single references.
+        skip_ref = 0;
+      } else if (search_state->best_rd != INT64_MAX) {
         // Prune secondary references if primary_ref already produced a
         // skippable mode (zero residual). If primary_ref match was not
         // skippable, do not prune: allow evaluating secondary references for
@@ -10570,6 +10622,12 @@ void av2_rd_pick_inter_mode_sb(struct AV2_COMP *cpi,
     const int is_single_pred = !comp_pred;
 
     if (comp_pred) {
+      if (sf->rt_sf.use_comp_ref_rd) {
+        if (this_mode != NEAR_NEARMV || ref_frame == second_ref_frame ||
+            ref_frame > 0 || skip_rt_rd_comp_block(bsize, x)) {
+          continue;
+        }
+      }
       // Same-ref compound only when permitted at runtime.
       if (ref_frame == second_ref_frame &&
           (int)ref_frame >= num_same_ref_compound)

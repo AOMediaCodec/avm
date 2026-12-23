@@ -3076,10 +3076,28 @@ void av2_encode_frame(AV2_COMP *cpi) {
     if (features->tx_mode == TX_MODE_SELECT &&
         cpi->td.mb.txfm_search_info.txb_split_count == 0)
       features->tx_mode = TX_MODE_LARGEST;
-  } else if (cpi->sf.rt_sf.use_comp_ref_nonrd) {
+  } else if (cpi->sf.rt_sf.use_comp_ref_nonrd ||
+             cpi->sf.rt_sf.use_comp_ref_rd) {
     RD_COUNTS *const rdc = &cpi->td.rd_counts;
-    if (frame_is_intra_only(cm) ||
-        cm->ref_frames_info.num_valid_refs_with_restricted_ref < 2) {
+    bool allow_comp_ref =
+        !frame_is_intra_only(cm) &&
+        cm->ref_frames_info.num_valid_refs_with_restricted_ref >= 2;
+    if (allow_comp_ref && cpi->sf.rt_sf.use_comp_ref_rd) {
+      if (!cpi->oxcf.ref_frm_cfg.enable_onesided_comp &&
+          refs_are_one_sided(cm)) {
+        allow_comp_ref = false;
+      } else {
+        int active_refs = 0;
+        for (int rf = 0; rf < cm->ref_frames_info.num_total_refs &&
+                         rf < INTER_REFS_PER_FRAME;
+             ++rf) {
+          if (cm->ref_frame_flags & (1 << rf)) ++active_refs;
+        }
+        if (!(cm->ref_frame_flags & 1) || active_refs < 2)
+          allow_comp_ref = false;
+      }
+    }
+    if (!allow_comp_ref) {
       current_frame->reference_mode = SINGLE_REFERENCE;
     } else {
       current_frame->reference_mode = REFERENCE_MODE_SELECT;
