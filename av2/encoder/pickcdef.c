@@ -937,7 +937,7 @@ void av2_cdef_search(const YV12_BUFFER_CONFIG *frame,
   const int total_strengths = nb_cdef_strengths[pick_method];
   const int num_planes = av2_num_planes(cm);
   av2_setup_dst_planes(xd->plane, frame, 0, 0, 0, num_planes, NULL);
-  uint64_t(*mse[2])[TOTAL_STRENGTHS];
+  uint64_t (*mse[2])[TOTAL_STRENGTHS];
   mse[0] = avm_malloc(sizeof(**mse) * nvfb * nhfb);
   mse[1] = avm_malloc(sizeof(**mse) * nvfb * nhfb);
 

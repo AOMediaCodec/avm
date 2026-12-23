@@ -625,10 +625,10 @@ static int64_t count_wienerns_bits(
     skip_filter_write_for_class[c_id] = equal_ref;
     ref_for_class[c_id] = ref;
   }
-  const int(*length_cost)[2] = mode_costs->wienerns_length_cost;
+  const int (*length_cost)[2] = mode_costs->wienerns_length_cost;
   const int *uv_sym_cost = mode_costs->wienerns_uv_sym_cost;
-  const int(*cost_4part)[4] = mode_costs->wienerns_4part_cost;
-  const int(*wienerns_coeffs)[WIENERNS_COEFCFG_LEN] = nsfilter_params->coeffs;
+  const int (*cost_4part)[4] = mode_costs->wienerns_4part_cost;
+  const int (*wienerns_coeffs)[WIENERNS_COEFCFG_LEN] = nsfilter_params->coeffs;
 
   assert(c_id_begin >= 0);
   assert(c_id_end <= WIENERNS_MAX_CLASSES);
@@ -871,7 +871,7 @@ static int64_t finer_tile_search_wienerns(
   double best_cost = RDCOST_DBL_WITH_NATIVE_BD_DIST(
       x->rdmult, best_bits >> 4, best_err, rsc->cm->seq_params.bit_depth);
 
-  const int(*wienerns_coeffs)[WIENERNS_COEFCFG_LEN] = nsfilter_params->coeffs;
+  const int (*wienerns_coeffs)[WIENERNS_COEFCFG_LEN] = nsfilter_params->coeffs;
   int ncoeffs1, ncoeffs2;
   int ncoeffs =
       config2ncoeffs(&nsfilter_params->nsfilter_config, &ncoeffs1, &ncoeffs2);
@@ -1668,7 +1668,7 @@ static void init_wienerns_gather_taps(WienernsGatherTaps *g,
   assert(num_feat <= WIENERNS_TAPS_MAX);
   memset(g, 0, sizeof(*g));
   g->num_feat = num_feat;
-  const int(*taps[2])[3] = { config->config, config->config2 };
+  const int (*taps[2])[3] = { config->config, config->config2 };
   const int num_taps[2] = { config->num_pixels,
                             is_uv ? config->num_pixels2 : 0 };
   const int stride[2] = { dgd_stride, luma_stride };

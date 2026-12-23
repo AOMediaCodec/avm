@@ -40,7 +40,7 @@ runs:
 
     - name: Add llvm to system PATH
       shell: bash
-      run: echo "/usr/lib/llvm-18/bin" >>${GITHUB_PATH}
+      run: echo "/usr/lib/llvm-21/bin" >>${GITHUB_PATH}
 
     - name: Show DIFF_REF if set
       shell: bash

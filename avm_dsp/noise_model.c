@@ -208,7 +208,7 @@ static void set_chroma_coefficient_fallback_soln(avm_equation_system_t *eqns) {
 int avm_noise_strength_lut_init(avm_noise_strength_lut_t *lut, int num_points) {
   if (!lut) return 0;
   lut->num_points = 0;
-  lut->points = (double(*)[2])avm_malloc(num_points * sizeof(*lut->points));
+  lut->points = (double (*)[2])avm_malloc(num_points * sizeof(*lut->points));
   if (!lut->points) return 0;
   lut->num_points = num_points;
   memset(lut->points, 0, sizeof(*lut->points) * num_points);
@@ -690,7 +690,7 @@ int avm_noise_model_init(avm_noise_model_t *model,
     }
   }
   model->n = n;
-  model->coords = (int(*)[2])avm_malloc(sizeof(*model->coords) * n);
+  model->coords = (int (*)[2])avm_malloc(sizeof(*model->coords) * n);
 
   for (y = -lag; y <= 0; ++y) {
     const int max_x = y == 0 ? -1 : lag;
@@ -739,7 +739,7 @@ void avm_noise_model_free(avm_noise_model_t *model) {
 // entry (possibly downsampled) for (x, y) in the alt_data (e.g., luma).
 #define EXTRACT_AR_ROW(INT_TYPE, suffix)                                   \
   static double extract_ar_row_##suffix(                                   \
-      int(*coords)[2], int num_coords, const INT_TYPE *const data,         \
+      int (*coords)[2], int num_coords, const INT_TYPE *const data,        \
       const INT_TYPE *const denoised, int stride, int sub_log2[2],         \
       const INT_TYPE *const alt_data, const INT_TYPE *const alt_denoised,  \
       int alt_stride, int x, int y, double *buffer) {                      \
@@ -1158,7 +1158,7 @@ int avm_noise_model_get_grain_parameters(avm_noise_model_t *const noise_model,
   film_grain->fgm_points[1] = scaling_points[1].num_points;
   film_grain->fgm_points[2] = scaling_points[2].num_points;
 
-  int(*film_grain_scaling[3])[2] = {
+  int (*film_grain_scaling[3])[2] = {
     film_grain->fgm_scaling_points_0,
     film_grain->fgm_scaling_points_1,
     film_grain->fgm_scaling_points_2,

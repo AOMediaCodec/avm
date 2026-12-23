@@ -2851,7 +2851,7 @@ static void search_tx_type(const AV2_COMP *cpi, MACROBLOCK *x, int plane,
     rem_tx_mask &= (uint16_t)(1u << IDTX);
   }
   if (!is_lossless && !is_fsc && !is_inter) {
-    rem_tx_mask &= (uint16_t) ~(1u << IDTX);
+    rem_tx_mask &= (uint16_t)~(1u << IDTX);
   }
   const bool need_rect_prune =
       txfm_param.tx_set_type == EXT_TX_SET_LONG_SIDE_32 ||
@@ -2865,7 +2865,7 @@ static void search_tx_type(const AV2_COMP *cpi, MACROBLOCK *x, int plane,
         prune_rectangular_tx_type(tx_idx, txfm_param.tx_set_type, plane, is_fsc,
                                   is_rect_horz, allowed_tx_mask, best_tx_type,
                                   &primary_tx_type, &best_long_side_tx_type)) {
-      rem_tx_mask &= (uint16_t) ~(1u << primary_tx_type);
+      rem_tx_mask &= (uint16_t)~(1u << primary_tx_type);
       continue;
     }
     const uint16_t tx_bit = (uint16_t)(1u << primary_tx_type);

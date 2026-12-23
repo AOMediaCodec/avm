@@ -417,7 +417,7 @@ void av2_highbd_warp_affine_avx512(const int32_t *mat, const uint16_t *ref,
       if (delta == 0)
         prepare_coeffs_2rows_avx512(vu, vdu, 0, gamma == 0, vcoeffs);
 
-        // out rows k (lo), k+1 (hi); za..zd = z(m..m+3)
+      // out rows k (lo), k+1 (hi); za..zd = z(m..m+3)
 #define WARP_VOUT(k, za, zb, zc, zd)                                          \
   do {                                                                        \
     if (delta != 0) {                                                         \

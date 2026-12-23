@@ -1557,9 +1557,9 @@ DECLARE_ALIGNED(64, static const int, matrix16_cols[4][16][16]) = {
 #ifdef __GNUC__
 __attribute__((noinline))
 #endif
-static void
-fwd_txfm_matrix16_avx512(const int *src, int *dst, int shift, int line,
-                         int skip_line, const int (*tx_cols)[16]) {
+static void fwd_txfm_matrix16_avx512(const int *src, int *dst, int shift,
+                                     int line, int skip_line,
+                                     const int (*tx_cols)[16]) {
   const int nz_line = line - skip_line;
   const __m512i v_offset = _mm512_set1_epi32(shift > 0 ? 1 << (shift - 1) : 0);
   __m512i t[16];
@@ -1582,9 +1582,8 @@ fwd_txfm_matrix16_avx512(const int *src, int *dst, int shift, int line,
 #ifdef __GNUC__
 __attribute__((noinline))
 #endif
-static void
-fwd_txfm_idtx_avx512(const int *src, int *dst, int shift, int line,
-                     int skip_line, int size) {
+static void fwd_txfm_idtx_avx512(const int *src, int *dst, int shift, int line,
+                                 int skip_line, int size) {
   const int nz_line = line - skip_line;
   assert(nz_line >= 16 && (nz_line & 15) == 0);
   const __m512i v_scale = _mm512_set1_epi32(size == 16 ? 256 : 362);
@@ -1802,9 +1801,8 @@ static INLINE __m512i idtx_2d_scale_avx512(__m512i x, const IdtxParams *p) {
 #ifdef __GNUC__
 __attribute__((noinline))
 #endif
-static void
-fwd_txfm_idtx_2d_avx512(const int16_t *resi, int stride, tran_low_t *coeff,
-                        TX_SIZE tx_size) {
+static void fwd_txfm_idtx_2d_avx512(const int16_t *resi, int stride,
+                                    tran_low_t *coeff, TX_SIZE tx_size) {
   const int width = tx_size_wide[tx_size];
   const int height = tx_size_high[tx_size];
   // IDTX is not allowed when transform width or height is greater than 32.
@@ -1889,9 +1887,8 @@ static const uint8_t ddt_tx_type[FDDT + 1] = {
 #ifdef __GNUC__
 __attribute__((noinline))
 #endif
-static void
-fwd_txfm_2d_avx512(const int16_t *resi, tran_low_t *coeff, int diff_stride,
-                   TxfmParam *txfm_param) {
+static void fwd_txfm_2d_avx512(const int16_t *resi, tran_low_t *coeff,
+                               int diff_stride, TxfmParam *txfm_param) {
   const PRIMARY_TX_TYPE primary_tx_type = txfm_param->primary_tx_type;
   const TX_SIZE tx_size = txfm_param->tx_size;
   const Txfm2dSize *size = &txfm_2d_size[tx_size];

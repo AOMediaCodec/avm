@@ -531,18 +531,18 @@ static const uint8_t kGolombExp0Bits[256] = {
 };
 // clang-format on
 
-#define DEFINE_LOAD_UNPACK_COST(name, CTX_DIM)                                 \
-  static AVM_FORCE_INLINE void name(                                           \
-      const uint16_t(*tbl)[CTX_DIM][TCQ_CTXS][2], int idx, int ctx0, int ctx1, \
-      int ctx2, int ctx3, uint32_t *out_0123, uint32_t *out_4567) {            \
-    uint32x2_t p02 = vdup_n_u32(0);                                            \
-    p02 = vld1_lane_u32((const uint32_t *)&tbl[idx][ctx0][0], p02, 0);         \
-    p02 = vld1_lane_u32((const uint32_t *)&tbl[idx][ctx1][0], p02, 1);         \
-    uint32x2_t p46 = vdup_n_u32(0);                                            \
-    p46 = vld1_lane_u32((const uint32_t *)&tbl[idx][ctx2][1], p46, 0);         \
-    p46 = vld1_lane_u32((const uint32_t *)&tbl[idx][ctx3][1], p46, 1);         \
-    vst1q_u32(out_0123, vmovl_u16(vreinterpret_u16_u32(p02)));                 \
-    vst1q_u32(out_4567, vmovl_u16(vreinterpret_u16_u32(p46)));                 \
+#define DEFINE_LOAD_UNPACK_COST(name, CTX_DIM)                                \
+  static AVM_FORCE_INLINE void name(                                          \
+      const uint16_t (*tbl)[CTX_DIM][TCQ_CTXS][2], int idx, int ctx0,         \
+      int ctx1, int ctx2, int ctx3, uint32_t *out_0123, uint32_t *out_4567) { \
+    uint32x2_t p02 = vdup_n_u32(0);                                           \
+    p02 = vld1_lane_u32((const uint32_t *)&tbl[idx][ctx0][0], p02, 0);        \
+    p02 = vld1_lane_u32((const uint32_t *)&tbl[idx][ctx1][0], p02, 1);        \
+    uint32x2_t p46 = vdup_n_u32(0);                                           \
+    p46 = vld1_lane_u32((const uint32_t *)&tbl[idx][ctx2][1], p46, 0);        \
+    p46 = vld1_lane_u32((const uint32_t *)&tbl[idx][ctx3][1], p46, 1);        \
+    vst1q_u32(out_0123, vmovl_u16(vreinterpret_u16_u32(p02)));                \
+    vst1q_u32(out_4567, vmovl_u16(vreinterpret_u16_u32(p46)));                \
   }
 
 DEFINE_LOAD_UNPACK_COST(load_unpack_lf_base_cost, LF_SIG_COEF_CONTEXTS)
@@ -558,8 +558,8 @@ static AVM_FORCE_INLINE void get_rate_dist_def_luma_q1_neon_impl(
     const struct tcq_param_t *p, const struct tcq_coeff_ctx_t *coeff_ctx,
     int diag_ctx, int eob_rate, int try_eob, struct tcq_rate_t *rd) {
   const LV_MAP_COEFF_COST *txb_costs = p->txb_costs;
-  const int32_t(*cost_zero)[SIG_COEF_CONTEXTS] = txb_costs->base_cost_zero;
-  const uint16_t(*cost_low_tbl)[SIG_COEF_CONTEXTS][TCQ_CTXS][2] =
+  const int32_t (*cost_zero)[SIG_COEF_CONTEXTS] = txb_costs->base_cost_zero;
+  const uint16_t (*cost_low_tbl)[SIG_COEF_CONTEXTS][TCQ_CTXS][2] =
       txb_costs->base_cost_low_tbl;
   int base_diag_ctx = get_base_diag_ctx(diag_ctx);
 
@@ -579,7 +579,7 @@ static AVM_FORCE_INLINE void get_rate_dist_def_luma_q1_neon_impl(
   }
 
   if (try_eob) {
-    const uint16_t(*cost_eob_tbl)[SIG_COEF_CONTEXTS_EOB][2] =
+    const uint16_t (*cost_eob_tbl)[SIG_COEF_CONTEXTS_EOB][2] =
         txb_costs->base_eob_cost_tbl;
     int eob_ctx = coeff_ctx->coef_eob;
     rd->rate_eob[1] = (int32_t)cost_eob_tbl[idx][eob_ctx][1] + eob_rate;
@@ -837,10 +837,10 @@ static AVM_FORCE_INLINE void get_rate_dist_def_luma_neon_impl(
     const struct tcq_coeff_ctx_t *coeff_ctx, int diag_ctx, int eob_rate,
     int try_eob, struct tcq_rate_t *rd) {
   const LV_MAP_COEFF_COST *txb_costs = p->txb_costs;
-  const int32_t(*cost_zero)[SIG_COEF_CONTEXTS] = txb_costs->base_cost_zero;
-  const uint16_t(*cost_low_tbl)[SIG_COEF_CONTEXTS][TCQ_CTXS][2] =
+  const int32_t (*cost_zero)[SIG_COEF_CONTEXTS] = txb_costs->base_cost_zero;
+  const uint16_t (*cost_low_tbl)[SIG_COEF_CONTEXTS][TCQ_CTXS][2] =
       txb_costs->base_cost_low_tbl;
-  const uint16_t(*cost_mid_tbl)[LEVEL_CONTEXTS][TCQ_CTXS][2] =
+  const uint16_t (*cost_mid_tbl)[LEVEL_CONTEXTS][TCQ_CTXS][2] =
       txb_costs->mid_cost_tbl;
   const tran_low_t *absLevel = pq->absLevel;
   int base_diag_ctx = get_base_diag_ctx(diag_ctx);
@@ -865,7 +865,7 @@ static AVM_FORCE_INLINE void get_rate_dist_def_luma_neon_impl(
 
   int32x2_t rate_eob = vdup_n_s32(0);
   if (try_eob) {
-    const uint16_t(*cost_eob_tbl)[SIG_COEF_CONTEXTS_EOB][2] =
+    const uint16_t (*cost_eob_tbl)[SIG_COEF_CONTEXTS_EOB][2] =
         txb_costs->base_eob_cost_tbl;
     int eob_ctx = coeff_ctx->coef_eob;
     uint32_t eob_packed;
@@ -990,9 +990,9 @@ static AVM_FORCE_INLINE void get_rate_dist_lf_luma_q1_neon_impl(
     int blk_pos, int diag_ctx, int eob_rate, int coeff_sign, int try_eob,
     struct tcq_rate_t *rd) {
   const LV_MAP_COEFF_COST *txb_costs = p->txb_costs;
-  const uint16_t(*cost_zero)[LF_SIG_COEF_CONTEXTS] =
+  const uint16_t (*cost_zero)[LF_SIG_COEF_CONTEXTS] =
       txb_costs->base_lf_cost_zero;
-  const uint16_t(*cost_low_tbl)[LF_SIG_COEF_CONTEXTS][TCQ_CTXS][2] =
+  const uint16_t (*cost_low_tbl)[LF_SIG_COEF_CONTEXTS][TCQ_CTXS][2] =
       txb_costs->base_lf_cost_low_tbl;
   int dc_sign_ctx = p->dc_sign_ctx;
   int base_diag_ctx = get_base_diag_ctx(diag_ctx);
@@ -1030,7 +1030,7 @@ static AVM_FORCE_INLINE void get_rate_dist_lf_luma_q1_neon_impl(
   }
 
   if (try_eob) {
-    const uint16_t(*cost_eob_tbl)[SIG_COEF_CONTEXTS_EOB][2] =
+    const uint16_t (*cost_eob_tbl)[SIG_COEF_CONTEXTS_EOB][2] =
         txb_costs->base_lf_eob_cost_tbl;
     int eob_ctx = coeff_ctx->coef_eob;
     rd->rate_eob[1] = (int32_t)cost_eob_tbl[idx][eob_ctx][1] + eob_rate;
@@ -1048,11 +1048,11 @@ static AVM_FORCE_INLINE void get_rate_dist_lf_luma_neon_impl(
     const struct tcq_coeff_ctx_t *coeff_ctx, int blk_pos, int diag_ctx,
     int eob_rate, int coeff_sign, int try_eob, struct tcq_rate_t *rd) {
   const LV_MAP_COEFF_COST *txb_costs = p->txb_costs;
-  const uint16_t(*cost_zero)[LF_SIG_COEF_CONTEXTS] =
+  const uint16_t (*cost_zero)[LF_SIG_COEF_CONTEXTS] =
       txb_costs->base_lf_cost_zero;
-  const uint16_t(*cost_low_tbl)[LF_SIG_COEF_CONTEXTS][TCQ_CTXS][2] =
+  const uint16_t (*cost_low_tbl)[LF_SIG_COEF_CONTEXTS][TCQ_CTXS][2] =
       txb_costs->base_lf_cost_low_tbl;
-  const uint16_t(*cost_mid_tbl)[LF_LEVEL_CONTEXTS][TCQ_CTXS][2] =
+  const uint16_t (*cost_mid_tbl)[LF_LEVEL_CONTEXTS][TCQ_CTXS][2] =
       txb_costs->mid_lf_cost_tbl;
   const tran_low_t *absLevel = pq->absLevel;
   int dc_sign_ctx = p->dc_sign_ctx;
@@ -1080,7 +1080,7 @@ static AVM_FORCE_INLINE void get_rate_dist_lf_luma_neon_impl(
 
   int32x2_t rate_eob = vdup_n_s32(0);
   if (try_eob) {
-    const uint16_t(*cost_eob_tbl)[SIG_COEF_CONTEXTS_EOB][2] =
+    const uint16_t (*cost_eob_tbl)[SIG_COEF_CONTEXTS_EOB][2] =
         txb_costs->base_lf_eob_cost_tbl;
     int eob_ctx = coeff_ctx->coef_eob;
     uint32_t eob_packed;
@@ -1309,7 +1309,7 @@ void av2_trellis_loop_diagonal_st8_neon(const struct tcq_param_t *p,
 #if AVM_ARCH_AARCH64
   uint64_t q1_eob_rates = 0;
   if (try_eob) {
-    const uint16_t(*eob_tbl)[2] = p->txb_costs->base_eob_cost_tbl[0];
+    const uint16_t (*eob_tbl)[2] = p->txb_costs->base_eob_cost_tbl[0];
     q1_eob_rates = ((uint64_t)eob_tbl[1][1] << 16) |
                    ((uint64_t)eob_tbl[2][1] << 32) |
                    ((uint64_t)eob_tbl[3][1] << 48);
@@ -1423,7 +1423,7 @@ void av2_trellis_loop_diagonal_st8_neon(const struct tcq_param_t *p,
 #if AVM_ARCH_AARCH64
   uint64_t q1_lf_eob_rates = 0;
   if (try_eob) {
-    const uint16_t(*lf_eob_tbl)[2] = p->txb_costs->base_lf_eob_cost_tbl[0];
+    const uint16_t (*lf_eob_tbl)[2] = p->txb_costs->base_lf_eob_cost_tbl[0];
     q1_lf_eob_rates =
         (uint64_t)lf_eob_tbl[0][1] | ((uint64_t)lf_eob_tbl[1][1] << 16) |
         ((uint64_t)lf_eob_tbl[2][1] << 32) | ((uint64_t)lf_eob_tbl[3][1] << 48);

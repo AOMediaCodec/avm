@@ -809,7 +809,7 @@ tcq_dc_rate_zero(const LV_MAP_COEFF_COST *txb_costs, int base_diag_ctx,
                  const tcq_coeff_ctx_t *coeff_ctx, tcq_rate_t *rd) {
   // The 16-byte loads below read contexts base_diag_ctx to base_diag_ctx + 15.
   assert(base_diag_ctx >= 0 && base_diag_ctx + 16 <= LF_SIG_COEF_CONTEXTS);
-  const uint16_t(*cost_zero)[LF_SIG_COEF_CONTEXTS] =
+  const uint16_t (*cost_zero)[LF_SIG_COEF_CONTEXTS] =
       txb_costs->base_lf_cost_zero;
   const __m256i shuf = _mm256_lddqu_si256((const __m256i *)kDcZeroShuf[0]);
   const __m256i cost_dq0 = _mm256_permute4x64_epi64(

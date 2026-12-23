@@ -1448,7 +1448,7 @@ void av2_initialize_rd_consts(AV2_COMP *cpi) {
       rd->cost_init_mask |= req_coeff_mask;
     } else if (cpi->oxcf.cost_upd_freq.coeff != COST_UPD_OFF) {
       rd->cost_init_mask &=
-          (uint8_t) ~(RD_COST_INIT_COEFF_Y | RD_COST_INIT_COEFF_UV);
+          (uint8_t)~(RD_COST_INIT_COEFF_Y | RD_COST_INIT_COEFF_UV);
     }
 
     uint8_t req_mode_mask = RD_COST_INIT_MODE;
@@ -1464,8 +1464,8 @@ void av2_initialize_rd_consts(AV2_COMP *cpi) {
       rd->cost_init_mask |= req_mode_mask;
     } else if (cpi->oxcf.cost_upd_freq.mode != COST_UPD_OFF) {
       rd->cost_init_mask &=
-          (uint8_t) ~(RD_COST_INIT_MODE | RD_COST_INIT_INTER_MODE |
-                      RD_COST_INIT_REDUCED_TX_MODE);
+          (uint8_t)~(RD_COST_INIT_MODE | RD_COST_INIT_INTER_MODE |
+                     RD_COST_INIT_REDUCED_TX_MODE);
     }
 
     if (cm->features.allow_intrabc) {

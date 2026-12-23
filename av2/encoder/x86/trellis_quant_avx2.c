@@ -142,7 +142,7 @@ void av2_calc_block_eob_rate_avx2(struct macroblock *x, int plane,
       &coeff_costs->eob_costs[eob_multi_size][plane_type];
 
   const int *tbl_eob_cost = txb_eob_costs->eob_cost[is_inter];
-  const int(*tbl_eob_extra)[2] = txb_costs->eob_extra_cost;
+  const int (*tbl_eob_extra)[2] = txb_costs->eob_extra_cost;
 
   static const int8_t kShuf[4][32] = {
     { -1, -1, -1, -1, 0, 1, 4, 5, 8, 9, 8, 9, 12, 13, 12, 13,

@@ -1302,16 +1302,16 @@ static AVM_INLINE int get_filter_set_index(int base_qindex, int qindex_offset) {
     return 3;
 }
 
-static AVM_INLINE const int16_t (
-    *get_filter_set(int filter_set_index))[NUM_PC_WIENER_TAPS_LUMA] {
-  switch (filter_set_index) {
-    case 0: return pcwiener_filters_luma_0;
-    case 1: return pcwiener_filters_luma_1;
-    case 2: return pcwiener_filters_luma_2;
-    case 3: return pcwiener_filters_luma_3;
-    default: assert(0); return pcwiener_filters_luma_0;
-  }
-}
+static AVM_INLINE const int16_t (*get_filter_set(int filter_set_index))
+    [NUM_PC_WIENER_TAPS_LUMA] {
+      switch (filter_set_index) {
+        case 0: return pcwiener_filters_luma_0;
+        case 1: return pcwiener_filters_luma_1;
+        case 2: return pcwiener_filters_luma_2;
+        case 3: return pcwiener_filters_luma_3;
+        default: assert(0); return pcwiener_filters_luma_0;
+      }
+    }
 
 static AVM_INLINE const uint8_t *get_filter_selector(int filter_set_index) {
   assert(NUM_PC_WIENER_FILTERS == 64);

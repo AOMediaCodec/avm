@@ -1009,7 +1009,7 @@ void av2_convolve_symmetric_highbd_neon(const uint16_t *dgd, int stride,
   if (LIKELY(block_row_end - block_row_begin == 4 &&
              block_col_end - block_col_begin == 4)) {
     const int num_pixels = filter_config->num_pixels;
-    const int(*const config)[3] = filter_config->config;
+    const int (*const config)[3] = filter_config->config;
     if (num_pixels == 33 && config == wienerns_simd_large_config_y) {
       if (vget_lane_u64(vreinterpret_u64_s16(vld1_s16(filter + 12)), 0) == 0) {
         convolve_symmetric_highbd_13tap_4xh_neon(
@@ -1521,7 +1521,7 @@ void av2_convolve_symmetric_blk8x8_highbd_neon(
   if (LIKELY(block_row_end - block_row_begin == 8 &&
              block_col_end - block_col_begin == 8)) {
     const int num_pixels = filter_config->num_pixels;
-    const int(*const config)[3] = filter_config->config;
+    const int (*const config)[3] = filter_config->config;
     if (num_pixels == 25 && config == wienerns_simd_config_y) {
       convolve_symmetric_highbd_13tap_8xh_neon(
           dgd, stride, filter, filter[12], filter_config->prec_bits, dst,

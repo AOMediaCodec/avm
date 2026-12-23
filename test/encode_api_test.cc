@@ -118,6 +118,7 @@ TEST(EncodeAPI, AvmIssue717Width2) {
   constexpr unsigned int kHeight = 34;
   constexpr unsigned int kChromaWidth = kWidth / 2;
   constexpr unsigned int kChromaHeight = kHeight / 2;
+  // clang-format off
   uint16_t buf[kWidth * kHeight + 2 * kChromaWidth * kChromaHeight] = {
     // Y plane:
     0, 30, 30, 60, 60, 90, 90, 120,          //
@@ -138,6 +139,7 @@ TEST(EncodeAPI, AvmIssue717Width2) {
     511, 575, 639, 703, 767, 831, 895, 959,  //
     1023,                                    //
   };
+  // clang-format on
   avm_image_t img;
   EXPECT_EQ(&img, avm_img_wrap(&img, AVM_IMG_FMT_I42016, kWidth, kHeight, 1,
                                reinterpret_cast<uint8_t *>(buf)));
@@ -191,6 +193,7 @@ TEST(EncodeAPI, AvmIssue717Width4) {
   constexpr unsigned int kHeight = 34;
   constexpr unsigned int kChromaWidth = kWidth / 2;
   constexpr unsigned int kChromaHeight = kHeight / 2;
+  // clang-format off
   uint16_t buf[kWidth * kHeight + 2 * kChromaWidth * kChromaHeight] = {
     // Y plane:
     0, 28, 56, 85, 28, 56, 85, 113,           //
@@ -223,6 +226,7 @@ TEST(EncodeAPI, AvmIssue717Width4) {
     722, 782, 782, 842, 842, 902, 902, 962,  //
     962, 1023,                               //
   };
+  // clang-format on
   avm_image_t img;
   EXPECT_EQ(&img, avm_img_wrap(&img, AVM_IMG_FMT_I42016, kWidth, kHeight, 1,
                                reinterpret_cast<uint8_t *>(buf)));

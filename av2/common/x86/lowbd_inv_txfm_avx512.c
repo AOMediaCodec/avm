@@ -379,7 +379,7 @@ static void inv_txfm_dct2_size32_lowbd_avx512(const int *src, int *dst,
     const __m512i s29_31 = pack_pair(s[29], s[31], mask_lo16);
     NO_UNROLL
     for (k = 0; k < 16; k++) {
-      const int32_t(*const w)[16] = tx_pair_dct2_size32_odd;
+      const int32_t (*const w)[16] = tx_pair_dct2_size32_odd;
       const __m512i r0 =
           _mm512_add_epi32(_mm512_madd_epi16(s1_3, _mm512_set1_epi32(w[0][k])),
                            _mm512_madd_epi16(s5_7, _mm512_set1_epi32(w[1][k])));

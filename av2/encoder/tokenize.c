@@ -36,11 +36,11 @@
 static int cost_color_map_fast(const Av2ColorMapParam *param, int direction,
                                int max_rate) {
   const uint8_t *const color_map = param->color_map;
-  const int(*const row_cost)[3] = *param->identity_row_cost;
+  const int (*const row_cost)[3] = *param->identity_row_cost;
   const int num_colors = param->n_colors;
   assert(num_colors >= PALETTE_MIN_SIZE && num_colors <= PALETTE_MAX_SIZE);
   const int palette_size_idx = num_colors - PALETTE_MIN_SIZE;
-  const int(*const c_cost)[PALETTE_COLORS] =
+  const int (*const c_cost)[PALETTE_COLORS] =
       (*param->color_cost)[palette_size_idx];
   const int stride = param->plane_width;
   const int rows = param->rows;

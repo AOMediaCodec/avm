@@ -33,8 +33,8 @@ jobs:
       - name: Select container registry
         id: select-image
         run: |
-          IMAGE_REPO="aomediacodec/aom-testing/ubuntu2404"
-          IMAGE_TAG="20260116205104"
+          IMAGE_REPO="aomediacodec/aom-testing/ubuntu2604"
+          IMAGE_TAG="20261223221117"
           PRIMARY_REGISTRY="docker-registry-internal.aom-infra.org"
           BACKUP_REGISTRY="registry.gitlab.com"
           MANIFEST_URL="https://${PRIMARY_REGISTRY}/v2/${IMAGE_REPO}/manifests/${IMAGE_TAG}"
