@@ -557,6 +557,34 @@ int64_t av2_interpolation_filter_search(
     }
   }
 
+  // Inter candidate funnel (interp_filter_model_rd_pct): keep the default
+  // filter, without searching the others, when the default-filter luma model
+  // RD (plus the mode rate) is far above the best one of the block.
+  const int ifs_pct =
+      xd->lossless[mbmi->segment_id]
+          ? 0
+          : cpi->sf.inter_sf.inter_cand_funnel.interp_filter_model_rd_pct;
+  if (ifs_pct > 0) {
+    const int64_t cand_rd = *rd + RDCOST(x->rdmult, args->cand_mode_rate, 0);
+    const int64_t best_rd = args->best_cand_model_rd;
+    if (cand_rd < best_rd) args->best_cand_model_rd = cand_rd;
+    if (!args->cand_funnel_exempt &&
+        model_rd_exceeds_best(cand_rd, best_rd, ifs_pct)) {
+      // Record the default-filter result so that later identical candidates
+      // hit the stats cache instead of rebuilding the prediction.
+      if (cpi->sf.interp_sf.use_interp_filter) {
+        const int idx = args->interp_filter_stats_idx;
+        args->interp_filter_stats_idx = save_interp_filter_search_stat(
+            mbmi, *rd, x->pred_sse[ref_frame], args->interp_filter_stats, idx);
+        if (args->interp_filter_stats_idx > idx) {
+          args->last_saved_interp_stats_idx = idx;
+          args->last_saved_interp_cand = interp_stats_cand(mbmi);
+        }
+      }
+      return 0;
+    }
+  }
+
   x->recalc_luma_mc_data = 0;
   // skip_flag=xx (in binary form)
   // Setting 0th flag corresonds to skipping luma MC and setting 1st bt
@@ -587,6 +615,10 @@ int64_t av2_interpolation_filter_search(
                                   AVM_PLANE_Y, AVM_PLANE_Y, x->tip_unit_hooks);
   }
   x->pred_sse[ref_frame] = (unsigned int)(rd_stats_luma.sse >> 4);
+  if (ifs_pct > 0) {
+    const int64_t cand_rd = *rd + RDCOST(x->rdmult, args->cand_mode_rate, 0);
+    if (cand_rd < args->best_cand_model_rd) args->best_cand_model_rd = cand_rd;
+  }
 
   // save search results
   if (cpi->sf.interp_sf.use_interp_filter) {

@@ -1135,6 +1135,19 @@ static void set_good_speed_features_framesize_independent(
     const int pyr = cm->current_frame.pyramid_level;
     const int boost_or_pyr2 = frame_is_intra_only(cm) || boosted || pyr <= 2;
 
+    // Rank inter candidates by a cheap luma model RD and run the costly
+    // stages only for the competitive ones. Speed 7 only: the speed 8 preset
+    // already prunes the same candidates (inter_cand_gate levels 4-5, OPFL
+    // off, dry/wet candidate caps), so the funnel saves little time there for
+    // its loss.
+    if (speed == 7) {
+      sf->inter_sf.inter_cand_funnel.motion_mode_model_rd_pct = 10;
+      sf->inter_sf.inter_cand_funnel.group_gate = true;
+      sf->inter_sf.inter_cand_funnel.comp_avg_model_rd_pct = 10;
+      sf->inter_sf.inter_cand_funnel.interp_filter_model_rd_pct = 20;
+      sf->inter_sf.inter_cand_funnel.cand_model_rd_pct = 30;
+    }
+
     if (!is_scc_any) {
       sf->inter_sf.prune_warp_extend_sse_pct = 80;
     }
@@ -1748,6 +1761,7 @@ static AVM_INLINE void init_flexmv_sf(
 }
 
 static AVM_INLINE void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
+  av2_zero(inter_sf->inter_cand_funnel);
   inter_sf->enable_six_param_warp_in_winner_mode = 0;
   inter_sf->enable_six_param_warp_in_winner_mode_by_tid = 0;
   inter_sf->enable_four_param_warp_in_winner_mode = 0;

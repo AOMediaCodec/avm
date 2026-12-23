@@ -510,6 +510,21 @@ unsigned int av2_high_get_sby_perpixel_variance(const struct AV2_COMP *cpi,
                                                 const struct buf_2d *ref,
                                                 BLOCK_SIZE bs, int bd);
 
+/*!\brief Inter candidate funnel test against the best model RD so far.
+ *
+ * \param[in] model_rd       Model RD of the current candidate.
+ * \param[in] best_model_rd  Best model RD so far, or INT64_MAX if none yet.
+ * \param[in] pct            Allowed margin in percent of best_model_rd.
+ *
+ * \return 1 if model_rd is more than pct percent above best_model_rd, 0 if
+ * it is not or if no best is known yet.
+ */
+static INLINE int model_rd_exceeds_best(int64_t model_rd, int64_t best_model_rd,
+                                        int pct) {
+  return best_model_rd != INT64_MAX &&
+         model_rd - best_model_rd > best_model_rd / 100 * pct;
+}
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif
