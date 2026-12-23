@@ -18,12 +18,8 @@ jobs:
 
   style-checks:
     name: Style Checks
-    needs:
-      - vars
-    timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
-    runs-on: ${{ needs.vars.outputs.runner }}
-    container:
-      image: ${{ needs.vars.outputs.container-image }}
+    timeout-minutes: 90
+    runs-on: ubuntu-26.04
     env:
       DIFF_REF: ${{ github.event.pull_request.base.sha }}
     steps:
@@ -36,12 +32,17 @@ jobs:
 
       - name: Run clang-format
         run: |
-          echo "lang-format version: $(clang-format --version)"
+          command -v clang-format-21 >/dev/null || (
+            sudo rm -f /etc/apt/sources.list.d/microsoft* &&
+            sudo apt-get update -o Acquire::Retries=3 &&
+            sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 clang-format-21
+          )
+          echo "clang-format version: $(clang-format-21 --version)"
 
           # Run clang-format check.
           for f in $(git diff --diff-filter=ACMR --name-only ${DIFF_REF} '*.[hc]pp' '*.cc' '*.[ch]' | grep -v third_party); do
             exit_code=0
-            clang-format -i --style=file $f -n -Werror || exit_code=$?
+            clang-format-21 -i --style=file $f -n -Werror || exit_code=$?
             if [ ${exit_code} -ne 0 ]; then
               echo -e "\e[31mPlease format your code by following instructions here:\e[0m"
               echo -e "\e[31mhttps://github.com/AOMediaCodec/avm/wiki/Reproducing-CI-Test-Failures-Locally#style-check\e[0m"
@@ -51,12 +52,23 @@ jobs:
 
       - name: Run cmake-format
         run: |
+          cmake_files=$(git diff --diff-filter=ACMR --name-only ${DIFF_REF} '*.cmake' 'CMakeLists.txt' | grep -v third_party || true)
+          if [ -z "${cmake_files}" ]; then
+            echo "No CMake files changed; skipping cmake-format."
+            exit 0
+          fi
+
+          command -v cmake-format >/dev/null || (
+            sudo rm -f /etc/apt/sources.list.d/microsoft* &&
+            sudo apt-get update -o Acquire::Retries=3 &&
+            sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 cmake-format
+          )
           echo "cmake-format version: $(cmake-format --version)"
 
           # Run cmake-format check.
-          for f in $(git diff --diff-filter=ACMR --name-only ${DIFF_REF} '*.cmake' 'CMakeLists.txt' | grep -v third_party); do
+          for f in ${cmake_files}; do
             exit_code=0
-            cmake-format --check $f || exit_code=$?
+            cmake-format --check "$f" || exit_code=$?
             if [ ${exit_code} -ne 0 ]; then
               echo -e "\e[31mPlease format your code by following instructions here:\e[0m"
               echo -e "\e[31mhttps://github.com/AOMediaCodec/avm/wiki/Reproducing-CI-Test-Failures-Locally#style-check\e[0m"
@@ -365,12 +377,8 @@ jobs:
   build-sanitizer-address:
     name: Build Linux Sanitizer (address)
     uses: ./.github/workflows/sanitizer-build-job-reusable.yaml
-    needs:
-      - vars
     with:
       avm-sanitizer-type: address
-      runner: '["${{ needs.vars.outputs.runner }}"]'
-      container-image: ${{ needs.vars.outputs.container-image }}
 
   test-sanitizer-address:
     name: Linux Sanitizer Test (address)
@@ -388,12 +396,8 @@ jobs:
   build-sanitizer-integer:
     name: Build Linux Sanitizer (integer)
     uses: ./.github/workflows/sanitizer-build-job-reusable.yaml
-    needs:
-      - vars
     with:
       avm-sanitizer-type: integer
-      runner: '["${{ needs.vars.outputs.runner }}"]'
-      container-image: ${{ needs.vars.outputs.container-image }}
 
   test-sanitizer-integer:
     name: Linux Sanitizer Test (integer)
@@ -411,12 +415,8 @@ jobs:
   build-sanitizer-thread:
     name: Build Linux Sanitizer (thread)
     uses: ./.github/workflows/sanitizer-build-job-reusable.yaml
-    needs:
-      - vars
     with:
       avm-sanitizer-type: thread
-      runner: '["${{ needs.vars.outputs.runner }}"]'
-      container-image: ${{ needs.vars.outputs.container-image }}
 
   test-sanitizer-thread:
     name: Linux Sanitizer Test (thread)
@@ -434,12 +434,8 @@ jobs:
   build-sanitizer-undefined:
     name: Build Linux Sanitizer (undefined)
     uses: ./.github/workflows/sanitizer-build-job-reusable.yaml
-    needs:
-      - vars
     with:
       avm-sanitizer-type: undefined
-      runner: '["${{ needs.vars.outputs.runner }}"]'
-      container-image: ${{ needs.vars.outputs.container-image }}
 
   test-sanitizer-undefined:
     name: Linux Sanitizer Test (undefined)
