@@ -62,6 +62,18 @@ typedef struct {
   uint8_t ref_mv_idx;
 } NonRdInterCandidate;
 
+// Subset of MB_MODE_INFO fields that vary across inter candidates in
+// av2_nonrd_pick_inter_mode_sb(). Tracking only these fields avoids copying the
+// full MB_MODE_INFO struct on every improving candidate.
+typedef struct {
+  PREDICTION_MODE mode;
+  MV_REFERENCE_FRAME ref_frame[2];
+  int ref_mv_idx0;
+  int_mv mv[2];
+  int interp_fltr;
+  uint8_t refinemv_flag;
+} BestInterMbmiNonRd;
+
 static const PREDICTION_MODE kIntraModesNonRd[] = { DC_PRED, V_PRED, H_PRED,
                                                     SMOOTH_PRED };
 #define NUM_INTRA_MODES_NONRD \
@@ -295,7 +307,7 @@ static void save_best_mode_context(const AV2_COMMON *cm, MACROBLOCK *x,
   const int num_planes = av2_num_planes(cm);
 
   *best_rdc = *this_rdc;
-  *best_mbmi = *xd->mi[0];
+  if (best_mbmi != xd->mi[0]) *best_mbmi = *xd->mi[0];
   *best_skip = this_skip;
 
   for (int i = 0; i < num_planes; ++i) {
@@ -327,7 +339,7 @@ static void restore_winning_mode_context(
   MB_MODE_INFO *const mbmi = xd->mi[0];
   const int num_planes = av2_num_planes(cm);
 
-  *mbmi = *best_mbmi;
+  if (mbmi != best_mbmi) *mbmi = *best_mbmi;
   for (int i = 0; i < num_planes; ++i) {
     const int num_blk_plane =
         (i == AVM_PLANE_Y) ? ctx->num_4x4_blk : ctx->num_4x4_blk_chroma;
@@ -1324,7 +1336,7 @@ static unsigned int estimate_ref_frame_costs_nonrd(
   return base_cost;
 }
 
-static void estimate_comp_ref_frame_costs_nonrd(
+static AVM_NOINLINE void estimate_comp_ref_frame_costs_nonrd(
     const AV2_COMMON *cm, const ModeCosts *mode_costs, unsigned int base_cost,
     const avm_cdf_prob ref_ctx[INTER_REFS_PER_FRAME], MV_REFERENCE_FRAME rf0,
     unsigned int ref_costs_comp[MAX_COMPOUND_REF_INDEX]) {
@@ -2263,7 +2275,7 @@ static int finalize_inter_rd_nonrd(
 // Shared non-RD evaluator for directional/smooth/DC intra modes (plus intra FSC
 // when enabled), used on both intra frames (av2_nonrd_pick_intra_mode) and
 // inter frames (estimate_intra_mode_nonrd).
-static void evaluate_intra_modes_nonrd(
+static AVM_NOINLINE void evaluate_intra_modes_nonrd(
     const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize, bool is_intra_frame,
     unsigned int ref_cost_intra, int no_skip_mode_cost, int intra_cost_penalty,
     RD_STATS *best_rdc, MB_MODE_INFO *best_mbmi, int *best_skip,
@@ -2558,11 +2570,10 @@ static void evaluate_intra_modes_nonrd(
 // Evaluates Chroma-from-Luma (UV_CFL_PRED) on the single winning non-RD luma
 // intra mode using both neighbor-derived scaling (CFL_DERIVED_ALPHA) and
 // closed-form least-squares explicit alphas (CFL_EXPLICIT).
-static void search_cfl_uv_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
-                                BLOCK_SIZE bsize, int best_y_rate,
-                                int64_t best_y_dist, int64_t best_y_sse,
-                                RD_STATS *best_rdc, MB_MODE_INFO *best_mbmi,
-                                int *best_skip, PICK_MODE_CONTEXT *ctx) {
+static AVM_NOINLINE void search_cfl_uv_nonrd(
+    const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize, int best_y_rate,
+    int64_t best_y_dist, int64_t best_y_sse, RD_STATS *best_rdc,
+    MB_MODE_INFO *best_mbmi, int *best_skip, PICK_MODE_CONTEXT *ctx) {
   const AV2_COMMON *const cm = &cpi->common;
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *const mbmi = xd->mi[0];
@@ -2765,16 +2776,24 @@ static void search_cfl_uv_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
   xd->cfl.dc_pred_is_cached[1] = 0;
 }
 
-static void estimate_intra_mode_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
-                                      BLOCK_SIZE bsize,
-                                      unsigned int ref_cost_intra,
-                                      int no_skip_mode_cost,
-                                      bool best_early_term, RD_STATS *best_rdc,
-                                      MB_MODE_INFO *best_mbmi, int *best_skip,
-                                      int best_skip_y, PICK_MODE_CONTEXT *ctx) {
+static AVM_INLINE void spill_best_mbmi_nonrd(const MB_MODE_INFO *mbmi,
+                                             MB_MODE_INFO *best_mbmi_buf,
+                                             MB_MODE_INFO **win_mbmi) {
+  if (*win_mbmi == mbmi) {
+    *best_mbmi_buf = *mbmi;
+    *win_mbmi = best_mbmi_buf;
+  }
+}
+
+static void estimate_intra_mode_nonrd(
+    const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
+    unsigned int ref_cost_intra, int no_skip_mode_cost, bool best_early_term,
+    RD_STATS *best_rdc, MB_MODE_INFO *best_mbmi_buf, MB_MODE_INFO **win_mbmi,
+    int *best_skip, int best_skip_y, PICK_MODE_CONTEXT *ctx) {
   const AV2_COMMON *const cm = &cpi->common;
   const MACROBLOCKD *const xd = &x->e_mbd;
   const MB_MODE_INFO *const mbmi = xd->mi[0];
+  const MB_MODE_INFO *const cur_best = *win_mbmi;
 
   if (mbmi->tree_type == SHARED_PART &&
       mbmi->region_type == MIXED_INTER_INTRA_REGION &&
@@ -2807,7 +2826,7 @@ static void estimate_intra_mode_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
   // relative to the active quantizer step size. Screen content uses a tighter
   // bound: a skipped block with visible error there usually means newly
   // uncovered content that intra can code better.
-  if (best_rdc->rdcost < INT64_MAX && is_inter_mode(best_mbmi->mode)) {
+  if (best_rdc->rdcost < INT64_MAX && is_inter_mode(cur_best->mode)) {
     const int64_t num_pels =
         (int64_t)block_size_wide[bsize] * block_size_high[bsize];
     const int64_t qstep_px =
@@ -2833,8 +2852,8 @@ static void estimate_intra_mode_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
   // Reduce the intra penalty on low-variance blocks when the winning inter mode
   // uses a secondary reference or large motion.
   if (x->source_variance < 50 && best_rdc->rdcost < INT64_MAX &&
-      (abs(best_mbmi->mv[0].as_mv.row) >= 32 ||
-       abs(best_mbmi->mv[0].as_mv.col) >= 32)) {
+      (abs(cur_best->mv[0].as_mv.row) >= 32 ||
+       abs(cur_best->mv[0].as_mv.col) >= 32)) {
     intra_cost_penalty >>= 2;
   }
 
@@ -2844,17 +2863,19 @@ static void estimate_intra_mode_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
     return;
   }
 
+  spill_best_mbmi_nonrd(mbmi, best_mbmi_buf, win_mbmi);
+
   int intra_y_rate = 0;
   int64_t intra_y_dist = 0;
   int64_t intra_y_sse = 0;
   const int64_t prev_best_rd = best_rdc->rdcost;
-  evaluate_intra_modes_nonrd(cpi, x, bsize, /*is_intra_frame=*/false,
-                             ref_cost_intra, no_skip_mode_cost,
-                             intra_cost_penalty, best_rdc, best_mbmi, best_skip,
-                             ctx, &intra_y_rate, &intra_y_dist, &intra_y_sse);
-  if (best_rdc->rdcost < prev_best_rd && !is_inter_mode(best_mbmi->mode)) {
+  evaluate_intra_modes_nonrd(
+      cpi, x, bsize, /*is_intra_frame=*/false, ref_cost_intra,
+      no_skip_mode_cost, intra_cost_penalty, best_rdc, best_mbmi_buf, best_skip,
+      ctx, &intra_y_rate, &intra_y_dist, &intra_y_sse);
+  if (best_rdc->rdcost < prev_best_rd && !is_inter_mode(best_mbmi_buf->mode)) {
     search_cfl_uv_nonrd(cpi, x, bsize, intra_y_rate, intra_y_dist, intra_y_sse,
-                        best_rdc, best_mbmi, best_skip, ctx);
+                        best_rdc, best_mbmi_buf, best_skip, ctx);
   }
 }
 
@@ -2862,11 +2883,10 @@ static void estimate_intra_mode_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
 // searches luma palettes via av2_rd_pick_palette_intra_sby() under
 // WINNER_MODE_EVAL while keeping chroma on UV_DC_PRED via block_uvrd_nonrd().
 // Returns true if palette won.
-static bool search_palette_luma_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
-                                      BLOCK_SIZE bsize, int extra_header_cost,
-                                      PICK_MODE_CONTEXT *ctx,
-                                      RD_STATS *best_rdc,
-                                      MB_MODE_INFO *best_mbmi, int *best_skip) {
+static AVM_NOINLINE bool search_palette_luma_nonrd(
+    const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize, int extra_header_cost,
+    PICK_MODE_CONTEXT *ctx, RD_STATS *best_rdc, MB_MODE_INFO *best_mbmi,
+    int *best_skip) {
   const AV2_COMMON *const cm = &cpi->common;
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *const mbmi = xd->mi[0];
@@ -2967,10 +2987,10 @@ static AVM_INLINE bool is_bv_valid_nonrd(
 // Self-contained non-RD IntraBC search completely decoupled from rdopt.c.
 // Supports both keyframe global+local IntraBC and inter-frame local IntraBC
 // using av2_block_yrd() + block_uvrd_nonrd().
-static bool search_intrabc_nonrd(const AV2_COMP *cpi, MACROBLOCK *x,
-                                 BLOCK_SIZE bsize, int skip_interintra_cost,
-                                 PICK_MODE_CONTEXT *ctx, RD_STATS *best_rdc,
-                                 MB_MODE_INFO *best_mbmi, int *best_skip) {
+static AVM_NOINLINE bool search_intrabc_nonrd(
+    const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
+    int skip_interintra_cost, PICK_MODE_CONTEXT *ctx, RD_STATS *best_rdc,
+    MB_MODE_INFO *best_mbmi, int *best_skip) {
   const AV2_COMMON *const cm = &cpi->common;
   const SPEED_FEATURES *const sf = &cpi->sf;
   MACROBLOCKD *const xd = &x->e_mbd;
@@ -3419,7 +3439,6 @@ void av2_nonrd_pick_intra_mode(AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_cost,
   RD_STATS best_rdc;
   av2_invalid_rd_stats(&best_rdc);
   MB_MODE_INFO best_mbmi;
-  av2_zero(best_mbmi);
   best_mbmi.mode = MODE_INVALID;
   int best_skip = 0;
 
@@ -3589,19 +3608,18 @@ void av2_nonrd_pick_inter_mode_sb_seg_skip(AV2_COMP *cpi,
   this_rdc.rdcost = RDCOST(x->rdmult, rate, 0);
 
   RD_STATS best_rdc;
-  MB_MODE_INFO best_mbmi;
   int best_skip = 1;
   save_best_mode_context(cm, x, ctx, &this_rdc, /*this_skip=*/1, &best_rdc,
-                         &best_mbmi, &best_skip);
-  restore_winning_mode_context(cm, x, bsize, ctx, rd_cost, &best_rdc,
-                               &best_mbmi, best_skip);
+                         mbmi, &best_skip);
+  restore_winning_mode_context(cm, x, bsize, ctx, rd_cost, &best_rdc, mbmi,
+                               best_skip);
 }
 
 // Fast path for stationary blocks where variance-based partitioning already
 // verified an exact zero-MV Y/U/V match against x->vbp_ref_frame: selects a
 // zero-MV single-reference mode (NEARMV or GLOBALMV) without running motion
 // search, interpolation filter search, or residual transforms.
-static bool try_exact_zeromv_skip_nonrd(
+static AVM_NOINLINE bool try_exact_zeromv_skip_nonrd(
     const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
     const unsigned int *ref_costs_single, const int *comp_inter_cost,
     bool reference_mode_select, int no_skip_mode_cost, TX_SIZE inter_tx_size,
@@ -3694,12 +3712,11 @@ static bool try_exact_zeromv_skip_nonrd(
   assert(is_skippable == 1);
 
   RD_STATS best_rdc;
-  MB_MODE_INFO best_mbmi;
   int best_skip = 1;
-  save_best_mode_context(cm, x, ctx, &this_rdc, is_skippable, &best_rdc,
-                         &best_mbmi, &best_skip);
-  restore_winning_mode_context(cm, x, bsize, ctx, rd_cost, &best_rdc,
-                               &best_mbmi, best_skip);
+  save_best_mode_context(cm, x, ctx, &this_rdc, is_skippable, &best_rdc, mbmi,
+                         &best_skip);
+  restore_winning_mode_context(cm, x, bsize, ctx, rd_cost, &best_rdc, mbmi,
+                               best_skip);
   return true;
 }
 
@@ -3707,7 +3724,7 @@ static bool try_exact_zeromv_skip_nonrd(
 // an 8x8 chroma area whose prediction SSE exceeds the non-RD chroma threshold.
 // Whole-block UV RD modeling can dilute localized chroma details and mark
 // blocks skippable; returning true lets the caller un-skip so the block splits.
-static bool has_nonskip_uv_subblk_nonrd(
+static AVM_NOINLINE bool has_nonskip_uv_subblk_nonrd(
     const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
     const MB_MODE_INFO *best_mbmi,
     const struct buf_2d yv12_mb[SINGLE_REF_FRAMES][MAX_MB_PLANE],
@@ -3735,7 +3752,7 @@ static bool has_nonskip_uv_subblk_nonrd(
 
   const MV_REFERENCE_FRAME win_rf0 = best_mbmi->ref_frame[0];
   MB_MODE_INFO *const mbmi = xd->mi[0];
-  *mbmi = *best_mbmi;
+  if (mbmi != best_mbmi) *mbmi = *best_mbmi;
   set_ref_ptrs(cm, xd, win_rf0, NONE_FRAME);
   for (int plane = AVM_PLANE_U; plane <= AVM_PLANE_V; ++plane) {
     xd->plane[plane].pre[0] = yv12_mb[win_rf0][plane];
@@ -4004,9 +4021,8 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
 
   RD_STATS best_rdc;
   av2_invalid_rd_stats(&best_rdc);
-  MB_MODE_INFO best_mbmi;
-  av2_zero(best_mbmi);
-  best_mbmi.mode = MODE_INVALID;
+  BestInterMbmiNonRd best_inter = { 0 };
+  best_inter.mode = MODE_INVALID;
   int best_skip = 0;
   int best_skip_y = 0;
   int best_rate_mode = 0;
@@ -4114,7 +4130,7 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
         !is_comp && this_mode == NEWMV && best_skip_y &&
         best_rdc.rdcost < INT64_MAX && best_rdc.dist <= skip_dist_thresh &&
         x->source_sad_level == kZeroSad && rf0 == active_refs[0] &&
-        best_mbmi.mv[0].as_int == 0) {
+        best_inter.mv[0].as_int == 0) {
       continue;
     }
 
@@ -4624,9 +4640,14 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
 
     if (this_rdc.rdcost < best_rdc.rdcost) {
       best_rdc = this_rdc;
-      best_mbmi = *mbmi;
-      best_mbmi.skip_txfm[0] = is_skippable;
-      best_mbmi.skip_txfm[1] = is_skippable;
+      best_inter.mode = mbmi->mode;
+      best_inter.ref_frame[0] = mbmi->ref_frame[0];
+      best_inter.ref_frame[1] = mbmi->ref_frame[1];
+      best_inter.ref_mv_idx0 = mbmi->ref_mv_idx[0];
+      best_inter.mv[0] = mbmi->mv[0];
+      best_inter.mv[1] = mbmi->mv[1];
+      best_inter.interp_fltr = mbmi->interp_fltr;
+      best_inter.refinemv_flag = mbmi->refinemv_flag;
       best_skip = is_skippable;
       best_skip_y = is_skippable_y;
       best_rate_mode = rate_mode;
@@ -4682,11 +4703,28 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
   pd->dst.buf = orig_dst_buf;
   pd->dst.stride = orig_dst_stride;
 
-  // Materialize TX partition, blk_skip, tx_type_map, and cctx_type_map once
-  // for the winning inter candidate (deferred out of the candidate loop).
-  if (best_mbmi.mode != MODE_INVALID) {
-    set_tx_partition_nonrd(xd, &best_mbmi, bsize, best_tx_partition,
-                           inter_tx_size);
+  // Materialize winning inter fields, TX partition, blk_skip, tx_type_map, and
+  // cctx_type_map once directly into *mbmi (deferred out of the candidate
+  // loop). best_mbmi_buf is only materialized lazily if intra/palette/IntraBC
+  // search will overwrite *mbmi.
+  MB_MODE_INFO best_mbmi_buf;
+  best_mbmi_buf.mode = MODE_INVALID;
+  MB_MODE_INFO *win_mbmi = &best_mbmi_buf;
+  if (best_inter.mode != MODE_INVALID) {
+    mbmi->mode = best_inter.mode;
+    mbmi->ref_frame[0] = best_inter.ref_frame[0];
+    mbmi->ref_frame[1] = best_inter.ref_frame[1];
+    mbmi->ref_mv_idx[0] = best_inter.ref_mv_idx0;
+    mbmi->ref_mv_idx[1] = 0;
+    mbmi->mv[0] = best_inter.mv[0];
+    mbmi->mv[1] = best_inter.mv[1];
+    mbmi->interp_fltr = best_inter.interp_fltr;
+    mbmi->refinemv_flag = best_inter.refinemv_flag;
+    mbmi->skip_mode = 0;
+    mbmi->skip_txfm[0] = best_skip;
+    mbmi->skip_txfm[1] = best_skip;
+    set_tx_partition_nonrd(xd, mbmi, bsize, best_tx_partition, inter_tx_size);
+    win_mbmi = mbmi;
     const TX_TYPE dct_tx_type = MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(DCT_DCT);
     const TX_TYPE win_tx_type =
         MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(best_tx_type_y);
@@ -4716,12 +4754,11 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
   // modes are compared on equal Y+UV footing.
   const bool check_nonskip_uv =
       !is_screen && sf->rt_sf.use_color_sensitivity_nonrd >= 2;
-  if (best_mbmi.mode != MODE_INVALID && is_inter_mode(best_mbmi.mode) &&
-      (best_skip == 1 || check_nonskip_uv) && best_unchecked_uv && !lossless) {
-    const MV_REFERENCE_FRAME win_rf0 = best_mbmi.ref_frame[0];
-    const MV_REFERENCE_FRAME win_rf1 = best_mbmi.ref_frame[1];
+  if (win_mbmi == mbmi && (best_skip == 1 || check_nonskip_uv) &&
+      best_unchecked_uv && !lossless) {
+    const MV_REFERENCE_FRAME win_rf0 = mbmi->ref_frame[0];
+    const MV_REFERENCE_FRAME win_rf1 = mbmi->ref_frame[1];
     const bool win_is_comp = (win_rf1 >= 0 && win_rf1 < INTER_REFS_PER_FRAME);
-    *mbmi = best_mbmi;
     set_ref_ptrs(cm, xd, win_rf0, win_rf1);
     for (int i = 0; i < num_planes; ++i) {
       xd->plane[i].pre[0] = yv12_mb[win_rf0][i];
@@ -4741,8 +4778,8 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
       best_rdc.rdcost = RDCOST(x->rdmult, best_rdc.rate, best_rdc.dist);
     } else if (!recheck_skip_uv) {
       best_skip = 0;
-      best_mbmi.skip_txfm[0] = 0;
-      best_mbmi.skip_txfm[1] = 0;
+      mbmi->skip_txfm[0] = 0;
+      mbmi->skip_txfm[1] = 0;
       for (int plane = AVM_PLANE_U; plane < num_planes; ++plane) {
         memset(ctx->blk_skip[plane], 0,
                sizeof(uint8_t) * ctx->num_4x4_blk_chroma);
@@ -4776,9 +4813,9 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
 
   // Evaluate intra modes in inter frame (including intra FSC when enabled).
   if (is_intra_mode_allowed) {
-    estimate_intra_mode_nonrd(cpi, x, bsize, intra_ref_frame_cost,
-                              no_skip_mode_cost, best_early_term, &best_rdc,
-                              &best_mbmi, &best_skip, best_skip_y, ctx);
+    estimate_intra_mode_nonrd(
+        cpi, x, bsize, intra_ref_frame_cost, no_skip_mode_cost, best_early_term,
+        &best_rdc, &best_mbmi_buf, &win_mbmi, &best_skip, best_skip_y, ctx);
   }
 
   // Evaluate luma Palette mode when enabled (pruned to <= 32x32 intra-winning
@@ -4787,19 +4824,20 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
       cpi->oxcf.tool_cfg.enable_palette &&
       av2_allow_palette(PLANE_TYPE_Y, cm->features.allow_screen_content_tools,
                         bsize) &&
-      !best_early_term && best_mbmi.mode != MODE_INVALID) {
+      !best_early_term && win_mbmi->mode != MODE_INVALID) {
     const bool try_palette_nonrd =
-        (!is_inter_mode(best_mbmi.mode) && block_size_wide[bsize] <= 32 &&
+        (!is_inter_mode(win_mbmi->mode) && block_size_wide[bsize] <= 32 &&
          block_size_high[bsize] <= 32) ||
         (is_screen && block_size_wide[bsize] <= 16 &&
          block_size_high[bsize] <= 16 && !best_skip_y &&
          x->source_sad_level > kZeroSad && x->source_variance > 200 &&
          best_rdc.sse > (num_pels * 1024));
     if (try_palette_nonrd) {
+      spill_best_mbmi_nonrd(mbmi, &best_mbmi_buf, &win_mbmi);
       const int palette_cost_header =
           (int)intra_ref_frame_cost + no_skip_mode_cost;
       (void)search_palette_luma_nonrd(cpi, x, bsize, palette_cost_header, ctx,
-                                      &best_rdc, &best_mbmi, &best_skip);
+                                      &best_rdc, &best_mbmi_buf, &best_skip);
     }
   }
 
@@ -4807,7 +4845,7 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
   // enable_intrabc_ext are active.
   if (is_intra_mode_allowed && !x->in_chroma_split_nonrd && !best_early_term &&
       !best_skip &&
-      (!is_inter_mode(best_mbmi.mode) || x->source_sad_level > kZeroSad) &&
+      (!is_inter_mode(win_mbmi->mode) || x->source_sad_level > kZeroSad) &&
       cpi->oxcf.kf_cfg.enable_intrabc && cpi->oxcf.kf_cfg.enable_intrabc_ext &&
       av2_allow_intrabc(cm, xd, bsize) && xd->tree_type != CHROMA_PART) {
     const unsigned int var_thresh = 50;
@@ -4817,27 +4855,28 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
          !(block_size_wide[bsize] <= 16 && block_size_high[bsize] <= 16 &&
            x->source_variance > var_thresh));
     if (!skip_intrabc) {
+      spill_best_mbmi_nonrd(mbmi, &best_mbmi_buf, &win_mbmi);
       const int skip_interintra_cost =
           (int)intra_ref_frame_cost + no_skip_mode_cost;
       (void)search_intrabc_nonrd(cpi, x, bsize, skip_interintra_cost, ctx,
-                                 &best_rdc, &best_mbmi, &best_skip);
+                                 &best_rdc, &best_mbmi_buf, &best_skip);
     }
   }
 
-  if (best_mbmi.mode == MODE_INVALID || best_rdc.rdcost >= INT64_MAX) {
+  if (win_mbmi->mode == MODE_INVALID || best_rdc.rdcost >= INT64_MAX) {
     av2_invalid_rd_stats(rd_cost);
     return;
   }
 
   bool unskipped_uv = false;
-  if (sf->rt_sf.split_for_chroma_detail && is_inter_mode(best_mbmi.mode) &&
+  if (sf->rt_sf.split_for_chroma_detail && is_inter_mode(win_mbmi->mode) &&
       best_skip == 1 && !lossless &&
-      has_nonskip_uv_subblk_nonrd(cpi, x, bsize, &best_mbmi, yv12_mb,
+      has_nonskip_uv_subblk_nonrd(cpi, x, bsize, win_mbmi, yv12_mb,
                                   (best_rdc.sse - best_y_sse) >> 4)) {
     unskipped_uv = true;
     best_skip = 0;
-    best_mbmi.skip_txfm[0] = 0;
-    best_mbmi.skip_txfm[1] = 0;
+    win_mbmi->skip_txfm[0] = 0;
+    win_mbmi->skip_txfm[1] = 0;
     for (int plane = AVM_PLANE_U; plane < num_planes; ++plane) {
       memset(ctx->blk_skip[plane], 0,
              sizeof(uint8_t) * ctx->num_4x4_blk_chroma);
@@ -4845,7 +4884,7 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
     best_rdc.skip_txfm = 0;
   }
 
-  if (is_inter_mode(best_mbmi.mode)) {
+  if (is_inter_mode(win_mbmi->mode)) {
     x->best_pred_sse_y = best_y_sse >> 4;
     if (unskipped_uv) {
       x->best_pred_sse_uv = NONRD_CHROMA_SSE_SPLIT_ALWAYS;
@@ -4854,20 +4893,18 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
     }
   }
 
-  restore_winning_mode_context(cm, x, bsize, ctx, rd_cost, &best_rdc,
-                               &best_mbmi, best_skip);
+  restore_winning_mode_context(cm, x, bsize, ctx, rd_cost, &best_rdc, win_mbmi,
+                               best_skip);
   const bool is_border_blk =
       ((xd->mi_col << MI_SIZE_LOG2) + bw_px > cm->width) ||
       ((xd->mi_row << MI_SIZE_LOG2) + bh_px > cm->height);
   const bool can_reuse_y =
       best_y_pred_buf != NULL && best_y_pred_buf != orig_dst_buf &&
-      !is_border_blk && is_inter_mode(best_mbmi.mode) &&
-      !best_mbmi.use_intrabc[0] && !best_mbmi.refinemv_flag &&
-      !opfl_allowed_cur_pred_mode(cm, xd, &best_mbmi) &&
-      !best_mbmi.bawp_flag[0] && !is_tip_ref_frame(best_mbmi.ref_frame[0]) &&
+      !is_border_blk && is_inter_mode(mbmi->mode) && !mbmi->use_intrabc[0] &&
+      !mbmi->refinemv_flag && !opfl_allowed_cur_pred_mode(cm, xd, mbmi) &&
+      !mbmi->bawp_flag[0] && !is_tip_ref_frame(mbmi->ref_frame[0]) &&
       !av2_is_scaled(xd->block_ref_scale_factors[0]) &&
-      (!has_second_ref(&best_mbmi) ||
-       !av2_is_scaled(xd->block_ref_scale_factors[1]));
+      (!has_second_ref(mbmi) || !av2_is_scaled(xd->block_ref_scale_factors[1]));
   if (can_reuse_y) {
     avm_highbd_convolve_copy(best_y_pred_buf, best_y_pred_stride, orig_dst_buf,
                              orig_dst_stride, bw_px, bh_px);
