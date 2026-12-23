@@ -1135,6 +1135,11 @@ static void set_good_speed_features_framesize_independent(
     const int pyr = cm->current_frame.pyramid_level;
     const int boost_or_pyr2 = frame_is_intra_only(cm) || boosted || pyr <= 2;
 
+    // Intra modes in inter frames: seed the top-N model RD list with DC_PRED
+    // and its DIP modes, and rank the CfL alphas with a model RD.
+    sf->intra_sf.seed_intra_model_rd = true;
+    sf->intra_sf.cfl_alpha_model_rank = true;
+
     if (!is_scc_any) {
       sf->inter_sf.prune_warp_extend_sse_pct = 80;
     }
@@ -1849,6 +1854,9 @@ static AVM_INLINE void init_interp_sf(INTERP_FILTER_SPEED_FEATURES *interp_sf) {
 }
 
 static AVM_INLINE void init_intra_sf(INTRA_MODE_SPEED_FEATURES *intra_sf) {
+  intra_sf->seed_intra_model_rd = false;
+  intra_sf->reuse_fsc_model_rd = true;
+  intra_sf->cfl_alpha_model_rank = false;
   intra_sf->skip_intra_in_interframe = 1;
   intra_sf->intra_pruning_with_hog = 0;
   intra_sf->intra_pruning_with_mlp = 0;

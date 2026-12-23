@@ -8326,6 +8326,7 @@ static AVM_INLINE void init_intra_mode_search_state(
   intra_search_state->rate_uv_intra = INT_MAX;
   for (int i = 0; i < REFERENCE_MODES; ++i)
     intra_search_state->best_pred_rd[i] = INT64_MAX;
+  intra_search_state->seed_pass = 0;
 }
 
 static INLINE bool need_single_inter_rd_table(const AV2_COMP *cpi) {
@@ -9501,6 +9502,10 @@ static INLINE void init_top_comp_est_rd(
   }
 }
 
+// Number of leading luma modes (y_mode_idx) the model-only seeding pass of
+// seed_intra_model_rd visits.
+#define SEED_INTRA_MODEL_RD_MODES 1
+
 static INLINE bool has_intra_neighbor(const MACROBLOCKD *xd) {
   return (xd->left_mbmi && !is_inter_block(xd->left_mbmi, xd->tree_type)) ||
          (xd->above_mbmi && !is_inter_block(xd->above_mbmi, xd->tree_type)) ||
@@ -9548,6 +9553,11 @@ static void av2_evaluate_intra_modes_in_inter_frame(
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *const mbmi = xd->mi[0];
   TxfmSearchInfo *txfm_info = &x->txfm_search_info;
+  IntraModeSearchState *const intra_search_state =
+      &search_state->intra_search_state;
+  const int seed_intra =
+      sf->intra_sf.seed_intra_model_rd && !xd->lossless[mbmi->segment_id];
+  intra_search_state->seed_pass = 0;
 
   // Gate intra mode evaluation if best of inter is skip except when source
   // variance is extremely low. Never skip intra fallback when no valid mode
@@ -9622,6 +9632,21 @@ static void av2_evaluate_intra_modes_in_inter_frame(
     return;
   }
 
+  // The luma prediction does not depend on fsc_mode, so the fsc 1 loop reuses
+  // the model RD of the fsc 0 candidates (bit-exact).
+  intra_search_state->reuse_fsc0_model_rd = sf->intra_sf.reuse_fsc_model_rd;
+  if (intra_search_state->reuse_fsc0_model_rd) {
+    for (int i = 0; i < LUMA_MODE_COUNT; i++)
+      intra_search_state->fsc0_model_rd[i] = INT64_MAX;
+  }
+  if (seed_intra) {
+    intra_search_state->seed_abort = 0;
+    for (int i = 0; i < LUMA_MODE_COUNT; i++)
+      intra_search_state->seed_model_rd[i] = INT64_MAX;
+    for (int i = 0; i < SEED_DIP_MODEL_RD_COUNT; i++)
+      intra_search_state->seed_dip_model_rd[i] = INT64_MAX;
+  }
+
   int64_t best_model_rd = INT64_MAX;
   int64_t top_intra_model_rd[TOP_INTRA_MODEL_COUNT];
   for (int i = 0; i < TOP_INTRA_MODEL_COUNT; i++) {
@@ -9679,147 +9704,171 @@ static void av2_evaluate_intra_modes_in_inter_frame(
           mbmi->fsc_mode[xd->tree_type == CHROMA_PART] = fsc_mode;
           mbmi->mrl_index = mrl_index;
           if (!is_intra_mode_allowed) break;
-          for (int mode_idx = INTRA_MODE_START; mode_idx < LUMA_MODE_COUNT;
-               ++mode_idx) {
-            // Dry pass: only the top MPM intra modes, capped.
-            if (apply_dry_pass_shortcuts &&
-                mode_idx >= AVMMIN((int)mbmi->num_y_intra_mpm,
-                                   dry_pass_cfg->intra_mpm_cap))
-              break;
-            if ((sf->rt_sf.prune_intra_mode_in_interframe == 2 ||
-                 (sf->rt_sf.prune_intra_mode_in_interframe == 1 &&
-                  bsize > BLOCK_16X16)) &&
-                mode_idx != DC_PRED)
-              continue;
-            if (!(x->must_find_valid_partition &&
-                  search_state->best_rd == INT64_MAX) &&
-                early_terminate_intra_mode_search(
-                    x, search_state, mode_idx,
-                    sf->intra_sf.skip_intra_in_interframe)) {
-              set_mv_precision(mbmi, mbmi->max_mv_precision);
-              return;
-            }
-            mbmi->y_mode_idx = mode_idx;
-            mbmi->joint_y_mode_delta_angle = mbmi->y_intra_mode_list[mode_idx];
-            av2_set_y_mode_and_delta_angle(mbmi->joint_y_mode_delta_angle,
-                                           mbmi);
-            if (sf->rt_sf.prune_intra_mode_in_interframe == 1) {
-              if (mbmi->mode != DC_PRED && mbmi->mode != V_PRED &&
-                  mbmi->mode != H_PRED)
+          // seed_intra_model_rd: the first (dpcm, fsc, mrl) loop runs twice.
+          // Pass 1 is model-only and seeds the top-N model RD list with
+          // DC_PRED (y_mode_idx 0) and its DIP modes; pass 2 is the regular
+          // search against that list. Without DIP modes to seed, pass 1
+          // would only insert DC_PRED, which the regular search inserts
+          // first anyway, so it is skipped.
+          const int seed_this_loop =
+              seed_intra && dpcm_idx == 0 && fsc_mode == 0 && mrl_index == 0 &&
+              multi_line_mrl == 0 && xd->tree_type != CHROMA_PART &&
+              av2_intra_dip_allowed_bsize(cm, bsize) &&
+              sf->intra_sf.include_dip_for_top_n_model_rd_pruning;
+          for (int seed_pass = seed_this_loop ? 1 : 2; seed_pass <= 2;
+               ++seed_pass) {
+            if (seed_intra) intra_search_state->seed_pass = seed_pass;
+            for (int mode_idx = INTRA_MODE_START; mode_idx < LUMA_MODE_COUNT;
+                 ++mode_idx) {
+              if (seed_pass == 1 && (intra_search_state->seed_abort ||
+                                     mode_idx >= SEED_INTRA_MODEL_RD_MODES))
+                break;
+              // Dry pass: only the top MPM intra modes, capped.
+              if (apply_dry_pass_shortcuts &&
+                  mode_idx >= AVMMIN((int)mbmi->num_y_intra_mpm,
+                                     dry_pass_cfg->intra_mpm_cap))
+                break;
+              if ((sf->rt_sf.prune_intra_mode_in_interframe == 2 ||
+                   (sf->rt_sf.prune_intra_mode_in_interframe == 1 &&
+                    bsize > BLOCK_16X16)) &&
+                  mode_idx != DC_PRED)
                 continue;
-              if (mbmi->angle_delta[PLANE_TYPE_Y] != 0) continue;
-            }
-            if ((!cpi->oxcf.intra_mode_cfg.enable_smooth_intra ||
-                 cpi->sf.intra_sf.disable_smooth_intra) &&
-                (mbmi->mode == SMOOTH_PRED || mbmi->mode == SMOOTH_H_PRED ||
-                 mbmi->mode == SMOOTH_V_PRED))
-              continue;
-            if (!cpi->oxcf.intra_mode_cfg.enable_paeth_intra &&
-                mbmi->mode == PAETH_PRED)
-              continue;
-            if (mbmi->mrl_index > 0 &&
-                av2_is_directional_mode(mbmi->mode) == 0) {
-              continue;
-            }
-            if (((search_state->intra_search_state.best_mrl_index == 0 &&
-                  av2_is_directional_mode(
-                      search_state->intra_search_state.best_intra_mode) == 0) ||
-                 (search_state->intra_search_state.best_mrl_index &&
-                  search_state->intra_search_state.best_multi_line_mrl == 0)) &&
-                mbmi->mrl_index > 1 && mbmi->multi_line_mrl) {
-              continue;
-            }
-            const MB_MODE_INFO *cached_mi = x->inter_mode_cache[0];
-            if (cached_mi) {
-              const PREDICTION_MODE cached_mode = cached_mi->mode;
-              if (should_reuse_mode(x, REUSE_INTRA_MODE_IN_INTERFRAME_FLAG) &&
-                  is_mode_intra(cached_mode) && mbmi->mode != cached_mode) {
+              if (!(x->must_find_valid_partition &&
+                    search_state->best_rd == INT64_MAX) &&
+                  early_terminate_intra_mode_search(
+                      x, search_state, mode_idx,
+                      sf->intra_sf.skip_intra_in_interframe)) {
+                if (seed_pass == 1) break;
+                set_mv_precision(mbmi, mbmi->max_mv_precision);
+                return;
+              }
+              mbmi->y_mode_idx = mode_idx;
+              mbmi->joint_y_mode_delta_angle =
+                  mbmi->y_intra_mode_list[mode_idx];
+              av2_set_y_mode_and_delta_angle(mbmi->joint_y_mode_delta_angle,
+                                             mbmi);
+              if (sf->rt_sf.prune_intra_mode_in_interframe == 1) {
+                if (mbmi->mode != DC_PRED && mbmi->mode != V_PRED &&
+                    mbmi->mode != H_PRED)
+                  continue;
+                if (mbmi->angle_delta[PLANE_TYPE_Y] != 0) continue;
+              }
+              if ((!cpi->oxcf.intra_mode_cfg.enable_smooth_intra ||
+                   cpi->sf.intra_sf.disable_smooth_intra) &&
+                  (mbmi->mode == SMOOTH_PRED || mbmi->mode == SMOOTH_H_PRED ||
+                   mbmi->mode == SMOOTH_V_PRED))
+                continue;
+              if (!cpi->oxcf.intra_mode_cfg.enable_paeth_intra &&
+                  mbmi->mode == PAETH_PRED)
+                continue;
+              if (mbmi->mrl_index > 0 &&
+                  av2_is_directional_mode(mbmi->mode) == 0) {
                 continue;
               }
-              if (should_reuse_mode(x, REUSE_INTER_MODE_IN_INTERFRAME_FLAG) &&
-                  !is_mode_intra(cached_mode)) {
+              if (((search_state->intra_search_state.best_mrl_index == 0 &&
+                    av2_is_directional_mode(
+                        search_state->intra_search_state.best_intra_mode) ==
+                        0) ||
+                   (search_state->intra_search_state.best_mrl_index &&
+                    search_state->intra_search_state.best_multi_line_mrl ==
+                        0)) &&
+                  mbmi->mrl_index > 1 && mbmi->multi_line_mrl) {
                 continue;
               }
-            }
-
-            if (dpcm_idx > 0 &&
-                (mrl_index > 0 ||
-                 (mbmi->mode != V_PRED && mbmi->mode != H_PRED) ||
-                 ((mbmi->mode == V_PRED || mbmi->mode == H_PRED) &&
-                  mbmi->angle_delta[0] != 0))) {
-              continue;
-            }
-            if (fsc_mode == 1 && dpcm_idx > 0 &&
-                ((mbmi->mode != V_PRED && mbmi->mode != H_PRED) ||
-                 (mbmi->angle_delta[0] != 0))) {
-              continue;
-            }
-            const PREDICTION_MODE this_mode = mbmi->mode;
-
-            MV_REFERENCE_FRAME refs[2] = { INTRA_FRAME, NONE_FRAME };
-
-            init_mbmi(mbmi, this_mode, refs, cm, xd, xd->sbi, true);
-            txfm_info->skip_txfm = 0;
-
-            if (mbmi->use_dpcm_y > 0 &&
-                (mbmi->mode == V_PRED || mbmi->mode == H_PRED) &&
-                mbmi->angle_delta[0] == 0) {
-              mbmi->dpcm_mode_y = mbmi->mode - 1;
-            }
-            // The MLP mask is read only for y_mode_idx >= FIRST_MODE_COUNT,
-            // so compute it on first reaching such a mode. Its inputs are
-            // fixed for this call, so the mask is the same as computing it up
-            // front.
-            if (!mlp_mask_ready && mbmi->y_mode_idx >= FIRST_MODE_COUNT) {
-              mlp_mask_ready = 1;
-              if (sf->intra_sf.intra_pruning_with_mlp &&
-                  is_intra_mode_allowed) {
-                av2_intra_mlp_compute_mode_mask(cpi, x, bsize, mlp_mode_mask,
-                                                &mlp_fallback,
-                                                mlp_dir_skip_mask);
-                // mlp_dir_skip_mask is only populated (via
-                // prune_intra_mode_with_hog) when mlp_fallback is set. Seed
-                // av2_handle_intra_mode's lazy HOG cache with it so that call
-                // doesn't redundantly recompute the identical HOG mask.
-                if (mlp_fallback) {
-                  memcpy(search_state->intra_search_state
-                             .directional_mode_skip_mask,
-                         mlp_dir_skip_mask, sizeof(mlp_dir_skip_mask));
-                  search_state->intra_search_state.dir_mode_skip_mask_ready = 1;
+              const MB_MODE_INFO *cached_mi = x->inter_mode_cache[0];
+              if (cached_mi) {
+                const PREDICTION_MODE cached_mode = cached_mi->mode;
+                if (should_reuse_mode(x, REUSE_INTRA_MODE_IN_INTERFRAME_FLAG) &&
+                    is_mode_intra(cached_mode) && mbmi->mode != cached_mode) {
+                  continue;
+                }
+                if (should_reuse_mode(x, REUSE_INTER_MODE_IN_INTERFRAME_FLAG) &&
+                    !is_mode_intra(cached_mode)) {
+                  continue;
                 }
               }
-            }
-            if (!mlp_fallback && mbmi->y_mode_idx >= FIRST_MODE_COUNT &&
-                !mlp_mode_mask[mbmi->mode])
-              continue;
-            if (sf->intra_sf.intra_pruning_with_mlp && mbmi->mrl_index > 0 &&
-                av2_is_directional_mode(mbmi->mode) &&
-                mbmi->y_mode_idx >= FIRST_MODE_COUNT &&
-                !search_state->intra_search_state
-                     .mrl0_dir_mode_survived[mbmi->mode])
-              continue;
-            RD_STATS intra_rd_stats, intra_rd_stats_y, intra_rd_stats_uv;
-            intra_rd_stats.rdcost = av2_handle_intra_mode(
-                &search_state->intra_search_state, cpi, x, bsize,
-                intra_ref_frame_cost, ctx, &intra_rd_stats, &intra_rd_stats_y,
-                &intra_rd_stats_uv, &mode_rd_info_uv, search_state->best_rd,
-                &search_state->best_intra_rd, &best_model_rd,
-                top_intra_model_rd);
 
-            // Collect mode stats for multiwinner mode processing
-            const int txfm_search_done = 1;
-            store_winner_mode_stats(
-                &cpi->common, x, mbmi, &intra_rd_stats, &intra_rd_stats_y,
-                &intra_rd_stats_uv, refs, this_mode, NULL, bsize,
-                intra_rd_stats.rdcost,
-                cpi->sf.winner_mode_sf.multi_winner_mode_type,
-                txfm_search_done);
-            if (intra_rd_stats.rdcost < search_state->best_rd) {
-              update_search_state(search_state, rd_cost, ctx, &intra_rd_stats,
-                                  &intra_rd_stats_y, &intra_rd_stats_uv,
-                                  this_mode, x, txfm_search_done, cm);
+              if (dpcm_idx > 0 &&
+                  (mrl_index > 0 ||
+                   (mbmi->mode != V_PRED && mbmi->mode != H_PRED) ||
+                   ((mbmi->mode == V_PRED || mbmi->mode == H_PRED) &&
+                    mbmi->angle_delta[0] != 0))) {
+                continue;
+              }
+              if (fsc_mode == 1 && dpcm_idx > 0 &&
+                  ((mbmi->mode != V_PRED && mbmi->mode != H_PRED) ||
+                   (mbmi->angle_delta[0] != 0))) {
+                continue;
+              }
+              const PREDICTION_MODE this_mode = mbmi->mode;
+
+              MV_REFERENCE_FRAME refs[2] = { INTRA_FRAME, NONE_FRAME };
+
+              init_mbmi(mbmi, this_mode, refs, cm, xd, xd->sbi, true);
+              txfm_info->skip_txfm = 0;
+
+              if (mbmi->use_dpcm_y > 0 &&
+                  (mbmi->mode == V_PRED || mbmi->mode == H_PRED) &&
+                  mbmi->angle_delta[0] == 0) {
+                mbmi->dpcm_mode_y = mbmi->mode - 1;
+              }
+              // The MLP mask is read only for y_mode_idx >= FIRST_MODE_COUNT,
+              // so compute it on first reaching such a mode. Its inputs are
+              // fixed for this call, so the mask is the same as computing it up
+              // front.
+              if (!mlp_mask_ready && mbmi->y_mode_idx >= FIRST_MODE_COUNT) {
+                mlp_mask_ready = 1;
+                if (sf->intra_sf.intra_pruning_with_mlp &&
+                    is_intra_mode_allowed) {
+                  av2_intra_mlp_compute_mode_mask(cpi, x, bsize, mlp_mode_mask,
+                                                  &mlp_fallback,
+                                                  mlp_dir_skip_mask);
+                  // mlp_dir_skip_mask is only populated (via
+                  // prune_intra_mode_with_hog) when mlp_fallback is set. Seed
+                  // av2_handle_intra_mode's lazy HOG cache with it so that call
+                  // doesn't redundantly recompute the identical HOG mask.
+                  if (mlp_fallback) {
+                    memcpy(search_state->intra_search_state
+                               .directional_mode_skip_mask,
+                           mlp_dir_skip_mask, sizeof(mlp_dir_skip_mask));
+                    search_state->intra_search_state.dir_mode_skip_mask_ready =
+                        1;
+                  }
+                }
+              }
+              if (!mlp_fallback && mbmi->y_mode_idx >= FIRST_MODE_COUNT &&
+                  !mlp_mode_mask[mbmi->mode])
+                continue;
+              if (sf->intra_sf.intra_pruning_with_mlp && mbmi->mrl_index > 0 &&
+                  av2_is_directional_mode(mbmi->mode) &&
+                  mbmi->y_mode_idx >= FIRST_MODE_COUNT &&
+                  !search_state->intra_search_state
+                       .mrl0_dir_mode_survived[mbmi->mode])
+                continue;
+              RD_STATS intra_rd_stats, intra_rd_stats_y, intra_rd_stats_uv;
+              intra_rd_stats.rdcost = av2_handle_intra_mode(
+                  &search_state->intra_search_state, cpi, x, bsize,
+                  intra_ref_frame_cost, ctx, &intra_rd_stats, &intra_rd_stats_y,
+                  &intra_rd_stats_uv, &mode_rd_info_uv, search_state->best_rd,
+                  &search_state->best_intra_rd, &best_model_rd,
+                  top_intra_model_rd);
+              if (seed_pass == 1) continue;
+
+              // Collect mode stats for multiwinner mode processing
+              const int txfm_search_done = 1;
+              store_winner_mode_stats(
+                  &cpi->common, x, mbmi, &intra_rd_stats, &intra_rd_stats_y,
+                  &intra_rd_stats_uv, refs, this_mode, NULL, bsize,
+                  intra_rd_stats.rdcost,
+                  cpi->sf.winner_mode_sf.multi_winner_mode_type,
+                  txfm_search_done);
+              if (intra_rd_stats.rdcost < search_state->best_rd) {
+                update_search_state(search_state, rd_cost, ctx, &intra_rd_stats,
+                                    &intra_rd_stats_y, &intra_rd_stats_uv,
+                                    this_mode, x, txfm_search_done, cm);
+              }
             }
-          }
+          }  // seed_pass
 
           set_mv_precision(mbmi, mbmi->max_mv_precision);
         }

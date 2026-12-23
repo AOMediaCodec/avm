@@ -1357,6 +1357,22 @@ typedef struct INTRA_MODE_SPEED_FEATURES {
   // False: Full intra search on revisited blocks.
   // True: Restricted intra search on revisited blocks.
   bool reuse_intra_mode_cache_on_revisit;
+  // Intra modes in inter frames: a model-only pass first inserts the model RDs
+  // of DC_PRED (y_mode_idx 0) and its DIP modes into the top-N model RD list,
+  // so the full RD of these candidates runs only if they are still in the
+  // list, instead of being judged against the list as it was when they were
+  // reached.
+  bool seed_intra_model_rd;
+  // The fsc_mode 1 loop reuses the model RD of the fsc_mode 0 candidate of the
+  // same mode, since the luma prediction does not depend on fsc_mode, and
+  // rebuilds the prediction only for the kept candidates. The DIP modes of
+  // DC_PRED are reused only when seed_intra_model_rd has stored their model
+  // RDs. Bit-exact.
+  bool reuse_fsc_model_rd;
+  // Inter frames: rank the explicit CfL alphas with a chroma prediction-SSE
+  // model RD instead of a transform RD per alpha, then refine with the
+  // transform RD of alpha +-1 per plane at the chosen joint sign.
+  bool cfl_alpha_model_rank;
 } INTRA_MODE_SPEED_FEATURES;
 
 typedef struct TX_SPEED_FEATURES {

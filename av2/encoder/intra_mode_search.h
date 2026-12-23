@@ -22,6 +22,12 @@
 extern "C" {
 #endif
 
+/*!\cond */
+// Size of IntraModeSearchState::seed_dip_model_rd: DIP modes are indexed as
+// (transpose << 4) + mode.
+#define SEED_DIP_MODEL_RD_COUNT 32
+/*!\endcond */
+
 /*! \brief Variables related to intra-mode search during inter frame coding.
  *
  * \ingroup intra_mode_search
@@ -98,6 +104,31 @@ typedef struct IntraModeSearchState {
    * \brief Keep track of best intra rd for use in compound mode.
    */
   int64_t best_pred_rd[REFERENCE_MODES];
+
+  /** \name seed_intra_model_rd: seeded top-N model-RD pruning
+   * In the first (dpcm 0, fsc 0, mrl 0) loop, DC_PRED (y_mode_idx 0) and its
+   * DIP modes are first visited by a model-only pass that inserts their
+   * model RDs into the top-N model RD list. The regular pass then compares
+   * these seeded candidates against that list without inserting them again,
+   * so DIP modes that a later DIP or DC model RD would beat are no longer
+   * fully searched. Candidates that are not seeded still insert into the
+   * list as before.
+   */
+  /**@{*/
+  /*! 0: off, 1: model-only seeding pass, 2: seeded pass. */
+  int seed_pass;
+  /*! The seeding pass hit the known-rate bound. */
+  int seed_abort;
+  /*! Seeded model RD by y_mode_idx, INT64_MAX if not seeded. */
+  int64_t seed_model_rd[LUMA_MODE_COUNT];
+  /*! Seeded model RD by DIP mode, INT64_MAX if not seeded. */
+  int64_t seed_dip_model_rd[SEED_DIP_MODEL_RD_COUNT];
+  /*! reuse_fsc_model_rd: model RD of the (dpcm 0, fsc 0, mrl 0) candidates by
+   * y_mode_idx, INT64_MAX if unknown. */
+  int64_t fsc0_model_rd[LUMA_MODE_COUNT];
+  /*! Whether fsc0_model_rd is maintained for this block. */
+  int reuse_fsc0_model_rd;
+  /**@}*/
 } IntraModeSearchState;
 
 /*! \brief Holds the rate and distortion information of uv modes and used only
