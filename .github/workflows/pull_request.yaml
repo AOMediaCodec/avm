@@ -67,7 +67,7 @@ jobs:
   pr-checks:
     name: PR Checks
     timeout-minutes: 90
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       DIFF_REF: ${{ github.event.pull_request.base.sha }}
     steps:
@@ -102,7 +102,7 @@ jobs:
   test-data-checks:
     name: Test Data Checks
     timeout-minutes: 90
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       DIFF_REF: ${{ github.event.pull_request.base.sha }}
     steps:
@@ -297,7 +297,7 @@ jobs:
       - example-build-x86_64-gcc
       - test-data
     timeout-minutes: 90
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       LIBAVM_TEST_DATA_PATH: ${{ github.workspace }}/libavm-test-data
     steps:
@@ -460,7 +460,7 @@ jobs:
       - example-build-x86_64-gcc
       - previous-build-x86_64-linux-gcc
     timeout-minutes: 90
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     env:
       AVMENC_OUTPUT: ${{ matrix.avm-enc-output }}
       AVMENC_LIMIT: ${{ matrix.avm-enc-limit }}
@@ -760,7 +760,7 @@ jobs:
     needs:
       - build-x86_64-linux-gcc-shared
     timeout-minutes: 90
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - name: Pull build
         uses: actions/download-artifact@v8
