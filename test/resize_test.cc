@@ -254,6 +254,9 @@ class ResizeInternalTestLarge : public ResizeTest {
 
   virtual void PreEncodeFrameHook(libavm_test::VideoSource *video,
                                   libavm_test::Encoder *encoder) {
+    if (video->frame() == 0) {
+      encoder->Control(AVME_SET_CPUUSED, 2);
+    }
     if (change_config_) {
       if (video->frame() == 0) {
         struct avm_scaling_mode mode = { AVME_ONETWO, AVME_ONETWO };
