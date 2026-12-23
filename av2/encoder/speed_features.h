@@ -1502,6 +1502,22 @@ typedef struct RD_CALC_SPEED_FEATURES {
   // Apply the mse / qstep^2 based coeff R-D optimization threshold to TCQ
   // blocks as well, instead of always optimizing their coefficients.
   bool enable_tcq_coeff_opt_threshold;
+
+  // Low delay: scale the frame rdmult of the deep pyramid levels by these
+  // percentages (0: off): ld_rdmult_scale_pct_lvl4 on pyramid level 4 and
+  // ld_rdmult_scale_pct_lvl5 on level 5 and deeper. Those frames carry few
+  // bits each, and a larger lambda moves them towards skip/merge and larger
+  // blocks, which also lets the existing early terminations fire more often.
+  // The scaling is only applied when the frame base qindex, in the 8-bit
+  // scale, lies in [ld_rdmult_scale_qindex_min, ld_rdmult_scale_qindex_max].
+  int ld_rdmult_scale_pct_lvl4;
+  int ld_rdmult_scale_pct_lvl5;
+  int ld_rdmult_scale_qindex_min;
+  int ld_rdmult_scale_qindex_max;
+  // Low delay: scale the frame rdmult of the inter frames at pyramid level 1
+  // and below (the sub-GOP base frames) by this percentage at any qindex
+  // (0: off).
+  int ld_rdmult_scale_pct_lvl1;
 } RD_CALC_SPEED_FEATURES;
 
 typedef struct WINNER_MODE_SPEED_FEATURES {

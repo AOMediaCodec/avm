@@ -409,7 +409,8 @@ static void set_good_speed_feature_framesize_dependent(
 static void set_good_speed_features_lowdelay_framesize_independent(
     AV2_COMP *const cpi, SPEED_FEATURES *const sf, int speed) {
   // TODO: implement low-delay speed features
-  (void)cpi;
+  const AV2_COMMON *const cm = &cpi->common;
+  const int is_1080p_or_larger = AVMMIN(cm->width, cm->height) >= 1080;
 
   // These two-pass speedups do not pay off in low delay.
   sf->part_sf.wet_pass_reuse_dry_refs_on_skip = 0;
@@ -426,6 +427,15 @@ static void set_good_speed_features_lowdelay_framesize_independent(
     sf->inter_sf.disable_bawp = 1;
     sf->tx_sf.enable_trellis_deadzone_boost = true;
     sf->rd_sf.enable_tcq_coeff_opt_threshold = true;
+
+    // Scale the frame rdmult of the pyramid levels that carry few bits each,
+    // which moves those frames towards skip/merge and larger blocks and lets
+    // the existing early terminations fire more often.
+    if (!is_1080p_or_larger || av2_is_strong_scc(cpi)) {
+      sf->rd_sf.ld_rdmult_scale_pct_lvl1 = 130;
+      sf->rd_sf.ld_rdmult_scale_pct_lvl4 = 130;
+      sf->rd_sf.ld_rdmult_scale_pct_lvl5 = 130;
+    }
   }
 }
 
@@ -1933,6 +1943,11 @@ static AVM_INLINE void init_rd_sf(RD_CALC_SPEED_FEATURES *rd_sf,
   rd_sf->perform_coeff_opt = 0;
   rd_sf->perform_coeff_opt_based_on_satd = 0;
   rd_sf->enable_tcq_coeff_opt_threshold = false;
+  rd_sf->ld_rdmult_scale_pct_lvl4 = 0;
+  rd_sf->ld_rdmult_scale_pct_lvl5 = 0;
+  rd_sf->ld_rdmult_scale_qindex_min = 0;
+  rd_sf->ld_rdmult_scale_qindex_max = MAXQ_8_BITS;
+  rd_sf->ld_rdmult_scale_pct_lvl1 = 0;
 }
 
 static AVM_INLINE void init_winner_mode_sf(

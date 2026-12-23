@@ -1400,6 +1400,28 @@ void av2_initialize_rd_consts(AV2_COMP *cpi) {
   rd->RDMULT = av2_compute_rd_mult(
       cpi, cm->quant_params.base_qindex + cm->quant_params.y_dc_delta_q);
 
+  // Low delay: scale the frame rdmult per pyramid level
+  // (rd_sf.ld_rdmult_scale_*).
+  if (!frame_is_intra_only(cm)) {
+    const RD_CALC_SPEED_FEATURES *const rd_sf = &cpi->sf.rd_sf;
+    const int pyr_level = (int)cm->current_frame.pyramid_level;
+    int scale_pct = 0;
+    if (pyr_level <= 1) {
+      scale_pct = rd_sf->ld_rdmult_scale_pct_lvl1;
+    } else if (pyr_level >= 4) {
+      const int qindex_8bit =
+          cm->quant_params.base_qindex -
+          MAXQ_OFFSET * ((int)cm->seq_params.bit_depth - AVM_BITS_8);
+      if (qindex_8bit >= rd_sf->ld_rdmult_scale_qindex_min &&
+          qindex_8bit <= rd_sf->ld_rdmult_scale_qindex_max) {
+        scale_pct = pyr_level == 4 ? rd_sf->ld_rdmult_scale_pct_lvl4
+                                   : rd_sf->ld_rdmult_scale_pct_lvl5;
+      }
+    }
+    if (scale_pct)
+      rd->RDMULT = (int)AVMMAX(1, ((int64_t)rd->RDMULT * scale_pct) / 100);
+  }
+
   av2_set_error_per_bit(mv_costs, rd->RDMULT);
 
   set_block_thresholds(cm, rd);
