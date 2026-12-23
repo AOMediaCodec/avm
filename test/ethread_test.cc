@@ -562,7 +562,8 @@ AV2_INSTANTIATE_TEST_SUITE(AVxEncoderMvCostUpdTileRtThreadTest,
                            ::testing::Values(0), ::testing::Values(0));
 
 // Verifies that real-time row-MT (--row-mt=1) produces bit-exact output vs
-// single-threaded encoding when coeff/mode cost tables use COST_UPD_TILE.
+// single-threaded encoding under both default COST_UPD_OFF and explicit
+// COST_UPD_TILE coeff/mode cost update settings.
 class AVxEncoderRtRowMtCostInitThreadTest : public AVxEncoderLrGdfThreadTest {
  protected:
   void SetUp() override {
@@ -587,6 +588,10 @@ class AVxEncoderRtRowMtCostInitThreadTest : public AVxEncoderLrGdfThreadTest {
       encoder->Control(AV2E_SET_MAX_REFERENCE_FRAMES, 3);
       encoder->Control(AV2E_SET_ENABLE_EXPLICIT_REF_FRAME_MAP, 0);
       encoder->SetOption("dpb-size", "3");
+      if (override_cost_upd_freq_) {
+        encoder->Control(AV2E_SET_COEFF_COST_UPD_FREQ, cost_upd_freq_);
+        encoder->Control(AV2E_SET_MODE_COST_UPD_FREQ, cost_upd_freq_);
+      }
       encoder_initialized_ = true;
     }
   }
@@ -601,7 +606,9 @@ class AVxEncoderRtRowMtCostInitThreadTest : public AVxEncoderLrGdfThreadTest {
     AVxEncoderLrGdfThreadTest::FramePktHook(pkt, dec_iter);
   }
 
-  void DoRtRowMtCostInitTest() {
+  void DoRtRowMtCostInitTest(bool override_freq, unsigned int freq) {
+    override_cost_upd_freq_ = override_freq;
+    cost_upd_freq_ = freq;
     ::libavm_test::YUVVideoSource video(
         "niklas_640_480_30.yuv", AVM_IMG_FMT_I420, 640, 480, 30, 1, 0, 10);
     std::vector<size_t> size_enc_1, size_enc_4;
@@ -621,11 +628,18 @@ class AVxEncoderRtRowMtCostInitThreadTest : public AVxEncoderLrGdfThreadTest {
     ASSERT_EQ(bitstream_1, bitstream_);
   }
 
+  bool override_cost_upd_freq_ = false;
+  unsigned int cost_upd_freq_ = 0;
   std::vector<uint8_t> bitstream_;
 };
 
 TEST_P(AVxEncoderRtRowMtCostInitThreadTest, EncoderResultTest) {
-  DoRtRowMtCostInitTest();
+  DoRtRowMtCostInitTest(/*override_freq=*/false, 0);
+}
+
+TEST_P(AVxEncoderRtRowMtCostInitThreadTest, CostUpdTileTest) {
+  DoRtRowMtCostInitTest(/*override_freq=*/true,
+                        static_cast<unsigned int>(COST_UPD_TILE));
 }
 
 AV2_INSTANTIATE_TEST_SUITE(AVxEncoderRtRowMtCostInitThreadTest,

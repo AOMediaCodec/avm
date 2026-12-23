@@ -1292,6 +1292,7 @@ void av2_set_cost_upd_freq(AV2_COMP *cpi, ThreadData *td,
   (void)mi_row;
 
   switch (cpi->oxcf.cost_upd_freq.coeff) {
+    case COST_UPD_OFF:
     case COST_UPD_TILE:  // Tile level (initialized in av2_initialize_rd_consts)
       break;
     case COST_UPD_SBROW:  // SB row level in tile
@@ -1307,6 +1308,7 @@ void av2_set_cost_upd_freq(AV2_COMP *cpi, ThreadData *td,
   }
 
   switch (cpi->oxcf.cost_upd_freq.mode) {
+    case COST_UPD_OFF:
     case COST_UPD_TILE:  // Tile level (initialized in av2_initialize_rd_consts)
       break;
     case COST_UPD_SBROW:  // SB row level in tile

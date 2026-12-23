@@ -12,6 +12,7 @@
 
 #include <assert.h>
 #include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 
 #include "av2/common/blockd.h"
@@ -1389,6 +1390,13 @@ void av2_fill_mv_costs(const FRAME_CONTEXT *fc, int integer_mv,
   (void)fr_mv_precision;
 }
 
+static bool should_update_frame_level_costs(const AV2_COMP *cpi,
+                                            unsigned int period_mask) {
+  const AV2_COMMON *const cm = &cpi->common;
+  return frame_is_intra_only(cm) || cpi->rc.frames_since_key <= 2 ||
+         (cm->current_frame.frame_number & period_mask) == 1;
+}
+
 void av2_initialize_rd_consts(AV2_COMP *cpi) {
   AV2_COMMON *const cm = &cpi->common;
   MACROBLOCK *const x = &cpi->td.mb;
@@ -1404,23 +1412,75 @@ void av2_initialize_rd_consts(AV2_COMP *cpi) {
 
   set_block_thresholds(cm, rd);
 
-  if ((cpi->oxcf.cost_upd_freq.mv != COST_UPD_OFF) || frame_is_intra_only(cm) ||
-      (cm->current_frame.frame_number & 0x07) == 1)
+  // When cost_upd_freq.* == COST_UPD_OFF, refresh costs on intra-only frames,
+  // the first two inter frames after a keyframe (including after first inter
+  // CDF adaptation), and periodically thereafter. MV/DV shell cost tables are
+  // much larger to rebuild than coeff/mode tables, so refresh them less often.
+  // Clear init-mask bits whenever SB/SB-row updates may mutate cpi->td.mb in
+  // place so a dynamic switch to COST_UPD_OFF always rebuilds from cm->fc.
+  const bool update_mv_costs = should_update_frame_level_costs(cpi, 0x3f);
+  const bool mv_frame_level = cpi->oxcf.cost_upd_freq.mv == COST_UPD_TILE ||
+                              cpi->oxcf.cost_upd_freq.mv == COST_UPD_OFF;
+  const uint8_t mv_prec_bit =
+      (uint8_t)(1u << av2_get_mv_precision_set(cm->features.fr_mv_precision));
+  if (cpi->oxcf.cost_upd_freq.mv != COST_UPD_OFF || update_mv_costs ||
+      !(rd->mv_prec_init_mask & mv_prec_bit)) {
     av2_fill_mv_costs(cm->fc, cm->features.cur_frame_force_integer_mv,
                       cm->features.fr_mv_precision, mv_costs);
+    if (mv_frame_level) {
+      rd->mv_prec_init_mask |= mv_prec_bit;
+    } else {
+      rd->mv_prec_init_mask = 0;
+    }
+  }
 
   if (!is_stat_generation_stage(cpi)) {
-    if (cpi->oxcf.cost_upd_freq.coeff == COST_UPD_TILE) {
-      av2_fill_coeff_costs(&x->coeff_costs, cm->fc, av2_num_planes(cm));
+    const bool update_cm_costs = should_update_frame_level_costs(cpi, 0x07);
+    const int num_planes = av2_num_planes(cm);
+    const uint8_t req_coeff_mask =
+        num_planes > 1 ? (RD_COST_INIT_COEFF_Y | RD_COST_INIT_COEFF_UV)
+                       : RD_COST_INIT_COEFF_Y;
+    if (cpi->oxcf.cost_upd_freq.coeff == COST_UPD_TILE ||
+        (cpi->oxcf.cost_upd_freq.coeff == COST_UPD_OFF &&
+         (update_cm_costs ||
+          (rd->cost_init_mask & req_coeff_mask) != req_coeff_mask))) {
+      av2_fill_coeff_costs(&x->coeff_costs, cm->fc, num_planes);
+      rd->cost_init_mask |= req_coeff_mask;
+    } else if (cpi->oxcf.cost_upd_freq.coeff != COST_UPD_OFF) {
+      rd->cost_init_mask &=
+          (uint8_t) ~(RD_COST_INIT_COEFF_Y | RD_COST_INIT_COEFF_UV);
     }
 
-    if (cpi->oxcf.cost_upd_freq.mode == COST_UPD_TILE) {
+    uint8_t req_mode_mask = RD_COST_INIT_MODE;
+    if (!frame_is_intra_only(cm)) req_mode_mask |= RD_COST_INIT_INTER_MODE;
+    if (cm->features.reduced_tx_set_used) {
+      req_mode_mask |= RD_COST_INIT_REDUCED_TX_MODE;
+    }
+    if (cpi->oxcf.cost_upd_freq.mode == COST_UPD_TILE ||
+        (cpi->oxcf.cost_upd_freq.mode == COST_UPD_OFF &&
+         (update_cm_costs ||
+          (rd->cost_init_mask & req_mode_mask) != req_mode_mask))) {
       av2_fill_mode_rates(cm, &x->mode_costs, cm->fc);
+      rd->cost_init_mask |= req_mode_mask;
+    } else if (cpi->oxcf.cost_upd_freq.mode != COST_UPD_OFF) {
+      rd->cost_init_mask &=
+          (uint8_t) ~(RD_COST_INIT_MODE | RD_COST_INIT_INTER_MODE |
+                      RD_COST_INIT_REDUCED_TX_MODE);
     }
 
     if (cm->features.allow_intrabc) {
       av2_alloc_dv_joint_shell_cost(cm, &cpi->td);
-      fill_dv_costs(&x->dv_costs, cm->fc, mv_costs);
+      if (cpi->oxcf.cost_upd_freq.mv != COST_UPD_OFF || update_mv_costs ||
+          !(rd->cost_init_mask & RD_COST_INIT_DV)) {
+        fill_dv_costs(&x->dv_costs, cm->fc, mv_costs);
+        if (mv_frame_level) {
+          rd->cost_init_mask |= RD_COST_INIT_DV;
+        } else {
+          rd->cost_init_mask &= (uint8_t)~RD_COST_INIT_DV;
+        }
+      }
+    } else if (!mv_frame_level) {
+      rd->cost_init_mask &= (uint8_t)~RD_COST_INIT_DV;
     }
   }
 }

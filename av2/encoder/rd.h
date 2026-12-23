@@ -78,6 +78,18 @@ enum {
   MODE_EVAL_TYPES,
 } UENUM1BYTE(MODE_EVAL_TYPE);
 
+// Bitmask tracking which frame-level RD cost tables on cpi->td.mb hold clean
+// frame-level costs from cm->fc (used when cost_upd_freq.* == COST_UPD_OFF;
+// cleared whenever SB/SB-row updates may mutate cpi->td.mb in place).
+enum {
+  RD_COST_INIT_COEFF_Y = 1 << 0,
+  RD_COST_INIT_COEFF_UV = 1 << 1,
+  RD_COST_INIT_MODE = 1 << 2,
+  RD_COST_INIT_INTER_MODE = 1 << 3,
+  RD_COST_INIT_REDUCED_TX_MODE = 1 << 4,
+  RD_COST_INIT_DV = 1 << 5,
+};
+
 typedef struct RD_OPT {
   // Thresh_mult is used to set a threshold for the rd score. A higher value
   // means that we will accept the best mode so far more often. This number
@@ -91,6 +103,11 @@ typedef struct RD_OPT {
   double r0;
   // gf_group index for which `r0` was freshly computed (-1 if unset/stale).
   int r0_gf_index;
+  // Bitmask of RD_COST_INIT_* flags initialized on cpi->td.mb.
+  uint8_t cost_init_mask;
+  // Bitmask of MV precision sets (1u << mb_precision_set) initialized in
+  // cpi->td.mb.mv_costs.
+  uint8_t mv_prec_init_mask;
 } RD_OPT;
 
 static INLINE void av2_init_rd_stats(RD_STATS *rd_stats) {
