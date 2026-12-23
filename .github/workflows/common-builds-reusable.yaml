@@ -4,7 +4,7 @@ on:
     inputs:
       runner:
         type: string
-        default: '["ubuntu-24.04"]'
+        default: '["ubuntu-26.04"]'
         required: false
       timeout-minutes:
         type: number
@@ -93,7 +93,7 @@ jobs:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: build-x86-linux-gcc
       runner: ${{ inputs.runner }}
-      apt-packages: gcc-14-multilib g++-14-multilib
+      apt-packages: gcc-multilib g++-multilib
       show-github-context: true
       extra-env-vars: |
         EXTRA_CMAKE_FLAGS=-DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/x86-linux.cmake
@@ -119,7 +119,7 @@ jobs:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: build-aarch64-linux-gcc
       runner: ${{ inputs.runner }}
-      apt-packages: gcc-14-aarch64-linux-gnu g++-14-aarch64-linux-gnu
+      apt-packages: gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
       show-github-context: true
       extra-env-vars: |
         EXTRA_CMAKE_FLAGS=-DCONFIG_ML_PART_SPLIT=0 -DCONFIG_DIP_EXT_PRUNING=0 -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/arm64-linux-gcc.cmake
@@ -143,7 +143,7 @@ jobs:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: build-armv7-linux-gcc
       runner: ${{ inputs.runner }}
-      apt-packages: gcc-14-arm-linux-gnueabihf g++-14-arm-linux-gnueabihf
+      apt-packages: gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf
       show-github-context: true
       extra-env-vars: |
         EXTRA_CMAKE_FLAGS=-DCONFIG_ML_PART_SPLIT=0 -DCONFIG_DIP_EXT_PRUNING=0 -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/armv7-linux-gcc.cmake
@@ -167,7 +167,7 @@ jobs:
       avm-build-config: ${{ matrix.avm-build-config }}
       parent-job-name: build-ppc-linux-gcc
       runner: ${{ inputs.runner }}
-      apt-packages: gcc-14-powerpc64le-linux-gnu g++-14-powerpc64le-linux-gnu
+      apt-packages: gcc-powerpc64le-linux-gnu g++-powerpc64le-linux-gnu
       show-github-context: true
       extra-env-vars: |
         EXTRA_CMAKE_FLAGS=-DCONFIG_ML_PART_SPLIT=0 -DCONFIG_DIP_EXT_PRUNING=0 -DCROSS=powerpc64le-linux-gnu- -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/ppc-linux-gcc.cmake
@@ -243,7 +243,7 @@ jobs:
       runner: ${{ inputs.runner }}
       show-github-context: true
       extra-env-vars: |
-        EXTRA_CMAKE_FLAGS=-DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
+        EXTRA_CMAKE_FLAGS=-DCMAKE_C_COMPILER=clang-21 -DCMAKE_CXX_COMPILER=clang++-21
     strategy:
       matrix:
         avm-build-config:

@@ -4,7 +4,7 @@ on:
     inputs:
       runner:
         type: string
-        default: '["ubuntu-24.04"]'
+        default: '["ubuntu-26.04"]'
         required: false
       upload-artifact:
         type: boolean
@@ -41,10 +41,6 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft*
           sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 ccache yasm
-          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-14 20
-          sudo update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-14 20
-          sudo update-alternatives --set gcc /usr/bin/gcc-14
-          sudo update-alternatives --set g++ /usr/bin/g++-14
 
       - uses: ./.github/actions/common-setup
 
