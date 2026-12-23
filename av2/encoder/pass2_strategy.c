@@ -445,14 +445,18 @@ static double robust_awq_spike_reduction(const double *coded,
  *                                   top and bottom.
  * \param[in]    av_target_bandwidth The target bits per frame
  * \param[in]    allow_static_q_lower Whether to allow lower worst Q on static
- * sections
+ *                                   sections
+ * \param[in]    arf_stats           First pass stats of the ARF of this group,
+ *                                   or NULL for a clip-level estimate made
+ *                                   before any group is defined
  *
  * \return The maximum Q for frames in the group.
  */
 static int get_twopass_worst_quality(AV2_COMP *cpi, const double av_frame_err,
                                      double inactive_zone,
                                      int av_target_bandwidth,
-                                     int allow_static_q_lower) {
+                                     int allow_static_q_lower,
+                                     const FIRSTPASS_STATS *arf_stats) {
   const RATE_CONTROL *const rc = &cpi->rc;
   const AV2EncoderConfig *const oxcf = &cpi->oxcf;
   const RateControlCfg *const rc_cfg = &oxcf->rc_cfg;
@@ -473,18 +477,11 @@ static int get_twopass_worst_quality(AV2_COMP *cpi, const double av_frame_err,
     // Update bpm correction factor based on previous GOP rate error.
     twopass_update_bpm_factor(cpi, rate_err_tol);
 
-    int lower_qindex_on_static_frame = 0;
-    if (rc_cfg->mode == AVM_VBR && allow_static_q_lower &&
-        inactive_zone > 0.0) {
-      const int arf_off = AVMMAX(0, rc->baseline_gf_interval - 1);
-      const FIRSTPASS_STATS *cur_arf_stats =
-          read_frame_stats(&cpi->twopass, arf_off);
-      if (cur_arf_stats != NULL) {
-        lower_qindex_on_static_frame =
-            ((cur_arf_stats->coded_error / AVMMAX(1, num_mbs)) <
-             2.0 * av_err_per_mb);
-      }
-    }
+    const int lower_qindex_on_static_frame =
+        rc_cfg->mode == AVM_VBR && allow_static_q_lower &&
+        inactive_zone > 0.0 &&
+        (arf_stats == NULL ||
+         (arf_stats->coded_error / AVMMAX(1, num_mbs)) < 2.0 * av_err_per_mb);
     // Try and pick a max Q that will be high enough to encode the
     // content at the given rate.
     int q = find_qindex_by_rate_with_correction(
@@ -1074,6 +1071,30 @@ static int adjust_boost_bits_for_target_level(const AV2_COMP *const cpi,
   }
 
   return bits_assigned;
+}
+
+// Returns the maximum bits a single inter frame may be raised to: the maximum
+// frame bandwidth, further limited to 4 times the per-frame bits of any target
+// level (matching the ARF limit in adjust_boost_bits_for_target_level()).
+static int get_max_inter_frame_bits(const AV2_COMP *cpi) {
+  const AV2_COMMON *const cm = &cpi->common;
+  const SequenceHeader *const seq_params = &cm->seq_params;
+  double max_bits = cpi->rc.max_frame_bandwidth;
+  for (int index = 0; index < seq_params->operating_points_cnt_minus_1 + 1;
+       ++index) {
+    if (!is_in_operating_point(seq_params->operating_point_idc[index],
+                               cm->tlayer_id, cm->mlayer_id)) {
+      continue;
+    }
+    const AV2_LEVEL target_level =
+        cpi->level_params.target_seq_level_idx[index];
+    if (target_level >= SEQ_LEVELS) continue;
+    const double level_bitrate_limit = av2_get_max_bitrate_for_level(
+        target_level, seq_params->seq_tier, seq_params->seq_profile_idc,
+        cpi->level_params.multi_stream_scaling_x);
+    max_bits = AVMMIN(max_bits, 4.0 * level_bitrate_limit / cpi->framerate);
+  }
+  return (int)max_bits;
 }
 
 // Allocate bits to each frame in a GF / ARF group
@@ -2491,12 +2512,15 @@ static void define_gf_group(AV2_COMP *cpi, FIRSTPASS_STATS *this_frame,
         ((gf_stats.gf_group_inactive_zone_rows * 2) /
          (rc->baseline_gf_interval * (double)cm->mi_params.mb_rows));
 
+    const FIRSTPASS_STATS *const arf_stats =
+        read_frame_stats(twopass, rc->baseline_gf_interval - 1);
     const int allow_static_lower =
-        (group_av_inactive_zone > 0.10 && group_av_motion < 0.25);
+        (arf_stats != NULL && group_av_inactive_zone > 0.10 &&
+         group_av_motion < 0.25);
     int tmp_q;
     tmp_q = get_twopass_worst_quality(
         cpi, group_av_err, (group_av_skip_pct + group_av_inactive_zone),
-        vbr_group_bits_per_frame, allow_static_lower);
+        vbr_group_bits_per_frame, allow_static_lower, arf_stats);
     rc->active_worst_quality = AVMMAX(tmp_q, rc->active_worst_quality >> 1);
   }
 #endif
@@ -2655,12 +2679,16 @@ void av2_gop_bit_allocation(const AV2_COMP *cpi, RATE_CONTROL *const rc,
             sum_mix += mix[idx];
           }
           if (sum_mix > 0.0) {
+            // Never raise a frame above max_bits. Any bits left unassigned stay
+            // in kf_group_bits for later groups.
+            const int max_bits = get_max_inter_frame_bits(cpi);
             const double renorm = sum_prior / sum_mix;
             int64_t assigned = 0;
             int top_idx = -1;
             for (int idx = 0; idx < n; ++idx) {
               if (prior[idx] <= 0) continue;
-              const int v = AVMMAX(1, (int)(mix[idx] * renorm + 0.5));
+              const int v = (int)fclamp(mix[idx] * renorm + 0.5, 1.0,
+                                        (double)AVMMAX(prior[idx], max_bits));
               gf_group->bit_allocation[idx] = v;
               assigned += v;
               if (top_idx < 0 || v > gf_group->bit_allocation[top_idx]) {
@@ -2668,9 +2696,11 @@ void av2_gop_bit_allocation(const AV2_COMP *cpi, RATE_CONTROL *const rc,
               }
             }
             if (top_idx >= 0) {
-              const int64_t rem = (int64_t)sum_prior - assigned;
-              if (gf_group->bit_allocation[top_idx] + rem > 0) {
-                gf_group->bit_allocation[top_idx] += (int)rem;
+              const int64_t top_bits = gf_group->bit_allocation[top_idx] +
+                                       (int64_t)sum_prior - assigned;
+              if (top_bits > 0) {
+                gf_group->bit_allocation[top_idx] =
+                    (int)AVMMIN(top_bits, AVMMAX(prior[top_idx], max_bits));
               }
             }
           }
@@ -3631,7 +3661,7 @@ static void process_first_pass_stats(AV2_COMP *cpi,
         (section_inactive_zone > 0.10 && section_motion < 0.25);
     const int tmp_q = get_twopass_worst_quality(
         cpi, section_error, section_intra_skip + section_inactive_zone,
-        section_target_bandwidth, allow_static_lower);
+        section_target_bandwidth, allow_static_lower, NULL);
 
     rc->active_worst_quality = tmp_q;
     rc->last_q[INTER_FRAME] = tmp_q;
@@ -3888,7 +3918,9 @@ void av2_get_second_pass_params(AV2_COMP *cpi,
       int num_frames_to_detect_scenecut, frames_to_key;
       double kf_group_err = 0.0;
       num_frames_to_detect_scenecut = MAX_GF_LENGTH_LAP + 1;
-      frames_to_key = define_kf_interval(cpi, &this_frame, &kf_group_err,
+      // define_kf_interval() advances the stats it is given, so use a copy.
+      FIRSTPASS_STATS scan_frame = this_frame;
+      frames_to_key = define_kf_interval(cpi, &scan_frame, &kf_group_err,
                                          num_frames_to_detect_scenecut);
       if (frames_to_key != -1)
         rc->frames_to_key = AVMMIN(rc->frames_to_key, frames_to_key);
@@ -4148,8 +4180,10 @@ void av2_twopass_postencode_update(AV2_COMP *cpi) {
     }
   }
 
+  // A no-show forward keyframe is coded inside the previous keyframe group, so
+  // its surplus must not be redistributed here.
   if (cpi->common.current_frame.frame_type == KEY_FRAME &&
-      rc_cfg->mode == AVM_VBR && !cpi->lap_enabled &&
+      !cpi->no_show_fwd_kf && rc_cfg->mode == AVM_VBR && !cpi->lap_enabled &&
       !rc->this_key_frame_forced && rc->frames_to_key >= 4 &&
       twopass->kf_group_bits > 0 && rc->base_frame_target > 0 &&
       rc->projected_frame_size > 0) {
@@ -4183,10 +4217,14 @@ void av2_twopass_postencode_update(AV2_COMP *cpi) {
       const int gop_idx = cpi->gf_group.index;
       const int gop_sz = cpi->gf_group.size;
       const double gop_mult = fclamp(1.0 / rate_ratio, 0.70, 1.60);
+      const int max_bits = get_max_inter_frame_bits(cpi);
+      // Keep the group budget in sync for the TPL-driven reallocation.
+      rc->gf_group_bits = (int64_t)llround(rc->gf_group_bits * gop_mult);
       for (int k = gop_idx + 1; k < gop_sz; ++k) {
-        if (cpi->gf_group.bit_allocation[k] > 0) {
-          cpi->gf_group.bit_allocation[k] = AVMMAX(
-              1, (int)llround(cpi->gf_group.bit_allocation[k] * gop_mult));
+        const int prior_bits = cpi->gf_group.bit_allocation[k];
+        if (prior_bits > 0) {
+          cpi->gf_group.bit_allocation[k] = (int)clamp64(
+              llround(prior_bits * gop_mult), 1, AVMMAX(prior_bits, max_bits));
         }
       }
     }
@@ -4203,6 +4241,7 @@ void av2_twopass_postencode_update(AV2_COMP *cpi) {
     const int maxq_adj_limit = rc->worst_quality - rc->active_worst_quality;
     const int minq_adj_limit =
         (rc_cfg->mode == AVM_CQ ? MINQ_ADJ_LIMIT_CQ : MINQ_ADJ_LIMIT);
+    int minq_step = 0;
 
     // Undershoot (port of libaom rolling pct_error feedback).
     if ((rc_cfg->under_shoot_pct < 100) &&
@@ -4213,7 +4252,7 @@ void av2_twopass_postencode_update(AV2_COMP *cpi) {
                 rc->rolling_target_bits);
       if ((pct_error >= rc_cfg->under_shoot_pct) &&
           (rc->rate_error_estimate > 0)) {
-        twopass->extend_minq += 1;
+        minq_step = 1;
       }
       twopass->extend_maxq -= 1;
       // Overshoot.
@@ -4233,23 +4272,36 @@ void av2_twopass_postencode_update(AV2_COMP *cpi) {
             (rc_cfg->mode == AVM_CQ) ? (1 + AVMMIN(8, pct_error / 25)) : 1;
         twopass->extend_maxq += step;
       } else if (rc_cfg->mode == AVM_CQ && rc->vbr_bits_off_target < 0 &&
-                 rc->projected_frame_size > (rc->base_frame_target * 3) / 2) {
+                 rc->projected_frame_size >
+                     ((int64_t)rc->base_frame_target * 3) / 2) {
         twopass->extend_maxq += 2;
       }
-      twopass->extend_minq -= 1;
+      // Unwind positive values on any overshoot, but go negative only when the
+      // overshoot is out of tolerance both locally and clip-wide.
+      if (twopass->extend_minq > 0 || (pct_error >= rc_cfg->over_shoot_pct &&
+                                       rc->rate_error_estimate < 0)) {
+        minq_step = -1;
+      }
     } else {
       // Adjustment for extreme local overshoot.
-      if (rc->projected_frame_size > (2 * rc->base_frame_target) &&
-          rc->projected_frame_size > (2 * rc->avg_frame_bandwidth))
+      if (rc->projected_frame_size > 2 * (int64_t)rc->base_frame_target &&
+          rc->projected_frame_size > 2 * (int64_t)rc->avg_frame_bandwidth)
         ++twopass->extend_maxq;
       else if (rc->rolling_target_bits > rc->rolling_actual_bits)
         --twopass->extend_maxq;
     }
 
-    twopass->extend_minq =
-        clamp(twopass->extend_minq, -minq_adj_limit, minq_adj_limit);
+    // Unwind negative values on rolling undershoot or once the clip is back
+    // within budget.
+    if (twopass->extend_minq < 0 && minq_step == 0 &&
+        (rc->rolling_actual_bits < rc->rolling_target_bits ||
+         rc->vbr_bits_off_target >= 0)) {
+      minq_step = 1;
+    }
+
+    twopass->extend_minq = clamp(twopass->extend_minq + minq_step,
+                                 -minq_adj_limit, minq_adj_limit);
     twopass->extend_maxq = clamp(twopass->extend_maxq, 0, maxq_adj_limit);
-    twopass->extend_minq_fast = 0;
 
     // If there is a big and unexpected undershoot then feed the extra
     // bits back in quickly.
