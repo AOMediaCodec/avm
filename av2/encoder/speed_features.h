@@ -1769,11 +1769,13 @@ typedef struct REALTIME_SPEED_FEATURES {
   // 1: Enabled
   int skip_newmv_flat_blocks_screen_nonrd;
 
-  // Splits a 256x256, 128x128, 64x64, 32x32, or 16x16 block in 4:2:0 when a
-  // local 8x8 or 4x4 chroma area would lose its detail in the chroma
-  // transforms of the block. Only used for nonrd partitioning and screen
-  // content at speed >= 8.
-  bool split_for_chroma_detail;
+  // Splits square blocks in 4:2:0 when a local chroma area would lose detail
+  // in the chroma transforms of the block. Only used for non-RD partitioning
+  // and screen content at speed >= 8:
+  // 0: Disabled
+  // 1: Split 16x16..256x256 blocks
+  // 2: Split 32x32..256x256 blocks
+  int split_for_chroma_detail;
 
   // Motion-aware non-RD partition refinement for camera inter frames at
   // speed >= 8: biases variance-based partitioning away from 16x16->8x8

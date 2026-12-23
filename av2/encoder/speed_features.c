@@ -1530,7 +1530,15 @@ static void set_rt_speed_features_framesize_independent(
     if (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN) {
       sf->intra_sf.intra_mode_prune_top = 3;
       sf->rt_sf.skip_newmv_flat_blocks_screen_nonrd = 1;
-      sf->rt_sf.split_for_chroma_detail = true;
+      sf->rt_sf.split_for_chroma_detail = 1;
+    }
+  }
+
+  if (speed >= 9) {
+    sf->rt_sf.hybrid_intra_pickmode_nonrd = false;
+    sf->lpf_sf.cdef_pick_method = CDEF_PICK_FROM_Q;
+    if (sf->rt_sf.split_for_chroma_detail) {
+      sf->rt_sf.split_for_chroma_detail = 2;
     }
   }
 }
@@ -1597,6 +1605,12 @@ static void set_rt_speed_features_framesize_dependent(AV2_COMP *const cpi,
       sf->rt_sf.nonrd_prune_inter_ac_var = is_cam ? 1 : 0;
       sf->rt_sf.use_comp_ref_nonrd = is_cam ? 1 : 0;
       sf->rt_sf.motion_part_refine_nonrd = is_cam && !frame_is_intra_only(cm);
+      if (speed >= 9) {
+        sf->rd_sf.optimize_coefficients = NO_TRELLIS_OPT;
+        if (!frame_is_intra_only(cm)) {
+          sf->mv_sf.subpel_force_stop = QUARTER_PEL;
+        }
+      }
     }
     set_speed_feature_params(cpi);
   }
@@ -2009,7 +2023,7 @@ static AVM_INLINE void init_rt_sf(REALTIME_SPEED_FEATURES *rt_sf) {
   rt_sf->nonrd_preserve_sec_ref_zeromv = 0;
   rt_sf->use_color_sensitivity_nonrd = 0;
   rt_sf->skip_newmv_flat_blocks_screen_nonrd = 0;
-  rt_sf->split_for_chroma_detail = false;
+  rt_sf->split_for_chroma_detail = 0;
   rt_sf->motion_part_refine_nonrd = false;
   rt_sf->nonrd_winner_inter_tx_search = 0;
   rt_sf->nonrd_reduced_inter_tx_set = 0;
