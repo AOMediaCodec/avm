@@ -329,10 +329,10 @@ static AVM_INLINE void set_max_min_partition_size(SuperBlockEnc *sb_enc,
 
 // Allocates memory for 'InterModesInfo' buffer, which is used during the
 // evaluation of inter modes. The allocation is avoided for intra frames as
-// this buffer is required only for inter frames.
+// this buffer is required only for inter frames, and reused if already present.
 static AVM_INLINE void alloc_inter_modes_info_data(AV2_COMMON *const cm,
                                                    struct macroblock *mb) {
-  if (frame_is_intra_only(cm)) return;
+  if (frame_is_intra_only(cm) || mb->inter_modes_info != NULL) return;
   CHECK_MEM_ERROR(cm, mb->inter_modes_info,
                   (InterModesInfo *)avm_malloc(sizeof(*mb->inter_modes_info)));
 }

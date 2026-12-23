@@ -172,11 +172,18 @@ static INLINE void yuvconfig2image(avm_image_t *img,
   img->max_height = yv12->max_height;
 }
 
-static INLINE avm_codec_err_t image2yuvconfig(const avm_image_t *img,
-                                              YV12_BUFFER_CONFIG *yv12) {
+/* Flag set on a temporary YV12_BUFFER_CONFIG whose plane buffers point directly
+ * to 8-bit uint8_t samples with byte strides, to be zero-extended into 16-bit
+ * samples directly by av2_copy_and_extend_frame(). */
+#define AVM_YV12_FLAG_LOWBD_SRC (1 << 0)
+
+static INLINE void init_yuvconfig_from_image(const avm_image_t *img,
+                                             YV12_BUFFER_CONFIG *yv12,
+                                             int null_chroma) {
   yv12->y_buffer = (uint16_t *)img->planes[AVM_PLANE_Y];
-  yv12->u_buffer = (uint16_t *)img->planes[AVM_PLANE_U];
-  yv12->v_buffer = (uint16_t *)img->planes[AVM_PLANE_V];
+  yv12->u_buffer = null_chroma ? NULL : (uint16_t *)img->planes[AVM_PLANE_U];
+  yv12->v_buffer = null_chroma ? NULL : (uint16_t *)img->planes[AVM_PLANE_V];
+  yv12->uv_stride = null_chroma ? 0 : img->stride[AVM_PLANE_U];
 
   yv12->y_crop_width = img->d_w;
   yv12->y_crop_height = img->d_h;
@@ -195,15 +202,22 @@ static INLINE avm_codec_err_t image2yuvconfig(const avm_image_t *img,
       (yv12->y_crop_height + img->y_chroma_shift) >> img->y_chroma_shift;
 
   yv12->y_stride = img->stride[AVM_PLANE_Y];
-  yv12->uv_stride = img->stride[AVM_PLANE_U];
   yv12->bit_depth = img->bit_depth;
   yv12->flags = 0;
   yv12->color_primaries = img->cp;
   yv12->transfer_characteristics = img->tc;
   yv12->matrix_coefficients = img->mc;
-  yv12->monochrome = img->monochrome;
+  yv12->monochrome = (null_chroma || img->monochrome) ? 1 : 0;
   yv12->chroma_sample_position = img->csp;
   yv12->color_range = img->range;
+  yv12->subsampling_x = img->x_chroma_shift;
+  yv12->subsampling_y = img->y_chroma_shift;
+  yv12->metadata = img->metadata;
+}
+
+static INLINE avm_codec_err_t image2yuvconfig(const avm_image_t *img,
+                                              YV12_BUFFER_CONFIG *yv12) {
+  init_yuvconfig_from_image(img, yv12, /*null_chroma=*/0);
 
   // In avm_image_t
   //     planes point to uint8 address of start of data
@@ -223,10 +237,16 @@ static INLINE avm_codec_err_t image2yuvconfig(const avm_image_t *img,
   // border or stride_align is less than 32.
   int border = (yv12->y_stride - (int)((img->w + 31) & ~31)) / 2;
   yv12->border = (border < 0) ? 0 : border;
-  yv12->subsampling_x = img->x_chroma_shift;
-  yv12->subsampling_y = img->y_chroma_shift;
-  yv12->metadata = img->metadata;
   return AVM_CODEC_OK;
+}
+
+static INLINE void image2yuvconfig_lowbd(const avm_image_t *img,
+                                         YV12_BUFFER_CONFIG *yv12,
+                                         int monochrome) {
+  assert(!(img->fmt & AVM_IMG_FMT_HIGHBITDEPTH));
+  init_yuvconfig_from_image(img, yv12, monochrome || img->monochrome);
+  yv12->flags = AVM_YV12_FLAG_LOWBD_SRC;
+  yv12->border = 0;
 }
 
 static INLINE void image2yuvconfig_upshift(avm_image_t *hbd_img,

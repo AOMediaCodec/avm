@@ -3644,6 +3644,67 @@ static void report_stats(AV2_COMP *cpi, size_t frame_size, uint64_t cx_time) {
   }
 }
 
+static bool can_use_zerocopy_lowbd(const avm_codec_alg_priv_t *ctx,
+                                   const avm_image_t *img) {
+  const AV2_COMP *const cpi = ctx->cpi;
+#if CONFIG_TUNE_VMAF
+  if (!is_stat_generation_stage(cpi) &&
+      cpi->oxcf.tune_cfg.tuning == AVM_TUNE_VMAF_MAX_GAIN) {
+    return false;
+  }
+#endif
+#if CONFIG_DENOISE
+  if (cpi->oxcf.noise_level > 0) return false;
+#endif
+  (void)cpi;
+  // Require 2-byte aligned plane pointers because YV12_BUFFER_CONFIG stores
+  // them as uint16_t*, and identical U/V strides since YV12_BUFFER_CONFIG has
+  // a single uv_stride.
+  if (((uintptr_t)img->planes[AVM_PLANE_Y] & 1) != 0) return false;
+  if (!ctx->cfg.monochrome && !img->monochrome) {
+    if (img->stride[AVM_PLANE_U] != img->stride[AVM_PLANE_V] ||
+        (((uintptr_t)img->planes[AVM_PLANE_U] |
+          (uintptr_t)img->planes[AVM_PLANE_V]) &
+         1) != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static int compute_max_num_workers(AV2_COMP *cpi) {
+#if CONFIG_MULTITHREAD
+  const int max_threads = cpi->oxcf.max_threads;
+  if (max_threads <= 1) return 1;
+  if (cpi->oxcf.pass == 1) return av2_fp_compute_num_enc_workers(cpi);
+
+  const AV2_COMMON *const cm = &cpi->common;
+  const ToolCfg *const tool_cfg = &cpi->oxcf.tool_cfg;
+  const int mi_rows = cm->mi_params.mi_rows;
+  const int mi_cols = cm->mi_params.mi_cols;
+  int num_workers = av2_compute_num_enc_workers(cpi, max_threads);
+  if (!is_lossless_requested(&cpi->oxcf.rc_cfg) && mi_rows > 0 && mi_cols > 0) {
+    if (tool_cfg->enable_deblocking && cm->mib_size_log2 > 0) {
+      const int sb_rows =
+          ALIGN_POWER_OF_TWO(mi_rows, cm->mib_size_log2) >> cm->mib_size_log2;
+      num_workers = AVMMAX(num_workers, sb_rows * av2_num_planes(cm));
+    }
+    const int nvfb = (mi_rows + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
+    if (tool_cfg->enable_cdef) {
+      const int nhfb = (mi_cols + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
+      num_workers = AVMMAX(num_workers, nvfb * nhfb);
+    } else if (tool_cfg->enable_ccso || tool_cfg->enable_restoration ||
+               tool_cfg->enable_gdf) {
+      num_workers = AVMMAX(num_workers, nvfb);
+    }
+  }
+  return AVMMAX(AVMMIN(num_workers, max_threads), 1);
+#else
+  (void)cpi;
+  return 1;
+#endif  // CONFIG_MULTITHREAD
+}
+
 // TODO(Mufaddal): Check feasibility of abstracting functions related to LAP
 // into a separate function.
 static avm_codec_err_t encoder_encode(avm_codec_alg_priv_t *ctx,
@@ -3766,18 +3827,24 @@ static avm_codec_err_t encoder_encode(avm_codec_alg_priv_t *ctx,
       YV12_BUFFER_CONFIG sd;
       memset(&sd, 0, sizeof(sd));
       avm_image_t *hbd_img = NULL;
-      // May need to allocate larger buffer to use hbd internal.
+      // Upshift 8-bit inputs directly into the lookahead buffer when no
+      // pre-lookahead 16-bit consumer (denoise / VMAF preprocessing) needs an
+      // intermediate buffer, avoiding per-frame allocation and double copy.
       if (!(img->fmt & AVM_IMG_FMT_HIGHBITDEPTH)) {
-        hbd_img = avm_img_alloc(NULL, img->fmt | AVM_IMG_FMT_HIGHBITDEPTH,
-                                img->d_w, img->d_h, 32);
-        if (!hbd_img) {
-          cpi->common.error.setjmp = 0;
-          if (cpi_lap != NULL) {
-            cpi_lap->common.error.setjmp = 0;
+        if (can_use_zerocopy_lowbd(ctx, img)) {
+          image2yuvconfig_lowbd(img, &sd, ctx->cfg.monochrome);
+        } else {
+          hbd_img = avm_img_alloc(NULL, img->fmt | AVM_IMG_FMT_HIGHBITDEPTH,
+                                  img->d_w, img->d_h, 32);
+          if (!hbd_img) {
+            cpi->common.error.setjmp = 0;
+            if (cpi_lap != NULL) {
+              cpi_lap->common.error.setjmp = 0;
+            }
+            return AVM_CODEC_MEM_ERROR;
           }
-          return AVM_CODEC_MEM_ERROR;
+          image2yuvconfig_upshift(hbd_img, img, &sd);
         }
-        image2yuvconfig_upshift(hbd_img, img, &sd);
       } else {
         res = image2yuvconfig(img, &sd);
       }
@@ -3857,14 +3924,10 @@ static avm_codec_err_t encoder_encode(avm_codec_alg_priv_t *ctx,
     int index_size = 0;
     int has_no_show_keyframe = 0;
     unsigned int tu_lib_flags = 0;
-    int num_workers = 0;
-
-    if (cpi->oxcf.pass == 1)
-      num_workers = av2_fp_compute_num_enc_workers(cpi);
-    else
-      num_workers = av2_compute_num_enc_workers(cpi, cpi->oxcf.max_threads);
-    if ((num_workers > 1) && (cpi->mt_info.num_workers == 0))
-      av2_create_workers(cpi, num_workers);
+    if (cpi->mt_info.num_workers == 0) {
+      const int num_workers = compute_max_num_workers(cpi);
+      if (num_workers > 1) av2_create_workers(cpi, num_workers);
+    }
 
     // Call for LAP stage
     if (cpi_lap != NULL) {
