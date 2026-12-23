@@ -847,21 +847,15 @@ void av2_quant(const int use_deadzone_boost, MACROBLOCK *x, int plane,
     }
   }
 
-  set_bob(x, plane, block, txfm_param->tx_size, txfm_param->primary_tx_type);
+  if (txfm_param->primary_tx_type == IDTX) {
+    set_bob(x, plane, block, txfm_param->tx_size, txfm_param->primary_tx_type);
+  } else {
+    p->bobs[block] = 0;
+  }
 
   MACROBLOCKD *const xd = &x->e_mbd;
-  const int16_t *const scan = scan_order->scan;
   if (plane == AVM_PLANE_V) {
-    tran_low_t *const qcoeff_u = x->plane[AVM_PLANE_U].qcoeff + block_offset;
     xd->eob_u_flag = x->plane[AVM_PLANE_U].eobs[block] ? 1 : 0;
-    const int width = get_txb_wide(txfm_param->tx_size);
-    const int height = get_txb_high(txfm_param->tx_size);
-    memset(xd->tmp_sign, 0, width * height * sizeof(int32_t));
-    for (int c = 0; c < x->plane[AVM_PLANE_U].eobs[block]; ++c) {
-      const int pos = scan[c];
-      int sign = (qcoeff_u[pos] < 0) ? 1 : 0;
-      if (abs(qcoeff_u[pos])) xd->tmp_sign[pos] = (sign ? 2 : 1);
-    }
   }
 
   // use_optimize_b is true means av2_optimize_b will be called,
@@ -1078,7 +1072,8 @@ static void encode_block(int plane, int block, int blk_row, int blk_col,
         plane == PLANE_TYPE_Y && ph_allowed_tx_types[tx_type.primary_tx] &&
         (p->eobs[block] > PHTHRESH);
 
-    if (quant_param.use_optimize_b && do_trellis) {
+    if (quant_param.use_optimize_b && do_trellis &&
+        (fsc_mode || p->eobs[block] != 0)) {
       TXB_CTX txb_ctx;
       get_txb_ctx(plane_bsize, tx_size, plane, a, l, &txb_ctx,
                   mbmi->fsc_mode[xd->tree_type == CHROMA_PART] &&
@@ -1602,7 +1597,7 @@ void av2_encode_block_intra(int plane, int block, int blk_row, int blk_col,
         plane == PLANE_TYPE_Y && ph_allowed_tx_types[tx_type.primary_tx] &&
         (*eob > PHTHRESH);
 
-    if (quant_param.use_optimize_b && do_trellis) {
+    if (quant_param.use_optimize_b && do_trellis && (fsc_mode || *eob != 0)) {
       TXB_CTX txb_ctx;
       get_txb_ctx(plane_bsize, tx_size, plane, a, l, &txb_ctx,
                   mbmi->fsc_mode[xd->tree_type == CHROMA_PART] &&
@@ -1635,7 +1630,7 @@ void av2_encode_block_intra(int plane, int block, int blk_row, int blk_col,
                         tx_type.primary_tx, &quant_param);
       av2_xform_quant(use_deadzone_boost, cm, x, plane, block, blk_row, blk_col,
                       plane_bsize, &txfm_param, &quant_param);
-      if (quant_param.use_optimize_b && do_trellis) {
+      if (quant_param.use_optimize_b && do_trellis && (fsc_mode || *eob != 0)) {
         TXB_CTX txb_ctx;
         get_txb_ctx(plane_bsize, tx_size, plane, a, l, &txb_ctx,
                     mbmi->fsc_mode[xd->tree_type == CHROMA_PART] &&
@@ -1871,7 +1866,7 @@ void av2_encode_block_intra_joint_uv(int block, int blk_row, int blk_col,
                         tx_type.primary_tx, &quant_param);
       av2_xform_quant(0, cm, x, AVM_PLANE_U, block, blk_row, blk_col,
                       plane_bsize, &txfm_param, &quant_param);
-      if (quant_param.use_optimize_b) {
+      if (quant_param.use_optimize_b && *eob_c1 != 0) {
         const ENTROPY_CONTEXT *a = &args->ta[blk_col];
         const ENTROPY_CONTEXT *l = &args->tl[blk_row];
         TXB_CTX txb_ctx;
@@ -1888,7 +1883,7 @@ void av2_encode_block_intra_joint_uv(int block, int blk_row, int blk_col,
     av2_xform_quant(0, cm, x, plane, block, blk_row, blk_col, plane_bsize,
                     &txfm_param, &quant_param);
 
-    if (quant_param.use_optimize_b) {
+    if (quant_param.use_optimize_b && x->plane[plane].eobs[block] != 0) {
       const ENTROPY_CONTEXT *a =
           &args->ta[blk_col + (plane - AVM_PLANE_U) * MAX_MIB_SIZE];
       const ENTROPY_CONTEXT *l =

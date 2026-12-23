@@ -434,6 +434,7 @@ list(
   APPEND
   AVM_AV2_ENCODER_INTRIN_SSE2
   "${AVM_ROOT}/av2/encoder/x86/encodetxb_sse2.c"
+  "${AVM_ROOT}/av2/encoder/x86/encodetxb_x86.h"
   "${AVM_ROOT}/av2/encoder/x86/highbd_block_error_intrin_sse2.c"
   "${AVM_ROOT}/av2/encoder/x86/highbd_temporal_filter_sse2.c"
   "${AVM_ROOT}/av2/encoder/x86/intra_mode_mlp_sse2.c"
@@ -461,13 +462,17 @@ list(
   "${AVM_ROOT}/av2/encoder/x86/highbd_fwd_txfm_avx2.c"
   "${AVM_ROOT}/av2/encoder/x86/wedge_utils_avx2.c"
   "${AVM_ROOT}/av2/encoder/x86/encodetxb_avx2.c"
+  "${AVM_ROOT}/av2/encoder/x86/encodetxb_avx2.h"
   "${AVM_ROOT}/av2/encoder/x86/intra_mode_mlp_avx2.c"
   "${AVM_ROOT}/av2/encoder/x86/rdopt_avx2.c"
   "${AVM_ROOT}/av2/encoder/x86/pickrst_avx2.c")
 
-list(APPEND AVM_AV2_ENCODER_INTRIN_AVX512
-     "${AVM_ROOT}/av2/encoder/x86/highbd_fwd_txfm_avx512.c"
-     "${AVM_ROOT}/av2/encoder/x86/trellis_quant_avx512.c")
+list(
+  APPEND
+  AVM_AV2_ENCODER_INTRIN_AVX512
+  "${AVM_ROOT}/av2/encoder/x86/encodetxb_avx512.c"
+  "${AVM_ROOT}/av2/encoder/x86/highbd_fwd_txfm_avx512.c"
+  "${AVM_ROOT}/av2/encoder/x86/trellis_quant_avx512.c")
 
 list(
   APPEND
