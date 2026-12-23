@@ -2924,6 +2924,69 @@ const SadMxNx4Param x4d_avx2_tests[] = {
 INSTANTIATE_TEST_SUITE_P(AVX2, SADx4Test, ::testing::ValuesIn(x4d_avx2_tests));
 #endif  // HAVE_AVX2
 
+#if HAVE_AVX512
+#define SAD_AVX512_BD(w, h, pre, suf)           \
+  make_tuple(w, h, &pre##w##x##h##suf, 8),      \
+      make_tuple(w, h, &pre##w##x##h##suf, 10), \
+      make_tuple(w, h, &pre##w##x##h##suf, 12)
+#define SAD_AVX512_COMMON(pre, suf)                                         \
+  SAD_AVX512_BD(256, 256, pre, suf), SAD_AVX512_BD(256, 128, pre, suf),     \
+      SAD_AVX512_BD(128, 256, pre, suf), SAD_AVX512_BD(128, 128, pre, suf), \
+      SAD_AVX512_BD(128, 64, pre, suf), SAD_AVX512_BD(64, 128, pre, suf),   \
+      SAD_AVX512_BD(64, 64, pre, suf), SAD_AVX512_BD(64, 32, pre, suf),     \
+      SAD_AVX512_BD(64, 16, pre, suf), SAD_AVX512_BD(32, 64, pre, suf),     \
+      SAD_AVX512_BD(32, 32, pre, suf), SAD_AVX512_BD(32, 16, pre, suf)
+
+const SadMxNParam avx512_tests[] = {
+  SAD_AVX512_COMMON(avm_highbd_sad, _avx512),
+  SAD_AVX512_BD(64, 8, avm_highbd_sad, _avx512),
+  SAD_AVX512_BD(32, 8, avm_highbd_sad, _avx512),
+};
+INSTANTIATE_TEST_SUITE_P(AVX512, SADTest, ::testing::ValuesIn(avx512_tests));
+
+const SadSkipMxNParam skip_avx512_tests[] = {
+  SAD_AVX512_COMMON(avm_highbd_sad_skip_, _avx512),
+};
+INSTANTIATE_TEST_SUITE_P(AVX512, SADSkipTest,
+                         ::testing::ValuesIn(skip_avx512_tests));
+
+const SadMxNAvgParam avg_avx512_tests[] = {
+  SAD_AVX512_COMMON(avm_highbd_sad, _avg_avx512),
+  SAD_AVX512_BD(64, 8, avm_highbd_sad, _avg_avx512),
+  SAD_AVX512_BD(64, 4, avm_highbd_sad, _avg_avx512),
+  SAD_AVX512_BD(32, 8, avm_highbd_sad, _avg_avx512),
+  SAD_AVX512_BD(32, 4, avm_highbd_sad, _avg_avx512),
+  SAD_AVX512_BD(16, 64, avm_highbd_sad, _avg_avx512),
+  SAD_AVX512_BD(16, 32, avm_highbd_sad, _avg_avx512),
+  SAD_AVX512_BD(16, 16, avm_highbd_sad, _avg_avx512),
+  SAD_AVX512_BD(16, 8, avm_highbd_sad, _avg_avx512),
+};
+INSTANTIATE_TEST_SUITE_P(AVX512, SADavgTest,
+                         ::testing::ValuesIn(avg_avx512_tests));
+
+const SadMxNx4Param x4d_avx512_tests[] = {
+  SAD_AVX512_COMMON(avm_highbd_sad, x4d_avx512),
+  SAD_AVX512_BD(64, 8, avm_highbd_sad, x4d_avx512),
+  SAD_AVX512_BD(64, 4, avm_highbd_sad, x4d_avx512),
+  SAD_AVX512_BD(32, 8, avm_highbd_sad, x4d_avx512),
+  SAD_AVX512_BD(32, 4, avm_highbd_sad, x4d_avx512),
+};
+INSTANTIATE_TEST_SUITE_P(AVX512, SADx4Test,
+                         ::testing::ValuesIn(x4d_avx512_tests));
+
+const SadSkipMxNx4Param skip_x4d_avx512_tests[] = {
+  SAD_AVX512_COMMON(avm_highbd_sad_skip_, x4d_avx512),
+  SAD_AVX512_BD(64, 8, avm_highbd_sad_skip_, x4d_avx512),
+  SAD_AVX512_BD(64, 4, avm_highbd_sad_skip_, x4d_avx512),
+  SAD_AVX512_BD(32, 8, avm_highbd_sad_skip_, x4d_avx512),
+};
+INSTANTIATE_TEST_SUITE_P(AVX512, SADSkipx4Test,
+                         ::testing::ValuesIn(skip_x4d_avx512_tests));
+
+#undef SAD_AVX512_COMMON
+#undef SAD_AVX512_BD
+#endif  // HAVE_AVX512
+
 #if HAVE_NEON
 // Every plain highbd x4d size (avm_dsp_rtcd_defs.pl, all 31), at 8, 10 and
 // 12 bits.
