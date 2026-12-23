@@ -644,11 +644,28 @@ static void init_config(cfg_options_t *config) {
 
 int read_icc_profile(struct AvxEncoderConfig *global, const char *file) {
   FILE *f = fopen(file, "r");
-  fseek(f, 0, SEEK_END);
-  global->encoder_config.icc_size = AVMMIN(ftell(f), 128);
-  fseek(f, 0, SEEK_SET);
+  if (!f) fatal("Failed to open ICC profile file '%s'", file);
+  if (fseek(f, 0, SEEK_END) != 0) {
+    fclose(f);
+    fatal("Failed to seek ICC profile file '%s'", file);
+  }
+  const long file_size = ftell(f);
+  if (file_size < 0) {
+    fclose(f);
+    fatal("Failed to get ICC profile file size for '%s'", file);
+  }
+  global->encoder_config.icc_size = AVMMIN((size_t)file_size, 128);
+  if (fseek(f, 0, SEEK_SET) != 0) {
+    fclose(f);
+    fatal("Failed to rewind ICC profile file '%s'", file);
+  }
+  free(global->encoder_config.icc_data);
   global->encoder_config.icc_data =
       (uint8_t *)malloc(global->encoder_config.icc_size);
+  if (!global->encoder_config.icc_data) {
+    fclose(f);
+    fatal("Failed to allocate ICC profile buffer");
+  }
   fread(global->encoder_config.icc_data, 1, global->encoder_config.icc_size, f);
   fclose(f);
   printf("Read ICC metadata with size=%d\n",
@@ -808,7 +825,8 @@ static void open_input_file(struct AvxInputContext *input,
      * progress info.
      */
     input->length = ftello(input->file);
-    rewind(input->file);
+    if (fseeko(input->file, 0, SEEK_SET) != 0)
+      fatal("Failed to rewind input file");
   }
 
   /* Default to 1:1 pixel aspect ratio. */
@@ -2132,6 +2150,7 @@ int main(int argc, const char **argv_) {
 
   FOREACH_STREAM(stream, streams) {
     if (stream->config.recon_fn != NULL) {
+      if (recon_file != NULL) fclose(recon_file);
       recon_file = fopen(stream->config.recon_fn, "wb");
       if (!recon_file) fatal("Failed to open recon file");
     }

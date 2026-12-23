@@ -329,6 +329,9 @@ int main(int argc, char *argv[]) {
                      info.frame_height, 1)) {
     die("Failed to allocate image.");
   }
+  if (!args.input) {
+    die("Input file not specified.");
+  }
   infile = fopen(args.input, "rb");
   if (!infile) {
     die("Failed to open input file:", args.input);

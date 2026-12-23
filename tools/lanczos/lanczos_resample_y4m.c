@@ -299,6 +299,10 @@ int main(int argc, char *argv[]) {
   int nhdrwords;
   char *hdrwords[Y4M_HDR_MAX_WORDS];
   FILE *fin = fopen(y4m_input, "rb");
+  if (!fin) {
+    fprintf(stderr, "Failed to open input file %s\n", y4m_input);
+    exit(1);
+  }
   if (!fgets(hdr, sizeof(hdr), fin)) {
     printf("Invalid y4m file %s\n", y4m_input);
     usage_and_exit(argv[0]);
@@ -358,6 +362,11 @@ int main(int argc, char *argv[]) {
                     ryheight);
   // printf("Resampled header = %s\n", rhdr);
   FILE *fout = fopen(y4m_output, "wb");
+  if (!fout) {
+    fprintf(stderr, "Failed to open output file %s\n", y4m_output);
+    fclose(fin);
+    exit(1);
+  }
   fwrite(rhdr, strlen(rhdr), 1, fout);
 
   const int ruvwidth = subx ? (rywidth + 1) >> 1 : rywidth;

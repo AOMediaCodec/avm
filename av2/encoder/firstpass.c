@@ -818,6 +818,10 @@ static void print_reconstruction_frame(
   } else {
     recon_file = fopen(filename, "ab");
   }
+  if (!recon_file) {
+    fprintf(stderr, "%s: fopen(\"%s\") failed\n", __func__, filename);
+    abort();
+  }
 
   fwrite(last_frame->buffer_alloc, last_frame->frame_size, 1, recon_file);
   fclose(recon_file);

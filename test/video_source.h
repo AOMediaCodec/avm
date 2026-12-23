@@ -76,6 +76,7 @@ static FILE *GetTempOutFile(std::string *file_name) {
 #else
   char name_template[] = "/tmp/libavmtest.XXXXXX";
   const int fd = mkstemp(name_template);
+  if (fd < 0) return NULL;
   *file_name = name_template;
   return fdopen(fd, "wb+");
 #endif
