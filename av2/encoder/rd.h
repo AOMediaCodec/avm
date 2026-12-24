@@ -275,29 +275,6 @@ static INLINE void av2_set_error_per_bit(MvCosts *mv_costs, int rdmult) {
   mv_costs->errorperbit = AVMMAX(rdmult >> RD_EPB_SHIFT, 1);
 }
 
-// Get the threshold for R-D optimization of coefficients depending upon mode
-// decision/winner mode processing
-static INLINE uint32_t get_rd_opt_coeff_thresh(
-    const uint32_t *const coeff_opt_dist_threshold,
-    int enable_winner_mode_for_coeff_opt, int is_winner_mode) {
-  // Default initialization of threshold
-  uint32_t coeff_opt_thresh = coeff_opt_dist_threshold[DEFAULT_EVAL];
-  // TODO(any): Experiment with coeff_opt_dist_threshold values when
-  // enable_winner_mode_for_coeff_opt is ON
-  // TODO(any): Skip the winner mode processing for blocks with lower residual
-  // energy as R-D optimization of coefficients would have been enabled during
-  // mode decision
-  if (enable_winner_mode_for_coeff_opt) {
-    // Use conservative threshold during mode decision and perform R-D
-    // optimization of coeffs always for winner modes
-    if (is_winner_mode)
-      coeff_opt_thresh = coeff_opt_dist_threshold[WINNER_MODE_EVAL];
-    else
-      coeff_opt_thresh = coeff_opt_dist_threshold[MODE_EVAL];
-  }
-  return coeff_opt_thresh;
-}
-
 // Used to reset the state of tx/mb rd hash information
 static INLINE void reset_hash_records(TxfmSearchInfo *const txfm_info) {
   // Reset the state for use_mb_rd_hash

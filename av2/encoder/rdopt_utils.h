@@ -210,11 +210,6 @@ static INLINE int is_winner_mode_processing_enabled(const struct AV2_COMP *cpi,
                                                     MB_MODE_INFO *const mbmi) {
   const SPEED_FEATURES *sf = &cpi->sf;
 
-  // Check speed feature related to winner mode processing
-  if (sf->winner_mode_sf.enable_winner_mode_for_coeff_opt &&
-      cpi->optimize_seg_arr[mbmi->segment_id] != NO_TRELLIS_OPT &&
-      cpi->optimize_seg_arr[mbmi->segment_id] != FINAL_PASS_TRELLIS_OPT)
-    return 1;
   if (sf->winner_mode_sf.disable_multiway_tx_part_in_rough_mode &&
       mbmi->region_type == MIXED_INTER_INTRA_REGION)
     return 1;
@@ -286,6 +281,12 @@ static INLINE void set_mode_eval_params(const struct AV2_COMP *cpi,
   TxfmSearchParams *txfm_params = &x->txfm_search_params;
   TxfmSearchInfo *txfm_info = &x->txfm_search_info;
 
+  // Thresholds for R-D optimization of coefficients do not vary by eval stage.
+  txfm_params->coeff_opt_dist_threshold =
+      winner_mode_params->coeff_opt_dist_threshold;
+  txfm_params->coeff_opt_satd_threshold =
+      winner_mode_params->coeff_opt_satd_threshold;
+
   switch (mode_eval_type) {
     case DEFAULT_EVAL:
       txfm_params->use_default_inter_tx_type = 0;
@@ -297,11 +298,6 @@ static INLINE void set_mode_eval_params(const struct AV2_COMP *cpi,
       // Set default transform domain distortion type
       set_tx_domain_dist_params(winner_mode_params, txfm_params, 0, 0);
 
-      // Get default threshold for R-D optimization of coefficients
-      txfm_params->coeff_opt_dist_threshold = get_rd_opt_coeff_thresh(
-          winner_mode_params->coeff_opt_dist_threshold, 0, 0);
-      txfm_params->coeff_opt_satd_threshold = get_rd_opt_coeff_thresh(
-          winner_mode_params->coeff_opt_satd_threshold, 0, 0);
       txfm_params->eval_mode_type = DEFAULT_EVAL;
       // Set default transform size search method
       set_tx_size_search_method(cm, txfm_params,
@@ -323,14 +319,6 @@ static INLINE void set_mode_eval_params(const struct AV2_COMP *cpi,
           winner_mode_params, txfm_params,
           sf->winner_mode_sf.enable_winner_mode_for_use_tx_domain_dist, 0);
 
-      // Get threshold for R-D optimization of coefficients during mode
-      // evaluation
-      txfm_params->coeff_opt_dist_threshold = get_rd_opt_coeff_thresh(
-          winner_mode_params->coeff_opt_dist_threshold,
-          sf->winner_mode_sf.enable_winner_mode_for_coeff_opt, 0);
-      txfm_params->coeff_opt_satd_threshold = get_rd_opt_coeff_thresh(
-          winner_mode_params->coeff_opt_satd_threshold,
-          sf->winner_mode_sf.enable_winner_mode_for_coeff_opt, 0);
       txfm_params->eval_mode_type = MODE_EVAL;
       // Set the transform size search method for mode evaluation
       set_tx_size_search_method(cm, txfm_params,
@@ -353,15 +341,6 @@ static INLINE void set_mode_eval_params(const struct AV2_COMP *cpi,
       set_tx_domain_dist_params(
           winner_mode_params, txfm_params,
           sf->winner_mode_sf.enable_winner_mode_for_use_tx_domain_dist, 1);
-
-      // Get threshold for R-D optimization of coefficients for winner mode
-      // evaluation
-      txfm_params->coeff_opt_dist_threshold = get_rd_opt_coeff_thresh(
-          winner_mode_params->coeff_opt_dist_threshold,
-          sf->winner_mode_sf.enable_winner_mode_for_coeff_opt, 1);
-      txfm_params->coeff_opt_satd_threshold = get_rd_opt_coeff_thresh(
-          winner_mode_params->coeff_opt_satd_threshold,
-          sf->winner_mode_sf.enable_winner_mode_for_coeff_opt, 1);
 
       // Set the transform size search method for winner mode evaluation
       set_tx_size_search_method(cm, txfm_params,

@@ -74,8 +74,6 @@ enum {
 enum {
   // Try the full image with different values.
   LPF_PICK_FROM_FULL_IMAGE,
-  // Try the full image filter search with non-dual filter only.
-  LPF_PICK_FROM_FULL_IMAGE_NON_DUAL,
   // Try a small portion of the image with different values.
   LPF_PICK_FROM_SUBIMAGE,
   // Estimate the level based on quantizer and frame type
@@ -1467,9 +1465,6 @@ typedef struct TX_SPEED_FEATURES {
 } TX_SPEED_FEATURES;
 
 typedef struct RD_CALC_SPEED_FEATURES {
-  // Fast approximation of av2_model_rd_from_var_lapndz
-  int simple_model_rd_from_var;
-
   // Use regular scaler quant instead of trellis coded quant
   bool disable_tcq;
 
@@ -1491,7 +1486,7 @@ typedef struct RD_CALC_SPEED_FEATURES {
   // to avoid repeated search on the same residue signal.
   int use_mb_rd_hash;
 
-  // Flag used to control the extent of coeff R-D optimization
+  // Flag used to control the extent of coeff R-D optimization (0..5).
   int perform_coeff_opt;
 
   // Enable coeff R-D optimization based on SATD values.
@@ -1505,9 +1500,6 @@ typedef struct RD_CALC_SPEED_FEATURES {
 } RD_CALC_SPEED_FEATURES;
 
 typedef struct WINNER_MODE_SPEED_FEATURES {
-  // Flag used to control the winner mode processing for better R-D optimization
-  // of quantized coeffs
-  int enable_winner_mode_for_coeff_opt;
   // Disable transform partition splits in rough mode and enable them in winner
   // mode (mixed inter/intra regions only):
   // 0: off
@@ -1549,9 +1541,6 @@ typedef struct LOOP_FILTER_SPEED_FEATURES {
 
   // Disable loop restoration for Chroma plane
   int disable_loop_restoration_chroma;
-
-  // Disable loop restoration filter
-  int disable_lr_filter;
 
   // Disable loop restoration filter at frame level without changing
   // sequence-level enable_restoration.
