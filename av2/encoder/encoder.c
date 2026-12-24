@@ -3645,13 +3645,16 @@ static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
     start_timing(cpi, cdef_time);
 #endif
     // Find CDEF parameters
+    const bool is_screen_content =
+        cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN ||
+        cm->features.allow_screen_content_tools;
     av2_cdef_search(&cm->cur_frame->buf, cpi->source, cm, xd,
 #if CONFIG_ENTROPY_STATS
                     &cpi->td,
 #endif  // CONFIG_ENTROPY_STATS
                     cpi->sf.lpf_sf.cdef_pick_method, cpi->td.mb.rdmult,
-                    cpi->sf.lc_sf.bias_against_cdef, mt_info->workers,
-                    cdef_num_workers);
+                    cpi->sf.lc_sf.bias_against_cdef, is_screen_content,
+                    mt_info->workers, cdef_num_workers);
 
     // Apply the filter
     if (cm->cdef_info.cdef_frame_enable) {

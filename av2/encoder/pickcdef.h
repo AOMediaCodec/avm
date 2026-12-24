@@ -34,6 +34,7 @@ extern "C" {
  * \param[in]      pick_method  The method used to select params
  * \param[in]      rdmult       rd multiplier to use in making param choices
  * \param[in]      bias_against_cdef  Whether or not enable bias against CDEF
+ * \param[in]      is_screen_content  Whether the frame is screen content
  * \param[in]      workers      Worker threads for the row-parallel search
  * \param[in]      num_workers  Number of workers, 1 for the serial search
  *
@@ -55,8 +56,8 @@ void av2_cdef_search(const YV12_BUFFER_CONFIG *frame,
                      ThreadData *td,
 #endif  // CONFIG_ENTROPY_STATS
                      CDEF_PICK_METHOD pick_method, int rdmult,
-                     int bias_against_cdef, AVxWorker *workers,
-                     int num_workers);
+                     int bias_against_cdef, bool is_screen_content,
+                     AVxWorker *workers, int num_workers);
 
 #ifdef __cplusplus
 }  // extern "C"
