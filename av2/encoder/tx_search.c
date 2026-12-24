@@ -1917,20 +1917,49 @@ static AVM_INLINE bool prune_tx_search_by_eob(
   return false;
 }
 
-// Pre-RD gate inside the tx-type search loop: computes a lightweight
-// RD Cost estimate before the expensive trellis /
-// av2_optimize_b path and prunes the candidate when its predicted RD exceeds
-// the current best by more than 1/8. Returns true when the candidate should
-// be skipped. Returns false immediately when prune_tx_search_by_pre_rd is
-// false.
+// Pre-RD gate inside the tx-type search loop:
+// Computes a lightweight RD cost estimate before the expensive trellis /
+// av2_optimize_b path and prunes the candidate when this exceeds the current
+// best by more than a margin. Returns true when the candidate should be
+// skipped, false otherwise.
+//
+// The margin is fixed (option 1) or a function of qindex (option 2).
+//
+// TCQ changes the two parts of the pre rdcost differently. It is seen that,
+// after trellis, rate cost falls about 8% at low q and about 40% at high q. The
+// rate cost drop is more at higher qps because the block is more sparse leading
+// to many trailing coefficients being dropped. Distortion changes much less. It
+// can improve but mostly it worsens on average by 6%.
+//
+// Consider the ratio of post_rdcost to pre_rdcost as R. At a given qindex, R
+// takes a range of values. From this spread, R' is chosen as the nth centile.
+// That is, for about n% of candidates, trellis brings the cost below R' *
+// pre_rdcost, and these are not covered. This is done over various q's and a
+// curve is fit through these points: The curve approximates to R' = c1 - (c2 *
+// q * q), where q is qindex in 8-bit scale. The function below uses 2nd centile
+// fit trained on boosted frames data.
+//
+// (c1, c2)
+//   centile |    non-boosted    |      boosted
+//   --------+-------------------+-------------------
+//      1    | 0.7988, 5.640e-06 | 0.8170, 5.120e-06
+//      2    | 0.8242, 4.933e-06 | 0.8448, 4.432e-06
+//      3    | 0.8383, 4.458e-06 | 0.8590, 3.930e-06
+//      5    | 0.8558, 3.818e-06 | 0.8758, 3.294e-06
+//     10    | 0.8802, 2.950e-06 | 0.8991, 2.532e-06
 static AVM_INLINE bool prune_tx_search_by_pre_rd_check(
     const AV2_COMMON *cm, MACROBLOCK *x, const TXB_CTX *txb_ctx,
     int64_t best_rd, int64_t block_sse, int stx, int plane, int block,
     uint16_t eob, TX_SIZE tx_size, TX_TYPE tx_type, bool fsc_mode_in,
-    bool use_optimize_b, bool prune_tx_search_by_pre_rd) {
+    bool use_optimize_b, int prune_tx_search_by_pre_rd) {
   if (!prune_tx_search_by_pre_rd || !use_optimize_b || fsc_mode_in ||
       eob == 0 || best_rd == INT64_MAX)
     return false;
+
+  const int qindex_8b =
+      get_qindex_8bit_equiv(x->qindex, cm->seq_params.bit_depth);
+  // At high qindex this sf costs more than it saves
+  if (prune_tx_search_by_pre_rd > 1 && qindex_8b > 185) return false;
 
   const int pre_rate =
       cost_coeffs(cm, x, plane, block, tx_size, tx_type, CCTX_NONE, txb_ctx,
@@ -1946,7 +1975,10 @@ static AVM_INLINE bool prune_tx_search_by_pre_rd_check(
     pre_dist = pre_dist + AVMMAX((block_sse - pre_sse), 0);
   }
   const int64_t pre_rd = RDCOST(x->rdmult, pre_rate, pre_dist);
-  return pre_rd - (pre_rd >> 3) > best_rd;
+  double ratio = prune_tx_search_by_pre_rd > 1
+                     ? (0.8448 - 4.432e-06 * qindex_8b * qindex_8b)
+                     : 0.875;
+  return (pre_rd * ratio) > best_rd;
 }
 
 // Returns the maximum number of IST set candidates to evaluate based on block

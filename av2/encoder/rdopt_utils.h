@@ -57,6 +57,12 @@ static AVM_INLINE int inter_mode_data_block_idx(BLOCK_SIZE bsize) {
   return 1;
 }
 
+// 8-bit-equivalent qindex: strips the bit-depth offset so the returned value
+// is in the range [0, 255] regardless of input bit depth.
+static AVM_INLINE int get_qindex_8bit_equiv(int base_qindex, int bit_depth) {
+  return AVMMAX(0, base_qindex - (bit_depth - AVM_BITS_8) * MAXQ_OFFSET);
+}
+
 // Get transform block visible dimensions cropped to the MI units.
 static AVM_INLINE void get_txb_dimensions(const MACROBLOCKD *xd, int plane,
                                           BLOCK_SIZE plane_bsize, int blk_row,

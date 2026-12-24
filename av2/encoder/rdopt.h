@@ -380,12 +380,6 @@ static INLINE bool enable_motion_mode_search_in_winner_mode(
           inter_sf->enable_interintra_in_winner_mode);
 }
 
-// 8-bit-equivalent qindex: strips the bit-depth offset so the returned value
-// is in the range [0, 255] regardless of input bit depth.
-static AVM_INLINE int get_qindex_8bit_equiv(int base_qindex, int bit_depth) {
-  return AVMMAX(0, base_qindex - (bit_depth - AVM_BITS_8) * MAXQ_OFFSET);
-}
-
 #ifdef __cplusplus
 }  // extern "C"
 #endif
