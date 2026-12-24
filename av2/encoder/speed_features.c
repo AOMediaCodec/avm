@@ -1587,10 +1587,17 @@ static void set_rt_speed_features_framesize_dependent(AV2_COMP *const cpi,
     } else if (!is_screen_content) {
       sf->mv_sf.use_downsampled_sad = 1;
     }
+    const bool is_scr =
+        is_screen_content || cm->features.allow_screen_content_tools;
+    const bool is_cam = !is_scr;
+    if (speed == 7 && is_cam) {
+      sf->rt_sf.use_comp_ref_rd = 1;
+      sf->inter_sf.disable_onesided_comp = false;
+      sf->inter_sf.prune_comp_search_by_single_result = 0;
+    } else {
+      sf->rt_sf.use_comp_ref_rd = 0;
+    }
     if (speed >= 8) {
-      const bool is_scr =
-          is_screen_content || cm->features.allow_screen_content_tools;
-      const bool is_cam = !is_scr;
       if (!frame_is_intra_only(cm)) {
         sf->mv_sf.subpel_force_stop = is_cam ? EIGHTH_PEL : QUARTER_PEL;
       }
@@ -2023,6 +2030,7 @@ static AVM_INLINE void init_rt_sf(REALTIME_SPEED_FEATURES *rt_sf) {
   rt_sf->nonrd_reduced_inter_tx_set = 0;
   rt_sf->nonrd_prune_inter_ac_var = 0;
   rt_sf->use_comp_ref_nonrd = 0;
+  rt_sf->use_comp_ref_rd = 0;
 }
 
 static AVM_INLINE void set_erp_speed_features_framesize_dependent(
@@ -2398,9 +2406,17 @@ void av2_set_speed_features_framesize_independent(AV2_COMP *cpi, int speed) {
     cpi->common.seq_params.enable_uneven_4way_partitions &=
         !sf->part_sf.disable_uneven_4way_partitions;
 
-    if (sf->inter_sf.reduce_comp_refs) {
+    const int default_same_ref_compound =
+        cpi->common.seq_params.single_picture_header_flag
+            ? 0
+            : NUM_SAME_REF_COMPOUND;
+    if (oxcf->mode == REALTIME && speed == 7 && !is_scc) {
+      cpi->common.seq_params.num_same_ref_compound = 0;
+    } else if (sf->inter_sf.reduce_comp_refs) {
       cpi->common.seq_params.num_same_ref_compound =
-          AVMMIN(cpi->common.seq_params.num_same_ref_compound, 1);
+          AVMMIN(default_same_ref_compound, 1);
+    } else {
+      cpi->common.seq_params.num_same_ref_compound = default_same_ref_compound;
     }
 
     if (sf->intra_sf.skip_intra_dip_search) {

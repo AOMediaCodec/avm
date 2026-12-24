@@ -100,6 +100,9 @@ class RtcTest : public ::libavm_test::CodecTestWithParam<int>,
       if (row_mt_ >= 0) {
         encoder->Control(AV2E_SET_ROW_MT, row_mt_);
       }
+      if (enable_onesided_comp_ >= 0) {
+        encoder->Control(AV2E_SET_ENABLE_ONESIDED_COMP, enable_onesided_comp_);
+      }
       encoder->Control(AV2E_SET_MAX_REFERENCE_FRAMES, max_reference_frames_);
       encoder->Control(AV2E_SET_ENABLE_EXPLICIT_REF_FRAME_MAP,
                        explicit_ref_frame_map_);
@@ -139,6 +142,7 @@ class RtcTest : public ::libavm_test::CodecTestWithParam<int>,
   int enable_cfl_intra_ = -1;
   int tile_columns_ = -1;
   int row_mt_ = -1;
+  int enable_onesided_comp_ = -1;
   bool record_md5_ = false;
   std::vector<std::string> pkt_md5s_;
   bool reconfig_on_frame0_ = false;
@@ -422,6 +426,77 @@ TEST_P(RtcTest, RtcSpeed8CdefMtBitExactTest) {
     ASSERT_NO_FATAL_FAILURE(RunLoop(&v2));
   }
   EXPECT_EQ(ref_md5s, pkt_md5s_);
+}
+
+TEST_P(RtcTest, RtcSpeed7CompoundRefTest) {
+  cpu_used_ = 7;
+  init_flags_ = AVM_CODEC_USE_PSNR;
+  max_reference_frames_ = 3;
+  dpb_size_ = 3;
+  explicit_ref_frame_map_ = 0;
+  aq_mode_ = 3;
+  record_md5_ = true;
+  cfg_.kf_max_dist = 90000;
+  cfg_.rc_end_usage = AVM_CBR;
+  cfg_.rc_min_quantizer = 2;
+  cfg_.rc_max_quantizer = 200;
+
+  if (tune_content_ == AVM_CONTENT_SCREEN) {
+    enable_screen_tools_ = true;
+    cfg_.g_w = 640;
+    cfg_.g_h = 480;
+    cfg_.rc_target_bitrate = 250;
+
+    enable_onesided_comp_ = -1;
+    pkt_md5s_.clear();
+    {
+      ::libavm_test::Y4mVideoSource v_def("screendata.y4m", 0, 20);
+      ASSERT_NO_FATAL_FAILURE(RunLoop(&v_def));
+    }
+    const std::vector<std::string> default_md5s = pkt_md5s_;
+    ASSERT_EQ(default_md5s.size(), 20u);
+
+    enable_onesided_comp_ = 0;
+    pkt_md5s_.clear();
+    {
+      ::libavm_test::Y4mVideoSource v_off("screendata.y4m", 0, 20);
+      ASSERT_NO_FATAL_FAILURE(RunLoop(&v_off));
+    }
+    EXPECT_EQ(default_md5s, pkt_md5s_);
+  } else {
+    cfg_.g_w = 352;
+    cfg_.g_h = 288;
+    cfg_.rc_target_bitrate = 150;
+
+    enable_onesided_comp_ = 0;
+    pkt_md5s_.clear();
+    {
+      ::libavm_test::Y4mVideoSource v_off("paris_352_288_30.y4m", 0, 30);
+      ASSERT_NO_FATAL_FAILURE(RunLoop(&v_off));
+    }
+    const std::vector<std::string> single_ref_md5s = pkt_md5s_;
+    ASSERT_EQ(single_ref_md5s.size(), 30u);
+
+    enable_onesided_comp_ = -1;
+    pkt_md5s_.clear();
+    {
+      ::libavm_test::Y4mVideoSource v_def("paris_352_288_30.y4m", 0, 30);
+      ASSERT_NO_FATAL_FAILURE(RunLoop(&v_def));
+    }
+    ASSERT_EQ(nframes_, 30);
+    EXPECT_NE(single_ref_md5s, pkt_md5s_);
+    EXPECT_GT(psnr_ / nframes_, 30.0);
+
+    cfg_.g_threads = 2;
+    row_mt_ = 1;
+    record_md5_ = false;
+    {
+      ::libavm_test::Y4mVideoSource v_mt("paris_352_288_30.y4m", 0, 20);
+      ASSERT_NO_FATAL_FAILURE(RunLoop(&v_mt));
+    }
+    ASSERT_EQ(nframes_, 20);
+    EXPECT_GT(psnr_ / nframes_, 30.0);
+  }
 }
 
 AV2_INSTANTIATE_TEST_SUITE(RtcTest, ::testing::Range(0, 2));
