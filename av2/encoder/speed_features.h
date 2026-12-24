@@ -1453,12 +1453,13 @@ typedef struct TX_SPEED_FEATURES {
   bool disable_cctx_dry_pass;
 
   // Enable the early-exit pre-RD pruning gate inside the tx-type search loop.
-  // When set, a lightweight RD Cost estimate is computed before the full
-  // trellis / av2_optimize_b path and the candidate is skipped when its
-  // predicted RD Cost exceeds the current best by more than 1/8.
-  // Set at speed >= 5 for non-boosted frames, and
-  // unconditionally for all frames at speed >= 6.
-  bool prune_tx_search_by_pre_rd;
+  // When enabled, a lightweight RD cost estimate is computed before the full
+  // trellis / av2_optimize_b path and the candidate is skipped when this
+  // exceeds the current best by more than the margin.
+  // 0: no pruning.
+  // 1: margin is fixed.
+  // 2: margin is function of qindex.
+  int prune_tx_search_by_pre_rd;
 
   // Skip the IST trials of inter DCT_DCT if its primary trial (stx == 0) RD
   // is already worse than ref_best_rd (or the skip RD when ref_best_rd is not

@@ -876,10 +876,7 @@ static void set_good_speed_features_framesize_independent(
       sf->inter_sf.prune_opfl = 1;
     }
     sf->intra_sf.intra_mode_prune_top = 3;
-    // Enable the pre-RD gate for non-boosted frames at speed 5; boosted frames
-    // are excluded to protect quality. At speed >= 6 this is overridden to
-    // cover all frame types.
-    sf->tx_sf.prune_tx_search_by_pre_rd = !boosted;
+    sf->tx_sf.prune_tx_search_by_pre_rd = boosted ? 2 : 1;
     // --- End ---
 
     // The run cap is not reached with key frames at most 100 frames apart.
@@ -1022,7 +1019,7 @@ static void set_good_speed_features_framesize_independent(
     sf->tx_sf.tx_type_search.disable_inter_ist = true;
     // Unconditionally enable the pre-RD gate at speed >= 6: apply to all
     // frame types including boosted (KF/GF/ARF) frames.
-    sf->tx_sf.prune_tx_search_by_pre_rd = true;
+    sf->tx_sf.prune_tx_search_by_pre_rd = 1;
 
     // TODO(any): Extend multi-winner mode processing support for inter frames
     sf->winner_mode_sf.multi_winner_mode_type =
@@ -1899,7 +1896,7 @@ static AVM_INLINE void init_tx_sf(TX_SPEED_FEATURES *tx_sf) {
   tx_sf->prune_intra_ist_stx_by_zero_eob = false;
   tx_sf->prune_tx_part_stationarity = false;
   tx_sf->disable_cctx_dry_pass = false;
-  tx_sf->prune_tx_search_by_pre_rd = false;
+  tx_sf->prune_tx_search_by_pre_rd = 0;
   tx_sf->prune_inter_ist_by_dct_rd = false;
 }
 
