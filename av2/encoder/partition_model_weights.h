@@ -276,6 +276,12 @@ static const float av2_simple_motion_search_split_logits_bias_128[] = {
   1.819351f
 };
 
+static float
+    av2_simple_motion_search_split_hiddenlayer_0_kernel_128_tr[NN_ARRAY_SIZE(
+        av2_simple_motion_search_split_hiddenlayer_0_kernel_128)];
+static float av2_simple_motion_search_split_logits_kernel_128_tr[NN_ARRAY_SIZE(
+    av2_simple_motion_search_split_logits_kernel_128)];
+
 static const NN_CONFIG av2_simple_motion_search_split_nn_config_128 = {
   NUM_FEATURES_128,
   NUM_LOGITS_128,
@@ -290,6 +296,10 @@ static const NN_CONFIG av2_simple_motion_search_split_nn_config_128 = {
   {
       av2_simple_motion_search_split_hiddenlayer_0_bias_128,
       av2_simple_motion_search_split_logits_bias_128,
+  },
+  {
+      av2_simple_motion_search_split_hiddenlayer_0_kernel_128_tr,
+      av2_simple_motion_search_split_logits_kernel_128_tr,
   },
 };
 
@@ -406,6 +416,12 @@ static const float av2_simple_motion_search_split_logits_bias_64[] = {
   0.699037f
 };
 
+static float
+    av2_simple_motion_search_split_hiddenlayer_0_kernel_64_tr[NN_ARRAY_SIZE(
+        av2_simple_motion_search_split_hiddenlayer_0_kernel_64)];
+static float av2_simple_motion_search_split_logits_kernel_64_tr[NN_ARRAY_SIZE(
+    av2_simple_motion_search_split_logits_kernel_64)];
+
 static const NN_CONFIG av2_simple_motion_search_split_nn_config_64 = {
   NUM_FEATURES_64,
   NUM_LOGITS_64,
@@ -420,6 +436,10 @@ static const NN_CONFIG av2_simple_motion_search_split_nn_config_64 = {
   {
       av2_simple_motion_search_split_hiddenlayer_0_bias_64,
       av2_simple_motion_search_split_logits_bias_64,
+  },
+  {
+      av2_simple_motion_search_split_hiddenlayer_0_kernel_64_tr,
+      av2_simple_motion_search_split_logits_kernel_64_tr,
   },
 };
 
@@ -522,6 +542,12 @@ static const float av2_simple_motion_search_split_logits_bias_32[] = {
   0.208473f
 };
 
+static float
+    av2_simple_motion_search_split_hiddenlayer_0_kernel_32_tr[NN_ARRAY_SIZE(
+        av2_simple_motion_search_split_hiddenlayer_0_kernel_32)];
+static float av2_simple_motion_search_split_logits_kernel_32_tr[NN_ARRAY_SIZE(
+    av2_simple_motion_search_split_logits_kernel_32)];
+
 static const NN_CONFIG av2_simple_motion_search_split_nn_config_32 = {
   NUM_FEATURES_32,
   NUM_LOGITS_32,
@@ -536,6 +562,10 @@ static const NN_CONFIG av2_simple_motion_search_split_nn_config_32 = {
   {
       av2_simple_motion_search_split_hiddenlayer_0_bias_32,
       av2_simple_motion_search_split_logits_bias_32,
+  },
+  {
+      av2_simple_motion_search_split_hiddenlayer_0_kernel_32_tr,
+      av2_simple_motion_search_split_logits_kernel_32_tr,
   },
 };
 
@@ -638,6 +668,12 @@ static const float av2_simple_motion_search_split_logits_bias_16[] = {
   -0.783658f
 };
 
+static float
+    av2_simple_motion_search_split_hiddenlayer_0_kernel_16_tr[NN_ARRAY_SIZE(
+        av2_simple_motion_search_split_hiddenlayer_0_kernel_16)];
+static float av2_simple_motion_search_split_logits_kernel_16_tr[NN_ARRAY_SIZE(
+    av2_simple_motion_search_split_logits_kernel_16)];
+
 static const NN_CONFIG av2_simple_motion_search_split_nn_config_16 = {
   NUM_FEATURES_16,
   NUM_LOGITS_16,
@@ -652,6 +688,10 @@ static const NN_CONFIG av2_simple_motion_search_split_nn_config_16 = {
   {
       av2_simple_motion_search_split_hiddenlayer_0_bias_16,
       av2_simple_motion_search_split_logits_bias_16,
+  },
+  {
+      av2_simple_motion_search_split_hiddenlayer_0_kernel_16_tr,
+      av2_simple_motion_search_split_logits_kernel_16_tr,
   },
 };
 
@@ -753,6 +793,12 @@ static const float av2_simple_motion_search_split_logits_bias_8[] = {
   -1.739754f
 };
 
+static float
+    av2_simple_motion_search_split_hiddenlayer_0_kernel_8_tr[NN_ARRAY_SIZE(
+        av2_simple_motion_search_split_hiddenlayer_0_kernel_8)];
+static float av2_simple_motion_search_split_logits_kernel_8_tr[NN_ARRAY_SIZE(
+    av2_simple_motion_search_split_logits_kernel_8)];
+
 static const NN_CONFIG av2_simple_motion_search_split_nn_config_8 = {
   NUM_FEATURES_8,
   NUM_LOGITS_8,
@@ -767,6 +813,10 @@ static const NN_CONFIG av2_simple_motion_search_split_nn_config_8 = {
   {
       av2_simple_motion_search_split_hiddenlayer_0_bias_8,
       av2_simple_motion_search_split_logits_bias_8,
+  },
+  {
+      av2_simple_motion_search_split_hiddenlayer_0_kernel_8_tr,
+      av2_simple_motion_search_split_logits_kernel_8_tr,
   },
 };
 
@@ -1023,6 +1073,11 @@ static const float av2_max_part_pred_layer_0_kernel[] = {
   1.36966f,     0.869475f,    -0.0302774f,   -0.0537556f
 };
 
+static float av2_max_part_pred_layer_0_kernel_tr[NN_ARRAY_SIZE(
+    av2_max_part_pred_layer_0_kernel)];
+static float av2_max_part_pred_logits_kernel_tr[NN_ARRAY_SIZE(
+    av2_max_part_pred_logits_kernel)];
+
 static const NN_CONFIG av2_max_part_pred_nn_config = {
   NUM_FEATURES,
   NUM_LOGITS,
@@ -1037,6 +1092,10 @@ static const NN_CONFIG av2_max_part_pred_nn_config = {
   {
       av2_max_part_pred_layer_0_bias,
       av2_max_part_pred_logits_bias,
+  },
+  {
+      av2_max_part_pred_layer_0_kernel_tr,
+      av2_max_part_pred_logits_kernel_tr,
   },
 };
 
@@ -1341,6 +1400,11 @@ static const float av2_early_term_after_split_nn_bias_64_layer1[] = {
   -0.55403697f,
 };
 
+static float av2_early_term_after_split_nn_weights_64_layer0_tr[NN_ARRAY_SIZE(
+    av2_early_term_after_split_nn_weights_64_layer0)];
+static float av2_early_term_after_split_nn_weights_64_layer1_tr[NN_ARRAY_SIZE(
+    av2_early_term_after_split_nn_weights_64_layer1)];
+
 static const NN_CONFIG av2_early_term_after_split_nnconfig_64 = {
   FEATURES,
   1,
@@ -1355,6 +1419,10 @@ static const NN_CONFIG av2_early_term_after_split_nnconfig_64 = {
   {
       av2_early_term_after_split_nn_bias_64_layer0,
       av2_early_term_after_split_nn_bias_64_layer1,
+  },
+  {
+      av2_early_term_after_split_nn_weights_64_layer0_tr,
+      av2_early_term_after_split_nn_weights_64_layer1_tr,
   },
 };
 
@@ -1549,6 +1617,11 @@ static const float av2_early_term_after_split_nn_bias_32_layer1[] = {
   -0.07571174f,
 };
 
+static float av2_early_term_after_split_nn_weights_32_layer0_tr[NN_ARRAY_SIZE(
+    av2_early_term_after_split_nn_weights_32_layer0)];
+static float av2_early_term_after_split_nn_weights_32_layer1_tr[NN_ARRAY_SIZE(
+    av2_early_term_after_split_nn_weights_32_layer1)];
+
 static const NN_CONFIG av2_early_term_after_split_nnconfig_32 = {
   FEATURES,
   1,
@@ -1563,6 +1636,10 @@ static const NN_CONFIG av2_early_term_after_split_nnconfig_32 = {
   {
       av2_early_term_after_split_nn_bias_32_layer0,
       av2_early_term_after_split_nn_bias_32_layer1,
+  },
+  {
+      av2_early_term_after_split_nn_weights_32_layer0_tr,
+      av2_early_term_after_split_nn_weights_32_layer1_tr,
   },
 };
 
@@ -1757,6 +1834,11 @@ static const float av2_early_term_after_split_nn_bias_16_layer1[] = {
   0.16553f,
 };
 
+static float av2_early_term_after_split_nn_weights_16_layer0_tr[NN_ARRAY_SIZE(
+    av2_early_term_after_split_nn_weights_16_layer0)];
+static float av2_early_term_after_split_nn_weights_16_layer1_tr[NN_ARRAY_SIZE(
+    av2_early_term_after_split_nn_weights_16_layer1)];
+
 static const NN_CONFIG av2_early_term_after_split_nnconfig_16 = {
   FEATURES,
   1,
@@ -1771,6 +1853,10 @@ static const NN_CONFIG av2_early_term_after_split_nnconfig_16 = {
   {
       av2_early_term_after_split_nn_bias_16_layer0,
       av2_early_term_after_split_nn_bias_16_layer1,
+  },
+  {
+      av2_early_term_after_split_nn_weights_16_layer0_tr,
+      av2_early_term_after_split_nn_weights_16_layer1_tr,
   },
 };
 
@@ -1876,6 +1962,11 @@ static const float av2_early_term_after_split_nn_bias_8_layer1[] = {
   -1.29585564f,
 };
 
+static float av2_early_term_after_split_nn_weights_8_layer0_tr[NN_ARRAY_SIZE(
+    av2_early_term_after_split_nn_weights_8_layer0)];
+static float av2_early_term_after_split_nn_weights_8_layer1_tr[NN_ARRAY_SIZE(
+    av2_early_term_after_split_nn_weights_8_layer1)];
+
 static const NN_CONFIG av2_early_term_after_split_nnconfig_8 = {
   FEATURES,
   1,
@@ -1890,6 +1981,10 @@ static const NN_CONFIG av2_early_term_after_split_nnconfig_8 = {
   {
       av2_early_term_after_split_nn_bias_8_layer0,
       av2_early_term_after_split_nn_bias_8_layer1,
+  },
+  {
+      av2_early_term_after_split_nn_weights_8_layer0_tr,
+      av2_early_term_after_split_nn_weights_8_layer1_tr,
   },
 };
 #undef FEATURES

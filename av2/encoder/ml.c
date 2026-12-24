@@ -25,12 +25,28 @@ void av2_nn_output_prec_reduce(float *const output, int num_output) {
   }
 }
 
-// Calculate prediction based on the given input features and neural net config.
-// Assume there are no more than NN_MAX_NODES_PER_LAYER nodes in each hidden
-// layer.
-void av2_nn_predict_c(const float *input_nodes,
-                      const NN_CONFIG *const nn_config, int reduce_prec,
-                      float *const output) {
+void av2_nn_transpose_weights(const float *w, int num_out, int num_in,
+                              float *w_tr) {
+  for (int o = 0; o < num_out; o++)
+    for (int i = 0; i < num_in; i++) w_tr[i * num_out + o] = w[o * num_in + i];
+}
+
+void av2_nn_predict_register(const NN_CONFIG *nn_config) {
+  int num_in = nn_config->num_inputs;
+  const int num_layers = nn_config->num_hidden_layers;
+  for (int layer = 0; layer <= num_layers; layer++) {
+    const int num_out = (layer < num_layers)
+                            ? nn_config->num_hidden_nodes[layer]
+                            : nn_config->num_outputs;
+    av2_nn_transpose_weights(nn_config->weights[layer], num_out, num_in,
+                             nn_config->w_tr[layer]);
+    num_in = num_out;
+  }
+}
+
+void av2_nn_predict_legacy_c(const float *input_nodes,
+                             const NN_CONFIG *const nn_config, int reduce_prec,
+                             float *const output) {
   int num_input_nodes = nn_config->num_inputs;
   int buf_index = 0;
   float buf[2][NN_MAX_NODES_PER_LAYER];

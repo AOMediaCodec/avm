@@ -671,6 +671,11 @@ const float av2_mv_prec_nn_weights_layer_1[] = {
 
 const float av2_mv_prec_nn_bias_layer_1[] = { -0.341771735378258f };
 
+static float av2_mv_prec_nn_weights_layer_0_tr[NN_ARRAY_SIZE(
+    av2_mv_prec_nn_weights_layer_0)];
+static float av2_mv_prec_nn_weights_layer_1_tr[NN_ARRAY_SIZE(
+    av2_mv_prec_nn_weights_layer_1)];
+
 static const NN_CONFIG av2_mv_prec_dnn_config = {
   NUM_DNN_FEATURES,
   NUM_LOGITS,
@@ -683,6 +688,10 @@ static const NN_CONFIG av2_mv_prec_dnn_config = {
   {
       av2_mv_prec_nn_bias_layer_0,
       av2_mv_prec_nn_bias_layer_1,
+  },
+  {
+      av2_mv_prec_nn_weights_layer_0_tr,
+      av2_mv_prec_nn_weights_layer_1_tr,
   },
 };
 #undef NUM_DNN_LAYERS

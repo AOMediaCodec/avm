@@ -69,8 +69,10 @@
 #include "av2/encoder/ethread.h"
 #include "av2/encoder/firstpass.h"
 #include "av2/encoder/hash_motion.h"
+#include "av2/encoder/inter_cand_gate.h"
 #include "av2/encoder/intra_mode_search.h"
 #include "av2/encoder/mv_prec.h"
+#include "av2/encoder/partition_strategy.h"
 #include "av2/encoder/pass2_strategy.h"
 #include "av2/encoder/pickcdef.h"
 #include "av2/encoder/banding_detection.h"
@@ -89,6 +91,7 @@
 #include "av2/encoder/subgop.h"
 #include "av2/encoder/tip_search.h"
 #include "av2/encoder/tpl_model.h"
+#include "av2/encoder/tx_search.h"
 
 #if CONFIG_ML_PART_SPLIT
 #include "av2/encoder/part_split_prune_tflite.h"
@@ -220,6 +223,14 @@ void av2_initialize_enc(void) {
   av2_init_wedge_masks();
   init_cwp_masks();
   av2_init_stxfm_kernels();
+  av2_init_inter_cand_gate_nn_weights();
+  av2_init_mv_prec_nn_weights();
+  av2_init_pass2_strategy_nn_weights();
+  av2_init_partition_strategy_nn_weights();
+  av2_init_rdopt_nn_weights();
+#if !CONFIG_NN_V2
+  av2_init_tx_search_nn_weights();
+#endif  // !CONFIG_NN_V2
 }
 
 static void update_reference_segmentation_map(AV2_COMP *cpi) {

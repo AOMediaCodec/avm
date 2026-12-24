@@ -47,6 +47,10 @@
 #define GROUP_ADAPTIVE_MAXQ 1
 #define GF_BOOST_SCALE 50
 
+void av2_init_pass2_strategy_nn_weights(void) {
+  av2_nn_predict_register(&av2_use_flat_gop_nn_config);
+}
+
 static void init_gf_stats(GF_GROUP_STATS *gf_stats);
 
 // Calculate an active area of the image that discounts formatting

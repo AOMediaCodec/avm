@@ -119,7 +119,7 @@ void NnPredictTest::RunNnPredictTest(const NN_CONFIG *const shape) {
       weights[layer][node] = ((float)rng_.Rand31() - (1 << 30)) / (1u << 31);
     }
 
-    av2_nn_predict_c(inputs, &nn_config, 0, outputs_ref);
+    av2_nn_predict_legacy_c(inputs, &nn_config, 0, outputs_ref);
     target_func_(inputs, &nn_config, 0, outputs_test);
     libavm_test::ClearSystemState();
 
@@ -159,7 +159,7 @@ void NnPredictTest::RunNnPredictSpeedTest(const NN_CONFIG *const shape,
   avm_usec_timer timer;
   avm_usec_timer_start(&timer);
   for (int i = 0; i < run_times; ++i) {
-    av2_nn_predict_c(inputs, &nn_config, 0, outputs_ref);
+    av2_nn_predict_legacy_c(inputs, &nn_config, 0, outputs_ref);
   }
   avm_usec_timer_mark(&timer);
   const double time1 = static_cast<double>(avm_usec_timer_elapsed(&timer));
@@ -182,13 +182,20 @@ void NnPredictTest::RunNnPredictSpeedTest(const NN_CONFIG *const shape,
 // runs of the encoder.  It also conveniently covers all the kernels
 // implemented.
 static const NN_CONFIG shapes[] = {
-  { 10, 16, 1, { 64 }, { 0 }, { 0 } }, { 12, 1, 1, { 12 }, { 0 }, { 0 } },
-  { 12, 1, 1, { 24 }, { 0 }, { 0 } },  { 12, 1, 1, { 32 }, { 0 }, { 0 } },
-  { 18, 4, 1, { 24 }, { 0 }, { 0 } },  { 18, 4, 1, { 32 }, { 0 }, { 0 } },
-  { 4, 1, 1, { 16 }, { 0 }, { 0 } },   { 8, 1, 1, { 16 }, { 0 }, { 0 } },
-  { 8, 4, 1, { 16 }, { 0 }, { 0 } },   { 8, 1, 1, { 24 }, { 0 }, { 0 } },
-  { 8, 1, 1, { 32 }, { 0 }, { 0 } },   { 8, 1, 1, { 64 }, { 0 }, { 0 } },
-  { 9, 3, 1, { 32 }, { 0 }, { 0 } },   { 4, 4, 1, { 8 }, { 0 }, { 0 } },
+  { 10, 16, 1, { 64 }, { 0 }, { 0 }, { 0 } },
+  { 12, 1, 1, { 12 }, { 0 }, { 0 }, { 0 } },
+  { 12, 1, 1, { 24 }, { 0 }, { 0 }, { 0 } },
+  { 12, 1, 1, { 32 }, { 0 }, { 0 }, { 0 } },
+  { 18, 4, 1, { 24 }, { 0 }, { 0 }, { 0 } },
+  { 18, 4, 1, { 32 }, { 0 }, { 0 }, { 0 } },
+  { 4, 1, 1, { 16 }, { 0 }, { 0 }, { 0 } },
+  { 8, 1, 1, { 16 }, { 0 }, { 0 }, { 0 } },
+  { 8, 4, 1, { 16 }, { 0 }, { 0 }, { 0 } },
+  { 8, 1, 1, { 24 }, { 0 }, { 0 }, { 0 } },
+  { 8, 1, 1, { 32 }, { 0 }, { 0 }, { 0 } },
+  { 8, 1, 1, { 64 }, { 0 }, { 0 }, { 0 } },
+  { 9, 3, 1, { 32 }, { 0 }, { 0 }, { 0 } },
+  { 4, 4, 1, { 8 }, { 0 }, { 0 }, { 0 } },
 };
 
 void NnPredictTest::RunNnPredictTest_all(const NN_CONFIG *const shapes,
@@ -213,12 +220,12 @@ TEST_P(NnPredictTest, DISABLED_Speed) {
 
 #if HAVE_SSE3 && !CONFIG_EXCLUDE_SIMD_MISMATCH
 INSTANTIATE_TEST_SUITE_P(SSE3, NnPredictTest,
-                         ::testing::Values(av2_nn_predict_sse3));
+                         ::testing::Values(av2_nn_predict_legacy_sse3));
 #endif
 
 #if HAVE_NEON && !CONFIG_EXCLUDE_SIMD_MISMATCH
 INSTANTIATE_TEST_SUITE_P(NEON, NnPredictTest,
-                         ::testing::Values(av2_nn_predict_neon));
+                         ::testing::Values(av2_nn_predict_legacy_neon));
 #endif
 
 }  // namespace

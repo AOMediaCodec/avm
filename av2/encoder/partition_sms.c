@@ -257,35 +257,40 @@ static const NN_CONFIG sms_nn_configs[SMS_N_BSIZE_SLOTS] = {
                   2,
                   { SMS_UNIFIED_H1_DIM, SMS_UNIFIED_H2_DIM },
                   { sms_w1_128, sms_w2_128, sms_w3_128 },
-                  { sms_b1_128, sms_b2_128, sms_b3_128 } },
+                  { sms_b1_128, sms_b2_128, sms_b3_128 },
+                  { 0 } },
   /* 64x64   */
   { SMS_UNIFIED_IN_DIM,
     SMS_UNIFIED_N_CLASSES,
     2,
     { SMS_UNIFIED_H1_DIM, SMS_UNIFIED_H2_DIM },
     { sms_w1_64, sms_w2_64, sms_w3_64 },
-    { sms_b1_64, sms_b2_64, sms_b3_64 } },
+    { sms_b1_64, sms_b2_64, sms_b3_64 },
+    { 0 } },
   /* 32x32   */
   { SMS_UNIFIED_IN_DIM,
     SMS_UNIFIED_N_CLASSES,
     2,
     { SMS_UNIFIED_H1_DIM, SMS_UNIFIED_H2_DIM },
     { sms_w1_32, sms_w2_32, sms_w3_32 },
-    { sms_b1_32, sms_b2_32, sms_b3_32 } },
+    { sms_b1_32, sms_b2_32, sms_b3_32 },
+    { 0 } },
   /* 16x16   */
   { SMS_UNIFIED_IN_DIM,
     SMS_UNIFIED_N_CLASSES,
     2,
     { SMS_UNIFIED_H1_DIM, SMS_UNIFIED_H2_DIM },
     { sms_w1_16, sms_w2_16, sms_w3_16 },
-    { sms_b1_16, sms_b2_16, sms_b3_16 } },
+    { sms_b1_16, sms_b2_16, sms_b3_16 },
+    { 0 } },
   /* 8x8     */
   { SMS_UNIFIED_IN_DIM,
     SMS_UNIFIED_N_CLASSES,
     2,
     { SMS_UNIFIED_H1_DIM, SMS_UNIFIED_H2_DIM },
     { sms_w1_8, sms_w2_8, sms_w3_8 },
-    { sms_b1_8, sms_b2_8, sms_b3_8 } },
+    { sms_b1_8, sms_b2_8, sms_b3_8 },
+    { 0 } },
 };
 
 /* Input-major copies of the hidden-layer weights above, so those layers can run
@@ -299,21 +304,15 @@ static float sms_w2_t[SMS_N_BSIZE_SLOTS]
 static float sms_w3_t[SMS_N_BSIZE_SLOTS]
                      [SMS_UNIFIED_N_CLASSES * SMS_UNIFIED_H2_DIM];
 
-static void transpose_weights(const float *w, int num_out, int num_in,
-                              float *w_t) {
-  for (int o = 0; o < num_out; o++)
-    for (int i = 0; i < num_in; i++) w_t[i * num_out + o] = w[o * num_in + i];
-}
-
 static void init_sms_nn_weights_t(void) {
   for (int s = 0; s < SMS_N_BSIZE_SLOTS; s++) {
     const NN_CONFIG *cfg = &sms_nn_configs[s];
-    transpose_weights(cfg->weights[0], SMS_UNIFIED_H1_DIM, SMS_UNIFIED_IN_DIM,
-                      sms_w1_t[s]);
-    transpose_weights(cfg->weights[1], SMS_UNIFIED_H2_DIM, SMS_UNIFIED_H1_DIM,
-                      sms_w2_t[s]);
-    transpose_weights(cfg->weights[2], SMS_UNIFIED_N_CLASSES,
-                      SMS_UNIFIED_H2_DIM, sms_w3_t[s]);
+    av2_nn_transpose_weights(cfg->weights[0], SMS_UNIFIED_H1_DIM,
+                             SMS_UNIFIED_IN_DIM, sms_w1_t[s]);
+    av2_nn_transpose_weights(cfg->weights[1], SMS_UNIFIED_H2_DIM,
+                             SMS_UNIFIED_H1_DIM, sms_w2_t[s]);
+    av2_nn_transpose_weights(cfg->weights[2], SMS_UNIFIED_N_CLASSES,
+                             SMS_UNIFIED_H2_DIM, sms_w3_t[s]);
   }
 }
 

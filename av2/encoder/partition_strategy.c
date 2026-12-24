@@ -39,6 +39,16 @@
 
 #include "av2/encoder/partition_sms.h"
 
+void av2_init_partition_strategy_nn_weights(void) {
+  for (int s = 0; s < 5; s++)
+    av2_nn_predict_register(av2_simple_motion_search_split_nn_config[s]);
+  av2_nn_predict_register(&av2_max_part_pred_nn_config);
+  av2_nn_predict_register(&av2_early_term_after_split_nnconfig_64);
+  av2_nn_predict_register(&av2_early_term_after_split_nnconfig_32);
+  av2_nn_predict_register(&av2_early_term_after_split_nnconfig_16);
+  av2_nn_predict_register(&av2_early_term_after_split_nnconfig_8);
+}
+
 static AVM_INLINE void simple_motion_search_prune_part_features(
     AV2_COMP *const cpi, MACROBLOCK *x, SIMPLE_MOTION_DATA_TREE *sms_tree,
     int mi_row, int mi_col, BLOCK_SIZE bsize, float *features,

@@ -22,6 +22,8 @@ extern "C" {
 #define NN_MAX_HIDDEN_LAYERS 10
 #define NN_MAX_NODES_PER_LAYER 256
 
+#define NN_ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+
 struct NN_CONFIG {
   int num_inputs;         // Number of input nodes, i.e. features.
   int num_outputs;        // Number of output nodes.
@@ -32,6 +34,8 @@ struct NN_CONFIG {
   const float *weights[NN_MAX_HIDDEN_LAYERS + 1];
   // Bias parameters, indexed by layer.
   const float *bias[NN_MAX_HIDDEN_LAYERS + 1];
+  // Transposed copy of weights[layer], indexed by layer.
+  float *w_tr[NN_MAX_HIDDEN_LAYERS + 1];
 };
 // Typedef from struct NN_CONFIG to NN_CONFIG is in rtcd_defs
 
@@ -75,6 +79,16 @@ void av2_nn_softmax(const float *input, float *output, int n);
 // Applies a precision reduction to output of av2_nn_predict to prevent
 // mismatches between C and SIMD implementations.
 void av2_nn_output_prec_reduce(float *const output, int num_output);
+
+// Calculates prediction based on the given input features and neural net
+// config.
+void av2_nn_predict(const float *input_nodes, const NN_CONFIG *const nn_config,
+                    int reduce_prec, float *const output);
+
+void av2_nn_transpose_weights(const float *w, int num_out, int num_in,
+                              float *w_tr);
+
+void av2_nn_predict_register(const NN_CONFIG *nn_config);
 
 #ifdef __cplusplus
 }  // extern "C"
