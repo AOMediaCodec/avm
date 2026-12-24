@@ -171,7 +171,7 @@ const char *avm_obu_type_to_string(OBU_TYPE type) {
     case OBU_METADATA_GROUP: return "OBU_METADATA_GROUP";
     case OBU_LAYER_CONFIGURATION_RECORD:
       return "OBU_LAYER_CONFIGURATION_RECORD";
-    case OBU_ATLAS_SEGMENT: return "OBU_ATLAS_SEGMENT";
+    case OBU_ATLAS_INFO: return "OBU_ATLAS_INFO";
     case OBU_OPERATING_POINT_SET: return "OBU_OPERATING_POINT_SET";
     case OBU_BRIDGE_FRAME: return "OBU_BRIDGE_FRAME";
     case OBU_MULTI_STREAM_DECODER_OPERATION:
@@ -204,7 +204,7 @@ int avm_obu_type_is_valid(int obu_type) {
     case OBU_REGULAR_TIP:
     case OBU_BUFFER_REMOVAL_TIMING:
     case OBU_LAYER_CONFIGURATION_RECORD:
-    case OBU_ATLAS_SEGMENT:
+    case OBU_ATLAS_INFO:
     case OBU_OPERATING_POINT_SET:
     case OBU_BRIDGE_FRAME:
     case OBU_MULTI_STREAM_DECODER_OPERATION:

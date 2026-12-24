@@ -276,8 +276,7 @@ void av2_store_xlayer_context(AV2Decoder *pbi, AV2_COMMON *cm, int xlayer_id) {
   pbi->stream_info[stream_idx].active_lcr_buf = pbi->active_lcr;
   pbi->stream_info[stream_idx].lcr_params_buf = cm->lcr_params;
   pbi->stream_info[stream_idx].global_lcr_params_buf = cm->global_lcr_params;
-  pbi->stream_info[stream_idx].active_atlas_segment_info_buf =
-      pbi->active_atlas_segment_info;
+  pbi->stream_info[stream_idx].active_atlas_info_buf = pbi->active_atlas_info;
   pbi->stream_info[stream_idx].ops_counter_buf = pbi->ops_counter;
 
   for (int i = 0; i < NUM_CUSTOM_QMS; i++) {
@@ -348,8 +347,7 @@ void av2_restore_xlayer_context(AV2Decoder *pbi, AV2_COMMON *cm,
   pbi->active_lcr = pbi->stream_info[stream_idx].active_lcr_buf;
   cm->lcr_params = pbi->stream_info[stream_idx].lcr_params_buf;
   cm->global_lcr_params = pbi->stream_info[stream_idx].global_lcr_params_buf;
-  pbi->active_atlas_segment_info =
-      pbi->stream_info[stream_idx].active_atlas_segment_info_buf;
+  pbi->active_atlas_info = pbi->stream_info[stream_idx].active_atlas_info_buf;
   pbi->ops_counter = pbi->stream_info[stream_idx].ops_counter_buf;
   for (int i = 0; i < NUM_CUSTOM_QMS; i++) {
     move_qm_set(&pbi->qm_list[i], &pbi->stream_info[stream_idx].qm_list_buf[i]);
@@ -1808,7 +1806,7 @@ static int is_global_config_obu(OBU_TYPE obu_type, int xlayer_id) {
           xlayer_id == GLOBAL_XLAYER_ID) ||
          (obu_type == OBU_OPERATING_POINT_SET &&
           xlayer_id == GLOBAL_XLAYER_ID) ||
-         (obu_type == OBU_ATLAS_SEGMENT && xlayer_id == GLOBAL_XLAYER_ID) ||
+         (obu_type == OBU_ATLAS_INFO && xlayer_id == GLOBAL_XLAYER_ID) ||
          (obu_type == OBU_METADATA_SHORT && xlayer_id == GLOBAL_XLAYER_ID) ||
          (obu_type == OBU_METADATA_GROUP && xlayer_id == GLOBAL_XLAYER_ID);
 }
@@ -1819,7 +1817,7 @@ static int is_local_config_obu(OBU_TYPE obu_type, int xlayer_id) {
           xlayer_id != GLOBAL_XLAYER_ID) ||
          (obu_type == OBU_OPERATING_POINT_SET &&
           xlayer_id != GLOBAL_XLAYER_ID) ||
-         (obu_type == OBU_ATLAS_SEGMENT && xlayer_id != GLOBAL_XLAYER_ID);
+         (obu_type == OBU_ATLAS_INFO && xlayer_id != GLOBAL_XLAYER_ID);
 }
 
 // TU validation: Check if an OBU type is not global or local configuration
@@ -1918,7 +1916,7 @@ int check_temporal_unit_structure(temporal_unit_state_t *state, int obu_type,
         // 0 or 1 OBU_MULTI_STREAM_DECODER_OPERATION,
         // 0 or more: OBU_LAYER_CONFIGURATION_RECORD
         // 0 or more: OBU_OPERATING_POINT_SET
-        // 0 or more: OBU_ATLAS_SEGMENT
+        // 0 or more: OBU_ATLAS_INFO
         // 0 or more: OBU_METADATA(obu_xlayer_id = 0x1F)
         // MSDO -> LCR -> LCR -> OPS -> OPS -> ATS -> ATS -> METADATA ->
         // METADATA
@@ -1926,14 +1924,14 @@ int check_temporal_unit_structure(temporal_unit_state_t *state, int obu_type,
           return 0;  // Only one allowed
         else if (obu_type == OBU_LAYER_CONFIGURATION_RECORD &&
                  (prev_obu_type == OBU_OPERATING_POINT_SET ||
-                  prev_obu_type == OBU_ATLAS_SEGMENT ||
+                  prev_obu_type == OBU_ATLAS_INFO ||
                   is_metadata_obu(prev_obu_type))) {
           return 0;
         } else if (obu_type == OBU_OPERATING_POINT_SET &&
-                   (prev_obu_type == OBU_ATLAS_SEGMENT ||
+                   (prev_obu_type == OBU_ATLAS_INFO ||
                     is_metadata_obu(prev_obu_type))) {
           return 0;
-        } else if (obu_type == OBU_ATLAS_SEGMENT &&
+        } else if (obu_type == OBU_ATLAS_INFO &&
                    is_metadata_obu(prev_obu_type)) {
           return 0;
         } else
@@ -1960,7 +1958,7 @@ int check_temporal_unit_structure(temporal_unit_state_t *state, int obu_type,
               prev_obu_type != OBU_LAYER_CONFIGURATION_RECORD) {
             return 0;
           } else if (obu_type == OBU_OPERATING_POINT_SET &&
-                     prev_obu_type == OBU_ATLAS_SEGMENT) {
+                     prev_obu_type == OBU_ATLAS_INFO) {
             return 0;
           }
         }
@@ -2172,7 +2170,7 @@ static void check_valid_layer_id(ObuHeader obu_header, AV2_COMMON *const cm) {
       obu_header.type == OBU_TEMPORAL_DELIMITER ||
       obu_header.type == OBU_LAYER_CONFIGURATION_RECORD ||
       obu_header.type == OBU_OPERATING_POINT_SET ||
-      obu_header.type == OBU_ATLAS_SEGMENT) {
+      obu_header.type == OBU_ATLAS_INFO) {
     if (obu_header.obu_tlayer_id != 0 || obu_header.obu_mlayer_id != 0)
       avm_internal_error(&cm->error, AVM_CODEC_UNSUP_BITSTREAM,
                          "Incorrect layer_id for %s: "
@@ -2188,7 +2186,7 @@ static void check_valid_layer_id(ObuHeader obu_header, AV2_COMMON *const cm) {
         obu_header.type == OBU_METADATA_SHORT ||
         obu_header.type == OBU_METADATA_GROUP ||
         obu_header.type == OBU_LAYER_CONFIGURATION_RECORD ||
-        obu_header.type == OBU_ATLAS_SEGMENT ||
+        obu_header.type == OBU_ATLAS_INFO ||
         obu_header.type == OBU_OPERATING_POINT_SET ||
         obu_header.type == OBU_MULTI_STREAM_DECODER_OPERATION ||
         obu_header.type == OBU_PADDING)) {
@@ -2901,9 +2899,8 @@ int avm_decode_frame_from_obus(struct AV2Decoder *pbi, const uint8_t *data,
                                      cm->stream_ids);
         }
         break;
-      case OBU_ATLAS_SEGMENT:
-        decoded_payload_size =
-            av2_read_atlas_segment_info_obu(pbi, cm->xlayer_id, &rb);
+      case OBU_ATLAS_INFO:
+        decoded_payload_size = av2_read_atlas_info_obu(pbi, cm->xlayer_id, &rb);
         if (cm->error.error_code != AVM_CODEC_OK) return -1;
         break;
       case OBU_OPERATING_POINT_SET:

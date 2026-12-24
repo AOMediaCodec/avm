@@ -308,7 +308,7 @@ const av2_codec_arg_definitions_t g_av2_codec_arg_defs = {
       NULL, "num-operating-point-sets", 1,
       "Number of operating point sets (OPS) to encode (1-16, default 1"),
   .enable_atlas = ARG_DEF(NULL, "enable-atlas", 1,
-                          "Enable atlas segment OBU (0: off (default), 1: on)"),
+                          "Enable atlas info OBU (0: off (default), 1: on)"),
   .noise_sens = ARG_DEF(NULL, "noise-sensitivity", 1,
                         "Noise sensitivity (frames to blur)"),
   .sharpness = ARG_DEF(NULL, "sharpness", 1, "Loop filter sharpness (0..7)"),

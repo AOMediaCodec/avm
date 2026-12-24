@@ -17,11 +17,11 @@
 extern "C" {
 #endif
 
-struct AtlasSegmentInfo;
+struct AtlasInfo;
 struct avm_write_bit_buffer;
 
-int av2_write_atlas_segment_info(struct AtlasSegmentInfo *atlas_params,
-                                 struct avm_write_bit_buffer *wb);
+int av2_write_atlas_info(struct AtlasInfo *atlas_params,
+                         struct avm_write_bit_buffer *wb);
 
 #ifdef __cplusplus
 }

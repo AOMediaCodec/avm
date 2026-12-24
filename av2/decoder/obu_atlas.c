@@ -158,9 +158,10 @@ static uint32_t read_ats_region_to_segment_mapping(
   return 0;
 }
 
-static uint32_t read_ats_label_segment_info(
-    struct AV2Decoder *pbi, struct AtlasSegmentInfo *atlas_params,
-    int NumSegments, struct avm_read_bit_buffer *rb) {
+static uint32_t read_ats_label_segment_info(struct AV2Decoder *pbi,
+                                            struct AtlasInfo *atlas_params,
+                                            int NumSegments,
+                                            struct avm_read_bit_buffer *rb) {
   assert(NumSegments >= 0);
   (void)pbi;
   struct AtlasLabelSegmentInfo *ats_label = &atlas_params->ats_label_seg;
@@ -258,17 +259,15 @@ static uint32_t read_ats_multistream_atlas_info(
   return 0;
 }
 
-uint32_t av2_read_atlas_segment_info_obu(struct AV2Decoder *pbi,
-                                         int obu_xLayer_id,
-                                         struct avm_read_bit_buffer *rb) {
+uint32_t av2_read_atlas_info_obu(struct AV2Decoder *pbi, int obu_xLayer_id,
+                                 struct avm_read_bit_buffer *rb) {
   const uint32_t saved_bit_offset = rb->bit_offset;
   assert(rb->error_handler);
-  int atlas_segment_id = avm_rb_read_literal(rb, ATLAS_SEG_ID_BITS);
-  struct AtlasSegmentInfo *atlas_params = NULL;
+  int atlas_id = avm_rb_read_literal(rb, ATLAS_ID_BITS);
+  struct AtlasInfo *atlas_params = NULL;
   int atlas_pos = -1;
   for (int i = 0; i < pbi->atlas_counter[obu_xLayer_id]; i++) {
-    if (pbi->atlas_list[obu_xLayer_id][i].atlas_segment_id ==
-        atlas_segment_id) {
+    if (pbi->atlas_list[obu_xLayer_id][i].atlas_id == atlas_id) {
       atlas_pos = i;
       break;
     }
@@ -277,39 +276,39 @@ uint32_t av2_read_atlas_segment_info_obu(struct AV2Decoder *pbi,
     atlas_params = &pbi->atlas_list[obu_xLayer_id][atlas_pos];
   } else {
     const int idx =
-        AVMMIN(pbi->atlas_counter[obu_xLayer_id], MAX_NUM_ATLAS_SEG_ID - 1);
+        AVMMIN(pbi->atlas_counter[obu_xLayer_id], MAX_NUM_ATLAS_ID - 1);
     atlas_params = &pbi->atlas_list[obu_xLayer_id][idx];
     atlas_params->ats_basic_info = &atlas_params->ats_basic_info_s;
   }
 
   atlas_params->obu_xlayer_id = obu_xLayer_id;
-  atlas_params->atlas_segment_id = atlas_segment_id;
-  int xAId = atlas_params->atlas_segment_id;
+  atlas_params->atlas_id = atlas_id;
+  int xAId = atlas_params->atlas_id;
   const uint32_t mode_idc = avm_rb_read_uvlc(rb);
   if (mode_idc >= ATLAS_TYPES) {
     avm_internal_error(&pbi->common.error, AVM_CODEC_ERROR,
-                       "Unsupported atlas_segment_mode_idc, whose value should "
+                       "Unsupported atlas_mode_idc, whose value should "
                        "be smaller than ATLAS_TYPES");
   }
-  atlas_params->atlas_segment_mode_idc = (int)mode_idc;
+  atlas_params->atlas_mode_idc = (int)mode_idc;
   int num_segments = -1;  // invalid
-  if (atlas_params->atlas_segment_mode_idc == ENHANCED_ATLAS) {
+  if (atlas_params->atlas_mode_idc == ENHANCED_ATLAS) {
     read_ats_region_info(pbi, &atlas_params->ats_reg_params, rb);
     read_ats_region_to_segment_mapping(
         pbi, &atlas_params->ats_reg_seg_map, obu_xLayer_id, xAId,
         atlas_params->ats_reg_params.NumRegionsInAtlas, rb);
     num_segments =
         atlas_params->ats_reg_seg_map.ats_num_atlas_segments_minus_1 + 1;
-  } else if (atlas_params->atlas_segment_mode_idc == BASIC_ATLAS) {
+  } else if (atlas_params->atlas_mode_idc == BASIC_ATLAS) {
     read_ats_basic_info(pbi, atlas_params->ats_basic_info, rb);
     num_segments =
         atlas_params->ats_basic_info->ats_num_atlas_segments_minus_1 + 1;
-  } else if (atlas_params->atlas_segment_mode_idc == SINGLE_ATLAS) {
+  } else if (atlas_params->atlas_mode_idc == SINGLE_ATLAS) {
     atlas_params->ats_reg_seg_map.ats_num_atlas_segments_minus_1 = 0;
     num_segments = 1;  // equivalent to (ats_num_atlas_segments_minus_1 + 1)
     atlas_params->ats_nominal_width_minus1 = avm_rb_read_uvlc(rb);
     atlas_params->ats_nominal_height_minus1 = avm_rb_read_uvlc(rb);
-  } else if (atlas_params->atlas_segment_mode_idc == MULTISTREAM_ATLAS) {
+  } else if (atlas_params->atlas_mode_idc == MULTISTREAM_ATLAS) {
     // A multistream atlas is a global construct and must be carried at
     // GLOBAL_XLAYER_ID. Reject any other xlayer as a non-conformant bitstream.
     if (obu_xLayer_id != GLOBAL_XLAYER_ID) {
@@ -323,7 +322,7 @@ uint32_t av2_read_atlas_segment_info_obu(struct AV2Decoder *pbi,
                                     obu_xLayer_id, xAId, rb);
     num_segments =
         atlas_params->ats_basic_info->ats_num_atlas_segments_minus_1 + 1;
-  } else if (atlas_params->atlas_segment_mode_idc == MULTISTREAM_ALPHA_ATLAS) {
+  } else if (atlas_params->atlas_mode_idc == MULTISTREAM_ALPHA_ATLAS) {
     // A multistream (alpha) atlas is a global construct and must be carried at
     // GLOBAL_XLAYER_ID. Reject any other xlayer as a non-conformant bitstream.
     if (obu_xLayer_id != GLOBAL_XLAYER_ID) {
@@ -338,7 +337,7 @@ uint32_t av2_read_atlas_segment_info_obu(struct AV2Decoder *pbi,
     num_segments =
         atlas_params->ats_basic_info->ats_num_atlas_segments_minus_1 + 1;
   }
-  // Label each atlas segment
+  // Label each segment of the atlas
   read_ats_label_segment_info(pbi, atlas_params, num_segments, rb);
   size_t bits_before_ext = rb->bit_offset - saved_bit_offset;
   atlas_params->ats_extension_present_flag = avm_rb_read_bit(rb);
@@ -360,7 +359,7 @@ uint32_t av2_read_atlas_segment_info_obu(struct AV2Decoder *pbi,
   }
   if (atlas_pos == -1) {
     pbi->atlas_counter[obu_xLayer_id] =
-        AVMMIN(pbi->atlas_counter[obu_xLayer_id] + 1, MAX_NUM_ATLAS_SEG_ID);
+        AVMMIN(pbi->atlas_counter[obu_xLayer_id] + 1, MAX_NUM_ATLAS_ID);
   }
   atlas_params->valid = 1;
   return ((rb->bit_offset - saved_bit_offset + 7) >> 3);

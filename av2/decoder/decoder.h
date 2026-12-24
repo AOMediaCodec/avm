@@ -293,7 +293,7 @@ typedef struct {
   struct LayerConfigurationRecord *active_lcr_buf;
   struct LayerConfigurationRecord lcr_params_buf;
   struct LayerConfigurationRecord global_lcr_params_buf;
-  struct AtlasSegmentInfo *active_atlas_segment_info_buf;
+  struct AtlasInfo *active_atlas_info_buf;
   struct quantization_matrix_set qm_list_buf[NUM_CUSTOM_QMS];
   int qm_protected_buf[NUM_CUSTOM_QMS];
   int olk_encountered_buf;
@@ -479,7 +479,7 @@ typedef struct AV2Decoder {
 
   struct LayerConfigurationRecord lcr_list[MAX_NUM_XLAYERS][MAX_NUM_LCR];
   int lcr_counter;
-  struct AtlasSegmentInfo atlas_list[MAX_NUM_XLAYERS][MAX_NUM_ATLAS_SEG_ID];
+  struct AtlasInfo atlas_list[MAX_NUM_XLAYERS][MAX_NUM_ATLAS_ID];
   int atlas_counter[MAX_NUM_XLAYERS];
   struct OperatingPointSet ops_list[MAX_NUM_XLAYERS][MAX_NUM_OPS_ID];
   int ops_counter;
@@ -488,9 +488,9 @@ typedef struct AV2Decoder {
    */
   struct LayerConfigurationRecord *active_lcr;
   /*!
-   * active atlas segment for a coded video sequence
+   * active atlas for a coded video sequence
    */
-  struct AtlasSegmentInfo *active_atlas_segment_info;
+  struct AtlasInfo *active_atlas_info;
 
   /*!
    * list of sequence headers
