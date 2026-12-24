@@ -162,6 +162,16 @@ typedef struct avm_screen_content_tools_info {
   int force_integer_mv;
 } avm_screen_content_tools_info;
 
+/*!\brief Query of AV2D_GET_ALPHA_INFORMATION: layer in, alpha information out.
+ */
+typedef struct avm_alpha_information_query {
+  int xlayer_id;   /**< Input: extended layer id (0-30) */
+  int mlayer_id;   /**< Input: embedded layer id (0-7) */
+  int valid;       /**< Output: 1 if alpha information applies to the layer */
+  int persistence; /**< Output: persistence_idc of the unit that signalled it */
+  avm_metadata_alpha_information_t info; /**< Output: the signalled values */
+} avm_alpha_information_query_t;
+
 /*!\brief Structure to hold the external reference frame pointer.
  *
  * Define a structure to hold the external reference frame pointer.
@@ -425,6 +435,20 @@ enum avm_dec_control_id {
    * compressed input is submitted.
    */
   AV2D_SET_DECODER_MODEL_CHECK_EVERY_RAP,
+
+  /*!\brief Codec control function to get the alpha information metadata
+   * (METADATA_TYPE_ALPHA_INFORMATION) that applies to a layer,
+   * avm_alpha_information_query_t* parameter.
+   *
+   * The caller sets xlayer_id and mlayer_id. The decoder fills valid (1 when
+   * alpha information that has been signalled applies to the layer, 0
+   * otherwise) and info (the elements as signalled; in simple mode the opaque
+   * value is not inferred, it depends on the bit depth of the alpha layer). The
+   * information stays valid as the metadata persistence says (GLOBAL and
+   * BASIC persistence: until replaced, or cancelled for BASIC; NO_PERSISTENCE:
+   * the current temporal unit).
+   */
+  AV2D_GET_ALPHA_INFORMATION,
 };
 
 /*!\cond */
@@ -545,6 +569,10 @@ AVM_CTRL_USE_TYPE(AV2D_SET_DECODER_MODEL_CHECK_EVERY_RAP, int)
 
 AVM_CTRL_USE_TYPE(AV2_SET_INSPECTION_CALLBACK, avm_inspect_init *)
 #define AVM_CTRL_AV2_SET_INSPECTION_CALLBACK
+
+AVM_CTRL_USE_TYPE(AV2D_GET_ALPHA_INFORMATION, avm_alpha_information_query_t *)
+#define AVM_CTRL_AV2D_GET_ALPHA_INFORMATION
+
 /*!\endcond */
 /*! @} - end defgroup avm_decoder */
 #ifdef __cplusplus

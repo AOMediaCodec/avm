@@ -284,6 +284,19 @@ int avm_copy_metadata_to_frame_buffer(YV12_BUFFER_CONFIG *ybf,
       ybf->metadata = NULL;
       return -1;
     }
+    // Keep the header fields of the metadata unit (necessity, persistence, the
+    // layers it applies to, ...), not only type and payload.
+    avm_metadata_t *dst = ybf->metadata->metadata_array[i];
+    const avm_metadata_t *src = arr->metadata_array[i];
+    dst->is_suffix = src->is_suffix;
+    dst->necessity_idc = src->necessity_idc;
+    dst->application_id = src->application_id;
+    dst->cancel_flag = src->cancel_flag;
+    dst->priority = src->priority;
+    dst->persistence_idc = src->persistence_idc;
+    dst->layer_idc = src->layer_idc;
+    dst->xlayer_map = src->xlayer_map;
+    memcpy(dst->mlayer_map, src->mlayer_map, sizeof(dst->mlayer_map));
   }
   ybf->metadata->sz = arr->sz;
   return 0;

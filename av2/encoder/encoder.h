@@ -977,6 +977,14 @@ typedef struct {
 
   unsigned int scan_type_info_present_flag;
 
+  // Alpha information metadata: written when present, in the position,
+  // persistence and frames given below.
+  unsigned int alpha_info_present_flag;
+  avm_metadata_alpha_information_t alpha_info;
+  unsigned int alpha_info_suffix;
+  unsigned int alpha_info_persistence;
+  unsigned int alpha_info_every_frame;
+
   unsigned int enable_mfh_obu_signaling;
   int operating_points_count;
 

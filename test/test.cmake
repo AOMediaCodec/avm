@@ -40,6 +40,7 @@ list(
   "${AVM_ROOT}/test/log2_test.cc"
   "${AVM_ROOT}/test/md5_helper.h"
   "${AVM_ROOT}/test/metadata_test.cc"
+  "${AVM_ROOT}/test/alpha_information_test.cc"
   "${AVM_ROOT}/test/register_state_check.h"
   "${AVM_ROOT}/test/test_vectors.cc"
   "${AVM_ROOT}/test/test_vectors.h"
