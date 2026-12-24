@@ -35,6 +35,11 @@ struct ThreadData;
 
 int av2_is_regular_non_olk_obu(OBU_TYPE obu_type);
 
+// Returns the lcr_seq_profile_tier_level_info( ) of the LCR activated by the
+// current sequence header for xlayer_id, or NULL if not present.
+const struct LcrSeqProfileTierLevelInfo *av2_get_active_lcr_ptl(
+    struct AV2Decoder *pbi, int xlayer_id);
+
 int av2_is_regular_vcl_obu(OBU_TYPE obu_type);
 
 void av2_read_conformance_window(struct avm_read_bit_buffer *rb,

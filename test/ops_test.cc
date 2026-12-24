@@ -10,6 +10,7 @@
  * aomedia.org/license/patent-license/.
  */
 
+#include <csetjmp>
 #include <cstring>
 
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
@@ -52,6 +53,20 @@ static uint32_t write_ops_obu(struct OperatingPointSet *ops, int xlayer_id,
   return avm_wb_bytes_written(&wb);
 }
 
+static avm_codec_err_t read_ops_with_setjmp(AV2Decoder *pbi, int xlayer_id,
+                                            struct avm_read_bit_buffer *rb) {
+  struct avm_internal_error_info *const error = &pbi->common.error;
+  error->error_code = AVM_CODEC_OK;
+  if (setjmp(error->jmp)) {
+    error->setjmp = 0;
+    return error->error_code;
+  }
+  error->setjmp = 1;
+  av2_read_operating_point_set_obu(pbi, xlayer_id, rb);
+  error->setjmp = 0;
+  return error->error_code;
+}
+
 class OpsTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -78,7 +93,7 @@ TEST_F(OpsTest, LocalOpsRoundtrip) {
   op->ops_seq_profile_idc[xlayer_id] = 4;
   op->ops_level_idx[xlayer_id] = 8;
   op->ops_tier_flag[xlayer_id] = 1;
-  op->ops_mlayer_count[xlayer_id] = 2;
+  op->ops_mlayer_count_minus_1[xlayer_id] = 1;      // OpsMlayerCount = 2
   op->mlayer_info.ops_mlayer_map[xlayer_id] = 0x3;  // mlayers 0,1
   op->mlayer_info.ops_tlayer_map[xlayer_id][0] = 0x1;
   op->mlayer_info.ops_tlayer_map[xlayer_id][1] = 0x1;
@@ -101,7 +116,8 @@ TEST_F(OpsTest, LocalOpsRoundtrip) {
   EXPECT_EQ(dop->ops_seq_profile_idc[xlayer_id], 4);
   EXPECT_EQ(dop->ops_level_idx[xlayer_id], 8);
   EXPECT_EQ(dop->ops_tier_flag[xlayer_id], 1);
-  EXPECT_EQ(dop->ops_mlayer_count[xlayer_id], 2);
+  EXPECT_EQ(dop->ops_mlayer_count_minus_1[xlayer_id], 1);
+  EXPECT_EQ(dop->ops_mlayer_count_minus_1[xlayer_id] + 1, 2);
   EXPECT_EQ(dop->mlayer_info.ops_mlayer_map[xlayer_id], 0x3);
   EXPECT_EQ(dop->mlayer_info.OPMLayerCount[xlayer_id], 2);
 
@@ -109,6 +125,74 @@ TEST_F(OpsTest, LocalOpsRoundtrip) {
   ASSERT_TRUE(av2_decoder_model_verifier_get_stats(pbi_, &stats));
   EXPECT_EQ(stats.contexts, 1u);
   av2_decoder_model_verifier_destroy(pbi_);
+}
+
+// OpsMlayerCount shall be >= the number of bits set in ops_mlayer_map.
+TEST_F(OpsTest, LocalOpsMlayerCountSmallerThanMapIsRejected) {
+  const int xlayer_id = 0;
+  OperatingPointSet src;
+  av2_set_ops_params(&src, xlayer_id, 0, 1);
+  src.ops_ptl_present_flag = 1;
+  OperatingPoint *op = &src.op[0];
+  op->ops_mlayer_count_minus_1[xlayer_id] = 0;      // OpsMlayerCount = 1
+  op->mlayer_info.ops_mlayer_map[xlayer_id] = 0x3;  // 2 embedded layers
+  op->mlayer_info.ops_tlayer_map[xlayer_id][0] = 0x1;
+  op->mlayer_info.ops_tlayer_map[xlayer_id][1] = 0x1;
+
+  const uint32_t written = write_ops_obu(&src, xlayer_id, buf_);
+  struct avm_read_bit_buffer rb = { buf_, buf_ + written, 0, nullptr,
+                                    rb_error_handler };
+  EXPECT_EQ(read_ops_with_setjmp(pbi_, xlayer_id, &rb),
+            AVM_CODEC_UNSUP_BITSTREAM);
+}
+
+// A sparse map such as {0, 2} needs a count of at least 2 (not 3), and a count
+// larger than the number of mapped layers is allowed.
+TEST_F(OpsTest, LocalOpsMlayerCountSparseMapAccepted) {
+  const int xlayer_id = 0;
+  for (int count_minus_1 = 1; count_minus_1 <= 7; count_minus_1 += 6) {
+    OperatingPointSet src;
+    av2_set_ops_params(&src, xlayer_id, 0, 1);
+    src.ops_ptl_present_flag = 1;
+    OperatingPoint *op = &src.op[0];
+    op->ops_mlayer_count_minus_1[xlayer_id] = count_minus_1;
+    op->mlayer_info.ops_mlayer_map[xlayer_id] = 0x5;  // mlayers 0 and 2
+    op->mlayer_info.ops_tlayer_map[xlayer_id][0] = 0x1;
+    op->mlayer_info.ops_tlayer_map[xlayer_id][2] = 0x1;
+
+    memset(buf_, 0, sizeof(buf_));
+    const uint32_t written = write_ops_obu(&src, xlayer_id, buf_);
+    struct avm_read_bit_buffer rb = { buf_, buf_ + written, 0, nullptr,
+                                      rb_error_handler };
+    EXPECT_EQ(read_ops_with_setjmp(pbi_, xlayer_id, &rb), AVM_CODEC_OK);
+  }
+}
+
+TEST_F(OpsTest, GlobalOpsMlayerCountSmallerThanMapIsRejected) {
+  const int xlayer_id = GLOBAL_XLAYER_ID;
+  OperatingPointSet src;
+  memset(&src, 0, sizeof(src));
+  src.valid = 1;
+  src.obu_xlayer_id = xlayer_id;
+  src.ops_id = 0;
+  src.ops_cnt = 1;
+  src.ops_ptl_present_flag = 1;
+  src.ops_mlayer_info_idc = 1;
+
+  OperatingPoint *op = &src.op[0];
+  op->ops_initial_display_delay = BUFFER_POOL_MAX_SIZE;
+  op->ops_xlayer_map = 0x1;
+  op->ops_mlayer_count_minus_1[0] = 1;      // OpsMlayerCount = 2
+  op->mlayer_info.ops_mlayer_map[0] = 0x7;  // 3 embedded layers
+  op->mlayer_info.ops_tlayer_map[0][0] = 0x1;
+  op->mlayer_info.ops_tlayer_map[0][1] = 0x1;
+  op->mlayer_info.ops_tlayer_map[0][2] = 0x1;
+
+  const uint32_t written = write_ops_obu(&src, xlayer_id, buf_);
+  struct avm_read_bit_buffer rb = { buf_, buf_ + written, 0, nullptr,
+                                    rb_error_handler };
+  EXPECT_EQ(read_ops_with_setjmp(pbi_, xlayer_id, &rb),
+            AVM_CODEC_UNSUP_BITSTREAM);
 }
 
 TEST_F(OpsTest, DecoderModelLevelPairRoundtripsThroughOpsSyntax) {
@@ -122,7 +206,7 @@ TEST_F(OpsTest, DecoderModelLevelPairRoundtripsThroughOpsSyntax) {
     OperatingPoint *const op = &src.op[0];
     op->ops_seq_profile_idc[xlayer_id] = MAIN_420_10_IP0;
     op->ops_level_idx[xlayer_id] = levels[ops_id];
-    op->ops_mlayer_count[xlayer_id] = 1;
+    op->ops_mlayer_count_minus_1[xlayer_id] = 0;  // OpsMlayerCount = 1
     op->mlayer_info.ops_mlayer_map[xlayer_id] = 1;
     op->mlayer_info.ops_tlayer_map[xlayer_id][0] = 1;
 
@@ -258,11 +342,11 @@ TEST_F(OpsTest, GlobalOpsRoundtrip) {
   op->ops_seq_profile_idc[0] = 4;
   op->ops_level_idx[0] = 8;
   op->ops_tier_flag[0] = 1;
-  op->ops_mlayer_count[0] = 2;
+  op->ops_mlayer_count_minus_1[0] = 1;  // OpsMlayerCount = 2
   op->ops_seq_profile_idc[1] = 5;
   op->ops_level_idx[1] = 10;
   op->ops_tier_flag[1] = 0;
-  op->ops_mlayer_count[1] = 1;
+  op->ops_mlayer_count_minus_1[1] = 0;  // OpsMlayerCount = 1
   op->mlayer_info.ops_mlayer_map[0] = 0x3;
   op->mlayer_info.ops_tlayer_map[0][0] = 0x1;
   op->mlayer_info.ops_tlayer_map[0][1] = 0x1;

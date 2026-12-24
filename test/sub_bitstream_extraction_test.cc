@@ -235,6 +235,56 @@ TEST_F(SBEApiTest, ExtractSeqHeaderParamsFallback) {
   EXPECT_EQ(sbe_.mlayer_cnt[0], 2);
 }
 
+TEST_F(SBEApiTest, ExtractLcrPtlParams) {
+  sbe_.xlayer_is_selected[0] = 1;
+
+  // LcrMaxMlayerCount = 8 is expressible with lcr_max_mlayer_count_minus_1 = 7.
+  av2_sbe_extract_lcr_ptl_params(&sbe_, 0, /*profile=*/2, /*level=*/7,
+                                 /*tier=*/1, /*mlayer_cnt=*/8);
+
+  EXPECT_EQ(sbe_.profile_idc[0], 2);
+  EXPECT_EQ(sbe_.level_idc[0], 7);
+  EXPECT_EQ(sbe_.tier_idc[0], 1);
+  EXPECT_EQ(sbe_.mlayer_cnt[0], 8);
+}
+
+TEST_F(SBEApiTest, ExtractLcrPtlParamsDoesNotOverwriteOps) {
+  sbe_.xlayer_is_selected[0] = 1;
+  sbe_.profile_idc[0] = 3;
+  sbe_.mlayer_cnt[0] = 4;
+
+  av2_sbe_extract_lcr_ptl_params(&sbe_, 0, /*profile=*/2, /*level=*/7,
+                                 /*tier=*/1, /*mlayer_cnt=*/8);
+
+  EXPECT_EQ(sbe_.profile_idc[0], 3);
+  EXPECT_EQ(sbe_.mlayer_cnt[0], 4);
+  EXPECT_EQ(sbe_.level_idc[0], 7);
+  EXPECT_EQ(sbe_.tier_idc[0], 1);
+}
+
+TEST_F(SBEApiTest, ExtractLcrPtlParamsTakesPrecedenceOverSeqHeader) {
+  sbe_.xlayer_is_selected[0] = 1;
+
+  av2_sbe_extract_lcr_ptl_params(&sbe_, 0, /*profile=*/2, /*level=*/7,
+                                 /*tier=*/1, /*mlayer_cnt=*/8);
+  av2_sbe_extract_seq_header_params(&sbe_, 0, /*profile=*/1, /*level=*/5,
+                                    /*tier=*/0, /*mlayer_cnt=*/2);
+
+  EXPECT_EQ(sbe_.profile_idc[0], 2);
+  EXPECT_EQ(sbe_.level_idc[0], 7);
+  EXPECT_EQ(sbe_.tier_idc[0], 1);
+  EXPECT_EQ(sbe_.mlayer_cnt[0], 8);
+}
+
+TEST_F(SBEApiTest, ExtractLcrPtlParamsSkipsUnselectedXlayer) {
+  sbe_.xlayer_is_selected[0] = 0;
+
+  av2_sbe_extract_lcr_ptl_params(&sbe_, 0, /*profile=*/2, /*level=*/7,
+                                 /*tier=*/1, /*mlayer_cnt=*/8);
+
+  EXPECT_EQ(sbe_.profile_idc[0], ANNEX_F_INVALID);
+}
+
 TEST_F(SBEApiTest, ExtractSeqHeaderDoesNotOverwriteOps) {
   sbe_.xlayer_is_selected[0] = 1;
   // Simulate OPS already set profile
