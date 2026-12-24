@@ -75,32 +75,17 @@ static AVM_INLINE void model_rd_from_sse(const AV2_COMP *const cpi,
                                          BLOCK_SIZE plane_bsize, int plane,
                                          int64_t sse, int num_samples,
                                          int *rate, int64_t *dist) {
+  (void)cpi;
   (void)num_samples;
   const MACROBLOCKD *const xd = &x->e_mbd;
   const struct macroblock_plane *const p = &x->plane[plane];
   const int dequant_shift = xd->bd - 5;
 
-  // Fast approximate the modelling function.
-  if (cpi->sf.rd_sf.simple_model_rd_from_var) {
-    const int64_t square_error = sse;
-    int quantizer = ROUND_POWER_OF_TWO(p->dequant_QTX[1], QUANT_TABLE_BITS) >>
-                    dequant_shift;
-    if (quantizer < 120)
-      *rate = (int)AVMMIN(
-          (square_error * (280 - quantizer)) >> (16 - AV2_PROB_COST_SHIFT),
-          INT_MAX);
-    else
-      *rate = 0;
-    assert(*rate >= 0);
-    *dist = (square_error * quantizer) >> 8;
-  } else {
-    const int qstep =
-        AVMMAX(ROUND_POWER_OF_TWO(p->dequant_QTX[1], QUANT_TABLE_BITS) >>
-                   dequant_shift,
-               1);
-    av2_model_rd_from_var_lapndz(sse, num_pels_log2_lookup[plane_bsize], qstep,
-                                 rate, dist);
-  }
+  const int qstep = AVMMAX(
+      ROUND_POWER_OF_TWO(p->dequant_QTX[1], QUANT_TABLE_BITS) >> dequant_shift,
+      1);
+  av2_model_rd_from_var_lapndz(sse, num_pels_log2_lookup[plane_bsize], qstep,
+                               rate, dist);
   *dist <<= 4;
 }
 
