@@ -78,19 +78,58 @@ static AVM_FORCE_INLINE int get_dqv(const int32_t *dequant, int coeff_idx,
 
 void av2_alloc_txb_buf(AV2_COMP *cpi) {
   AV2_COMMON *cm = &cpi->common;
-  // We use the frame level sb size here instead of the seq level sb size. This
-  // is because fr_sb_size <= seq_sb_size, and we want to avoid repeated
-  // allocations. So we prefer to to allocate a larger memory in one go here.
-  int size = ((cm->mi_params.mi_rows >> cm->mib_size_log2) + 1) *
-             ((cm->mi_params.mi_cols >> cm->mib_size_log2) + 1);
+  // We use the frame level sb size here instead of the seq level sb size
+  // (fr_sb_size <= seq_sb_size) for both the superblock count and the
+  // per-superblock storage size.
+  const int size = ((cm->mi_params.mi_rows >> cm->mib_size_log2) + 1) *
+                   ((cm->mi_params.mi_cols >> cm->mib_size_log2) + 1);
+  const int sb_size = 1 << (cm->mib_size_log2 + MI_SIZE_LOG2);
+  assert(sb_size == 64 || sb_size == 128 || sb_size == 256);
+  const int sb_square = sb_size * sb_size;
+  const int sb_blocks = sb_square / (TX_SIZE_W_MIN * TX_SIZE_H_MIN);
+  const size_t tcoeff_elems = (size_t)MAX_MB_PLANE * sb_square;
+  const size_t ctx_elems = (size_t)MAX_MB_PLANE * sb_blocks;
+  const size_t sb_bytes = tcoeff_elems * sizeof(tran_low_t) +
+                          ctx_elems * (2 * sizeof(uint16_t) + sizeof(uint8_t));
 
   av2_free_txb_buf(cpi);
-  // TODO(jingning): This should be further reduced.
-  CHECK_MEM_ERROR(cm, cpi->coeff_buffer_base,
-                  avm_memalign(32, sizeof(*cpi->coeff_buffer_base) * size));
+  CB_COEFF_BUFFER *const base =
+      (CB_COEFF_BUFFER *)avm_memalign(32, sizeof(*base) * size);
+  uint8_t *const blob = (uint8_t *)avm_memalign(32, sb_bytes * size);
+  if (base == NULL || blob == NULL) {
+    avm_free(base);
+    avm_free(blob);
+    avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
+                       "Failed to allocate coefficient buffers");
+    return;
+  }
+  cpi->coeff_buffer_base = base;
+  cpi->coeff_buffer_data = blob;
+  cpi->coeff_buffer_count = size;
+  uint8_t *data = blob;
+  for (int i = 0; i < size; ++i) {
+    CB_COEFF_BUFFER *const buf = &cpi->coeff_buffer_base[i];
+    tran_low_t *const tcoeff = (tran_low_t *)data;
+    uint16_t *const eobs = (uint16_t *)(tcoeff + tcoeff_elems);
+    uint16_t *const bobs = eobs + ctx_elems;
+    uint8_t *const entropy_ctx = (uint8_t *)(bobs + ctx_elems);
+    for (int plane = 0; plane < MAX_MB_PLANE; ++plane) {
+      buf->tcoeff[plane] = tcoeff + (size_t)plane * sb_square;
+      buf->eobs[plane] = eobs + (size_t)plane * sb_blocks;
+      buf->bobs[plane] = bobs + (size_t)plane * sb_blocks;
+      buf->entropy_ctx[plane] = entropy_ctx + (size_t)plane * sb_blocks;
+    }
+    data += sb_bytes;
+  }
 }
 
-void av2_free_txb_buf(AV2_COMP *cpi) { avm_free(cpi->coeff_buffer_base); }
+void av2_free_txb_buf(AV2_COMP *cpi) {
+  avm_free(cpi->coeff_buffer_data);
+  cpi->coeff_buffer_data = NULL;
+  avm_free(cpi->coeff_buffer_base);
+  cpi->coeff_buffer_base = NULL;
+  cpi->coeff_buffer_count = 0;
+}
 
 /*!\brief Code an input integer value using Exp-Golomb coding with order k
  * and write the resulting codeword to bitstream
@@ -4740,5 +4779,6 @@ CB_COEFF_BUFFER *av2_get_cb_coeff_buffer(const struct AV2_COMP *cpi, int mi_row,
   const int stride = (cm->mi_params.mi_cols >> mib_size_log2) + 1;
   const int offset =
       (mi_row >> mib_size_log2) * stride + (mi_col >> mib_size_log2);
+  assert(offset < cpi->coeff_buffer_count);
   return cpi->coeff_buffer_base + offset;
 }

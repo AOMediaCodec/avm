@@ -2700,6 +2700,16 @@ typedef struct AV2_COMP {
    * ith superblock in raster scan order.
    */
   CB_COEFF_BUFFER *coeff_buffer_base;
+  /*!
+   * Backing storage for the per-superblock coefficient buffers. Its size
+   * depends on the frame superblock size.
+   */
+  uint8_t *coeff_buffer_data;
+  /*!
+   * Number of superblocks coeff_buffer_base and coeff_buffer_data were
+   * allocated for.
+   */
+  int coeff_buffer_count;
 
   /*!
    * Structure holding variables common to encoder and decoder.
