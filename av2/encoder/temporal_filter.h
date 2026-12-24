@@ -45,6 +45,8 @@ extern "C" {
 //    q is smaller than this threshold, we will adjust the filtering weight
 //    based on the q-value.
 #define TF_Q_DECAY_THRESHOLD 10
+// High-Q cutoff in AV2 unitary-Q scale (0.5x of libaom TF_QINDEX_CUTOFF=128).
+#define TF_QINDEX_CUTOFF 45
 // 3. Normalization factor used to normalize the motion search error. Since the
 //    motion search error can be large and uncontrollable, we will simply
 //    normalize it before using it to compute the filtering weight.
