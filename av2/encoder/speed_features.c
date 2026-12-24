@@ -70,30 +70,14 @@ static unsigned int tx_domain_dist_types[3][MODE_EVAL_TYPES] = { { 0, 2, 0 },
 
 // Threshold values to be used for disabling coeff RD-optimization
 // based on block MSE / qstep^2.
-// TODO(any): Experiment the threshold logic based on variance metric.
-// For each row, the indices are as follows.
-// Index 0: Default mode evaluation, Winner mode processing is not applicable
-// (Eg : IntraBc)
-// Index 1: Mode evaluation.
-// Index 2: Winner mode evaluation.
-// Index 1 and 2 are applicable when enable_winner_mode_for_coeff_opt speed
-// feature is ON
-// There are 7 levels with increasing speed, mapping to vertical indices.
-static unsigned int coeff_opt_dist_thresholds[7][MODE_EVAL_TYPES] = {
-  { UINT_MAX, UINT_MAX, UINT_MAX },
-  { 3200, 250, UINT_MAX },
-  { 1728, 142, UINT_MAX },
-  { 864, 142, UINT_MAX },
-  { 432, 86, UINT_MAX },
-  { 216, 86, UINT_MAX },
-  { 216, 0, UINT_MAX }
+// There are 6 levels with increasing speed, mapping to indices 0..5.
+static const unsigned int coeff_opt_dist_thresholds[6] = {
+  UINT_MAX, 3200, 1728, 864, 432, 216
 };
 
-static unsigned int coeff_opt_satd_thresholds[3][MODE_EVAL_TYPES] = {
-  { UINT_MAX, UINT_MAX, UINT_MAX },
-  { 97, 16, UINT_MAX },
-  { 25, 10, UINT_MAX },
-};
+// Threshold values to be used for disabling coeff RD-optimization
+// based on SATD. There are 3 levels mapping to indices 0..2.
+static const unsigned int coeff_opt_satd_thresholds[3] = { UINT_MAX, 97, 25 };
 
 // Predict transform skip levels to be used for default, mode and winner mode
 // evaluation. Index 0: Default mode evaluation, Winner mode processing is not
@@ -825,11 +809,6 @@ static void set_good_speed_features_framesize_independent(
     sf->tx_sf.adaptive_tx_partition_type_search_idx = boosted ? 4 : 5;
     sf->tx_sf.tx_type_search.use_skip_flag_prediction = 2;
 
-    // TODO(any): Refactor the code related to following winner mode speed
-    // features
-    // TODO(any):this speed feature cause coding loss with no speed up, disable
-    // it before the issue is fixed
-    // sf->winner_mode_sf.enable_winner_mode_for_coeff_opt = 1;
     sf->winner_mode_sf.enable_winner_mode_for_use_tx_domain_dist = 1;
     sf->winner_mode_sf.motion_mode_for_winner_cand =
         boosted                                                      ? 0
@@ -954,7 +933,6 @@ static void set_good_speed_features_framesize_independent(
     sf->rd_sf.perform_coeff_opt = is_boosted_arf2_bwd_type ? 3 : 5;
     sf->rd_sf.tx_domain_dist_thres_level = 1;
 
-    sf->lpf_sf.lpf_pick = LPF_PICK_FROM_FULL_IMAGE_NON_DUAL;
     sf->lpf_sf.gdf_prune_qp_cands =
         cm->current_frame.pyramid_level >= 4 ? 1 : 0;
     sf->lpf_sf.ccso_reuse_bo_class_stats = 1;
@@ -1116,7 +1094,7 @@ static void set_good_speed_features_framesize_independent(
       sf->tx_sf.enable_tx_partition = false;
     }
 
-    sf->rd_sf.perform_coeff_opt = is_boosted_arf2_bwd_type ? 4 : 6;
+    sf->rd_sf.perform_coeff_opt = is_boosted_arf2_bwd_type ? 4 : 5;
 
     sf->winner_mode_sf.multi_winner_mode_type = MULTI_WINNER_MODE_OFF;
 
@@ -1243,7 +1221,7 @@ static void set_good_speed_features_framesize_independent(
       sf->inter_sf.selective_ref_frame = 3;
       sf->inter_sf.reduce_comp_refs = boosted ? 2 : 1;
       if (!boosted) {
-        sf->rd_sf.perform_coeff_opt = 6;
+        sf->rd_sf.perform_coeff_opt = 5;
         sf->rd_sf.perform_coeff_opt_based_on_satd = 2;
         if (!cpi->oxcf.enable_low_complexity_decode) {
           sf->inter_sf.prune_subblock_ref_frames = 2;
@@ -1926,7 +1904,6 @@ static AVM_INLINE void init_rd_sf(RD_CALC_SPEED_FEATURES *rd_sf,
     assert(0 && "Invalid enable_trellis_quant value");
   }
   rd_sf->use_mb_rd_hash = 1;
-  rd_sf->simple_model_rd_from_var = 0;
   rd_sf->disable_tcq = 0;
   rd_sf->tx_domain_dist_level = 0;
   rd_sf->tx_domain_dist_thres_level = 0;
@@ -1938,7 +1915,6 @@ static AVM_INLINE void init_rd_sf(RD_CALC_SPEED_FEATURES *rd_sf,
 static AVM_INLINE void init_winner_mode_sf(
     WINNER_MODE_SPEED_FEATURES *winner_mode_sf) {
   winner_mode_sf->motion_mode_for_winner_cand = 0;
-  winner_mode_sf->enable_winner_mode_for_coeff_opt = 0;
   winner_mode_sf->disable_multiway_tx_part_in_rough_mode = 0;
   winner_mode_sf->enable_winner_mode_for_use_tx_domain_dist = 0;
   winner_mode_sf->multi_winner_mode_type = 0;
@@ -1949,7 +1925,6 @@ static AVM_INLINE void init_lpf_sf(LOOP_FILTER_SPEED_FEATURES *lpf_sf) {
   lpf_sf->disable_loop_restoration_chroma = 0;
   lpf_sf->lpf_pick = LPF_PICK_FROM_FULL_IMAGE;
   lpf_sf->cdef_pick_method = CDEF_FULL_SEARCH;
-  lpf_sf->disable_lr_filter = 0;
   lpf_sf->disable_lr_frame = 0;
   lpf_sf->disable_ccso_frame = 0;
   lpf_sf->disable_lf_sub_pu = 0;
@@ -2119,9 +2094,8 @@ void av2_set_speed_features_framesize_dependent(AV2_COMP *cpi, int speed) {
     // set_speed_feature_params() filled at the end of the framesize-independent
     // pass. Refresh it where the setter above changed perform_coeff_opt.
     if (speed1_keeps_speed0_search(cpi, speed)) {
-      memcpy(cpi->winner_mode_params.coeff_opt_dist_threshold,
-             coeff_opt_dist_thresholds[sf->rd_sf.perform_coeff_opt],
-             sizeof(cpi->winner_mode_params.coeff_opt_dist_threshold));
+      cpi->winner_mode_params.coeff_opt_dist_threshold =
+          coeff_opt_dist_thresholds[sf->rd_sf.perform_coeff_opt];
     }
   } else if (oxcf->mode == REALTIME) {
     set_rt_speed_features_framesize_dependent(cpi, sf, speed);
@@ -2288,18 +2262,15 @@ static void set_speed_feature_params(AV2_COMP *cpi) {
 
   // assert ensures that coeff_opt_dist_thresholds is accessed correctly
   assert(cpi->sf.rd_sf.perform_coeff_opt >= 0 &&
-         cpi->sf.rd_sf.perform_coeff_opt < 7);
-  memcpy(winner_mode_params->coeff_opt_dist_threshold,
-         coeff_opt_dist_thresholds[cpi->sf.rd_sf.perform_coeff_opt],
-         sizeof(winner_mode_params->coeff_opt_dist_threshold));
+         cpi->sf.rd_sf.perform_coeff_opt < 6);
+  winner_mode_params->coeff_opt_dist_threshold =
+      coeff_opt_dist_thresholds[cpi->sf.rd_sf.perform_coeff_opt];
 
   // assert ensures that coeff_opt_satd_thresholds is accessed correctly
   assert(cpi->sf.rd_sf.perform_coeff_opt_based_on_satd >= 0 &&
          cpi->sf.rd_sf.perform_coeff_opt_based_on_satd < 3);
-  memcpy(
-      winner_mode_params->coeff_opt_satd_threshold,
-      coeff_opt_satd_thresholds[cpi->sf.rd_sf.perform_coeff_opt_based_on_satd],
-      sizeof(winner_mode_params->coeff_opt_satd_threshold));
+  winner_mode_params->coeff_opt_satd_threshold =
+      coeff_opt_satd_thresholds[cpi->sf.rd_sf.perform_coeff_opt_based_on_satd];
 
   // assert ensures that predict_skip_levels is accessed correctly
   assert(cpi->sf.tx_sf.tx_type_search.use_skip_flag_prediction >= 0 &&
@@ -2377,7 +2348,6 @@ void av2_set_speed_features_framesize_independent(AV2_COMP *cpi, int speed) {
   if (!cpi->seq_params_locked) {
     cpi->common.seq_params.enable_tip_refinemv =
         cpi->oxcf.tool_cfg.enable_tip_refinemv;
-    cpi->common.seq_params.enable_restoration &= !sf->lpf_sf.disable_lr_filter;
 
     if (sf->part_sf.disable_extended_sdp) {
       cpi->common.seq_params.enable_extended_sdp = 0;
@@ -2879,7 +2849,6 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
 
     sf->lpf_sf.skip_wienerns_frame_filter_rounding = 1;
     sf->lpf_sf.cdef_pick_method = CDEF_FAST_SEARCH_LVL3;
-    sf->lpf_sf.lpf_pick = LPF_PICK_FROM_FULL_IMAGE_NON_DUAL;
     sf->lpf_sf.gdf_prune_qp_cands = 1;
     if (min_side >= 720 || low_qindex) {
       sf->lpf_sf.ccso_terminate_search_luma_pass_count = 4;
@@ -2942,7 +2911,7 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
       sf->tx_sf.enable_tx_partition = false;
     }
 
-    sf->rd_sf.perform_coeff_opt = is_arf2 ? 4 : 6;
+    sf->rd_sf.perform_coeff_opt = is_arf2 ? 4 : 5;
 
     if (enable_motion_mode_search_in_winner_mode(&sf->inter_sf))
       sf->winner_mode_sf.motion_mode_for_winner_cand = 3;
@@ -3010,9 +2979,8 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
       sf->rd_sf.perform_coeff_opt = ((speed >= 1 && speed <= 2))
                                         ? (boosted ? 2 : 3)
                                         : (2 + is_1080p_or_larger);
-      memcpy(winner_mode_params->coeff_opt_dist_threshold,
-             coeff_opt_dist_thresholds[sf->rd_sf.perform_coeff_opt],
-             sizeof(winner_mode_params->coeff_opt_dist_threshold));
+      winner_mode_params->coeff_opt_dist_threshold =
+          coeff_opt_dist_thresholds[sf->rd_sf.perform_coeff_opt];
       sf->inter_sf.skip_repeated_newmv = 1;
       sf->tx_sf.model_based_prune_tx_search_level = 0;
 

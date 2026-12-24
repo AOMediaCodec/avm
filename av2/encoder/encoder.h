@@ -2401,18 +2401,18 @@ typedef struct {
  */
 typedef struct {
   /*!
-   * Threshold to determine the best number of transform coefficients to keep
-   * using trellis optimization.
-   * Corresponds to enable_winner_mode_for_coeff_opt speed feature.
+   * Distortion threshold to determine whether to perform trellis optimization
+   * of transform coefficients.
+   * Corresponds to perform_coeff_opt speed feature.
    */
-  unsigned int coeff_opt_dist_threshold[MODE_EVAL_TYPES];
+  unsigned int coeff_opt_dist_threshold;
 
   /*!
    * Threshold to determine if trellis optimization is to be enabled
    * based on SATD.
-   * Corresponds to enable_winner_mode_for_coeff_opt speed feature.
+   * Corresponds to perform_coeff_opt_based_on_satd speed feature.
    */
-  unsigned int coeff_opt_satd_threshold[MODE_EVAL_TYPES];
+  unsigned int coeff_opt_satd_threshold;
 
   /*!
    * Controls how often we should approximate prediction error with tx
