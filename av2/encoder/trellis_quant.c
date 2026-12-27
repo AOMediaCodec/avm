@@ -644,83 +644,101 @@ void av2_update_nbr_diagonal_c(struct tcq_ctx_t *tcq_ctx, int row, int col,
   }
 }
 
-// Process the first position
-void trellis_first_pos(const tcq_param_t *p, int scan_pos, tcq_ctx_t *tcq_ctx,
-                       tcq_node_t *trellis) {
-  int plane = p->plane;
-  TX_SIZE tx_size = p->tx_size;
-  TX_CLASS tx_class = p->tx_class;
-  int log_scale = p->log_scale;
-  int64_t rdmult = p->rdmult;
-  int dc_sign_ctx = p->dc_sign_ctx;
-  const int16_t *scan = p->scan;
-  const int32_t *tmp_sign = p->tmp_sign;
-  const tran_low_t *qcoeff = p->qcoeff;
-  const tran_low_t *tcoeff = p->tcoeff;
-  const int32_t *quant = p->quant;
-  const int32_t *dequant = p->dequant;
-  const qm_val_t *iqmatrix = p->iqmatrix;
-  const uint16_t *block_eob_rate = p->block_eob_rate;
-  const LV_MAP_COEFF_COST *txb_costs = p->txb_costs;
-  const int bwl = get_txb_bwl(tx_size);
-  const int height = get_txb_high(tx_size);
+// Process the first position, writing its 8 trellis nodes directly to
+// |decision|.
+static AVM_INLINE void trellis_first_pos_nodes(const tcq_param_t *p,
+                                               int scan_pos, tcq_ctx_t *tcq_ctx,
+                                               tcq_node_t *decision) {
+  const int plane = p->plane;
+  const TX_CLASS tx_class = p->tx_class;
+  const int log_scale = p->log_scale;
+  const int64_t rdmult = p->rdmult;
+  const int dc_sign_ctx = p->dc_sign_ctx;
+  const int16_t *const scan = p->scan;
+  const int32_t *const tmp_sign = p->tmp_sign;
+  const tran_low_t *const qcoeff = p->qcoeff;
+  const tran_low_t *const tcoeff = p->tcoeff;
+  const int32_t *const quant = p->quant;
+  const int32_t *const dequant = p->dequant;
+  const qm_val_t *const iqmatrix = p->iqmatrix;
+  const uint16_t *const block_eob_rate = p->block_eob_rate;
+  const LV_MAP_COEFF_COST *const txb_costs = p->txb_costs;
+  const int bwl = p->bwl;
+  const int height = p->txb_height;
 
-  int blk_pos = scan[scan_pos];
-  tcq_node_t *decision = &trellis[scan_pos << TCQ_N_STATES_LOG];
+  const int blk_pos = scan[scan_pos];
+  const int tempdqv = get_dqv(dequant, blk_pos, iqmatrix);
+  const int shift = 16 - log_scale + QUANT_FP_BITS;
+  const tran_low_t abs_tqc = abs(tcoeff[blk_pos]);
+  const int16_t orig_qIdx =
+      (int16_t)(((int64_t)abs_tqc * quant[scan_pos != 0]) >> shift);
+  const int32_t qIdx_base = AVMMAX((int32_t)orig_qIdx - 2, 1);
 
-  prequant_t pqData;
-  int tempdqv = get_dqv(dequant, scan[scan_pos], iqmatrix);
-  int shift = 16 - log_scale + QUANT_FP_BITS;
-
-  tran_low_t orig_qIdx =
-      (tran_low_t)(((int64_t)abs(tcoeff[blk_pos]) * quant[scan_pos != 0]) >>
-                   shift);
-  pqData.orig_qIdx = (int16_t)orig_qIdx;
-
-  av2_pre_quant(tcoeff[blk_pos], &pqData, quant, tempdqv, log_scale, scan_pos);
+  // Only Q0 candidates (indices 0 and 2, i.e. qIdx % 4 == 0 and 2) are used
+  // at the first (EOB) position; skip computing unused Q1 candidates [1, 3].
+  const int32_t q0 = qIdx_base + ((4 - (qIdx_base & 3)) & 3);
+  const int32_t q2 = qIdx_base + ((2 - (qIdx_base & 3)) & 3);
+  const tran_low_t abs0 = (q0 + 1) >> 1;
+  const tran_low_t abs2 = (q2 + 1) >> 1;
+  const tran_low_t dqc0 = (tran_low_t)ROUND_POWER_OF_TWO_64(
+                              (tran_high_t)q0 * tempdqv, QUANT_TABLE_BITS) >>
+                          log_scale;
+  const tran_low_t dqc2 = (tran_low_t)ROUND_POWER_OF_TWO_64(
+                              (tran_high_t)q2 * tempdqv, QUANT_TABLE_BITS) >>
+                          log_scale;
+  const int dist_shift = log_scale - 1;
+  const int64_t abs_s = (int64_t)abs_tqc << dist_shift;
+  const int64_t dqc0_s = (int64_t)dqc0 << dist_shift;
+  const int64_t dqc2_s = (int64_t)dqc2 << dist_shift;
+  const int64_t deltaDist0 = dqc0_s * (dqc0_s - (abs_s << 1));
+  const int64_t deltaDist2 = dqc2_s * (dqc2_s - (abs_s << 1));
 
   // init state
   init_tcq_decision(decision);
 
   const int row = blk_pos >> bwl;
   const int col = blk_pos - (row << bwl);
-  int limits = get_lf_limits(row, col, tx_class, plane);
+  const int limits = get_lf_limits(row, col, tx_class, plane);
 
   // calculate rate distortion
   // try to quantize first coeff to nzcoeff
-  int coeff_ctx = get_lower_levels_ctx_eob(bwl, height, scan_pos);
-  int eob_rate = block_eob_rate[scan_pos];
-  int t_sign = tmp_sign[blk_pos];
-  int rate_Q0_a =
-      get_coeff_cost_eob(blk_pos, pqData.absLevel[0], (qcoeff[blk_pos] < 0),
-                         coeff_ctx, dc_sign_ctx, txb_costs, bwl, tx_class,
-                         t_sign, plane) +
+  const int coeff_ctx = get_lower_levels_ctx_eob(bwl, height, scan_pos);
+  const int eob_rate = block_eob_rate[scan_pos];
+  const int t_sign = tmp_sign[blk_pos];
+  const int qc_sign = (qcoeff[blk_pos] < 0);
+  const int rate_Q0_a =
+      get_coeff_cost_eob(blk_pos, abs0, qc_sign, coeff_ctx, dc_sign_ctx,
+                         txb_costs, bwl, tx_class, t_sign, plane) +
       eob_rate;
-  int rate_Q0_b =
-      get_coeff_cost_eob(blk_pos, pqData.absLevel[2], (qcoeff[blk_pos] < 0),
-                         coeff_ctx, dc_sign_ctx, txb_costs, bwl, tx_class,
-                         t_sign, plane) +
+  const int rate_Q0_b =
+      get_coeff_cost_eob(blk_pos, abs2, qc_sign, coeff_ctx, dc_sign_ctx,
+                         txb_costs, bwl, tx_class, t_sign, plane) +
       eob_rate;
   const int state0 = 0;
   const int state1 = 4;
-  update_node_eob(0, pqData.deltaDist[0], pqData.deltaDist[2], rdmult,
-                  rate_Q0_a, rate_Q0_b, pqData.absLevel[0], pqData.absLevel[2],
-                  limits, 0, -1, &decision[state0], &decision[state1]);
+  update_node_eob(0, deltaDist0, deltaDist2, rdmult, rate_Q0_a, rate_Q0_b, abs0,
+                  abs2, limits, 0, -1, &decision[state0], &decision[state1]);
 
   if (tcq_ctx) {
-    for (int i = 0; i < TCQ_MAX_STATES; i++) {
-      tcq_ctx->orig_st[i] = i;
-      tcq_ctx->prev_st[col][i] = -1;
-      tcq_ctx->lev_new[col][i] = 0;
-    }
+    static const int8_t kOrigInit[TCQ_MAX_STATES] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+    memcpy(tcq_ctx->orig_st, kOrigInit, sizeof(kOrigInit));
+    memset(tcq_ctx->prev_st[col], -1, TCQ_MAX_STATES);
+    memset(tcq_ctx->lev_new[col], 0, TCQ_MAX_STATES);
     tcq_ctx->lev_new[col][state0] =
-        AVMMIN(AVMMAX(0, decision[state0].absLevel), MAX_VAL_BR_CTX);
+        (uint8_t)AVMMIN(AVMMAX(0, decision[state0].absLevel), MAX_VAL_BR_CTX);
     tcq_ctx->lev_new[col][state1] =
-        AVMMIN(AVMMAX(0, decision[state1].absLevel), MAX_VAL_BR_CTX);
+        (uint8_t)AVMMIN(AVMMAX(0, decision[state1].absLevel), MAX_VAL_BR_CTX);
     if ((col == 0 && row != 0) || row == height - 1) {
       av2_update_nbr_diagonal(tcq_ctx, row, col, bwl);
     }
   }
+}
+
+// Process the first position
+void trellis_first_pos(const tcq_param_t *p, int scan_pos, tcq_ctx_t *tcq_ctx,
+                       tcq_node_t *trellis) {
+  trellis_first_pos_nodes(p, scan_pos, tcq_ctx,
+                          &trellis[scan_pos << TCQ_N_STATES_LOG]);
 }
 
 void av2_get_rate_dist_lf_luma_q1_c(const struct tcq_param_t *p,
@@ -1223,6 +1241,46 @@ and all_zero, back track until it reaches eob.
 |               |           |    Odd       |     7      |
 |--------------------------------------------------------
 */
+int av2_trellis_quant_compact_st8_c(const struct tcq_param_t *p,
+                                    int first_scan_pos,
+                                    struct tcq_ctx_t *tcq_ctx,
+                                    const struct tcq_node_t *first_nodes,
+                                    int non_skip_cost, int64_t rd_cost_skip,
+                                    tran_low_t *qcoeff, tran_low_t *dqcoeff,
+                                    int *min_rate, int64_t *min_cost) {
+  tcq_node_t trellis[MAX_TRELLIS * TCQ_MAX_STATES];
+  memcpy(&trellis[first_scan_pos << TCQ_N_STATES_LOG], first_nodes,
+         sizeof(tcq_node_t) * TCQ_N_STATES);
+  const int scan_hi = first_scan_pos - 1;
+  if (scan_hi >= 0) {
+    av2_trellis_loop_diagonal_st8(p, scan_hi, 0, tcq_ctx, trellis);
+  }
+  int64_t min_path_cost = INT64_MAX;
+  int trel_min_rate = INT32_MAX;
+  for (int state = 0; state < TCQ_N_STATES; state++) {
+    const tcq_node_t *decision = &trellis[state];
+    if (decision->rdCost < min_path_cost) {
+      min_path_cost = decision->rdCost;
+      trel_min_rate = decision->rate;
+    }
+  }
+  if (p->sharpness == 0 &&
+      min_path_cost + (int64_t)RDCOST(p->rdmult, non_skip_cost, 0) >
+          rd_cost_skip) {
+    for (int sp = 0; sp <= first_scan_pos; ++sp) {
+      const int bp = p->scan[sp];
+      qcoeff[bp] = 0;
+      dqcoeff[bp] = 0;
+    }
+    *min_rate = trel_min_rate;
+    *min_cost = min_path_cost;
+    return 0;
+  }
+  return av2_find_best_path(trellis, p->scan, p->dequant, p->iqmatrix,
+                            p->tcoeff, first_scan_pos, p->log_scale, qcoeff,
+                            dqcoeff, min_rate, min_cost);
+}
+
 int av2_trellis_quant(const struct AV2_COMP *cpi, MACROBLOCK *x, int plane,
                       int block, TX_SIZE tx_size, TX_TYPE tx_type,
                       const TXB_CTX *const txb_ctx, int *rate_cost,
@@ -1284,14 +1342,19 @@ int av2_trellis_quant(const struct AV2_COMP *cpi, MACROBLOCK *x, int plane,
       x->rdmult, plane_rd_mult[is_inter][plane_type], xd->bd, rshift);
   rdmult = av2_scale_resized_txb_rdmult(cpi, rdmult);
 
-  int si = eob - 1;
-  // populate trellis
-  assert(si < MAX_TRELLIS);
-  tcq_node_t trellis[MAX_TRELLIS * TCQ_MAX_STATES];
+  const int first_scan_pos = eob - 1;
+  assert(first_scan_pos < MAX_TRELLIS);
 
   // Precalc block eob rate.
   uint16_t block_eob_rate[MAX_TRELLIS];
-  av2_calc_block_eob_rate(x, plane, tx_size, eob, block_eob_rate);
+  if (eob == 1) {
+    const int eob_multi_size = txsize_log2_minus4[tx_size];
+    block_eob_rate[0] =
+        (uint16_t)coeff_costs->eob_costs[eob_multi_size][plane_type]
+            .eob_cost[is_inter][0];
+  } else {
+    av2_calc_block_eob_rate(x, plane, tx_size, eob, block_eob_rate);
+  }
 
   // Collect TCQ related parameters.
   tcq_param_t param;
@@ -1315,68 +1378,150 @@ int av2_trellis_quant(const struct AV2_COMP *cpi, MACROBLOCK *x, int plane,
   param.block_eob_rate = block_eob_rate;
   param.txb_costs = txb_costs;
 
-  // Start of TCQ
-  int first_scan_pos = si;
-  int scan_hi = first_scan_pos - 1;
-
   // verify that this is a 2D luma block
   assert(plane == 0 && tx_class == TX_CLASS_2D &&
          "Expected 2D luma block for TCQ");
 
-  // Buffers for diagonal contexts.
-  tcq_ctx_t tcq_ctx;
-  init_tcq_ctx(&tcq_ctx, &param, first_scan_pos);
-
-  // Process the first position
-  trellis_first_pos(&param, first_scan_pos, &tcq_ctx, trellis);
-
-  // Speed-up version for 2D Luma by exploiting parallelism
-  // Process coeffs diagonal-by-diagonal.
-  if (scan_hi >= 0) {
-    av2_trellis_loop_diagonal_st8(&param, scan_hi, 0, &tcq_ctx, trellis);
-  }
-
-  // find best path
-  int min_rate = 0;
-  int64_t min_path_cost = INT64_MAX;
-  eob = av2_find_best_path(trellis, scan, dequant, iqmatrix, tcoeff,
-                           first_scan_pos, log_scale, qcoeff, dqcoeff,
-                           &min_rate, &min_path_cost);
-
-  int txb_skip_ctx = txb_ctx->txb_skip_ctx;
-  int non_skip_cost = 0;
-  int skip_cost = 0;
-
+  const int txb_skip_ctx = txb_ctx->txb_skip_ctx;
   const int pred_mode_ctx =
       (is_inter || mbmi->fsc_mode[xd->tree_type == CHROMA_PART]) ? 1 : 0;
-  non_skip_cost = txb_costs->txb_skip_cost[pred_mode_ctx][txb_skip_ctx][0];
-  skip_cost = txb_costs->txb_skip_cost[pred_mode_ctx][txb_skip_ctx][1];
+  const int non_skip_cost =
+      txb_costs->txb_skip_cost[pred_mode_ctx][txb_skip_ctx][0];
+  const int skip_cost =
+      txb_costs->txb_skip_cost[pred_mode_ctx][txb_skip_ctx][1];
+  const int64_t rd_cost_skip = RDCOST(rdmult, skip_cost, 0);
 
-  int accu_rate = 0;
-  set_bob(x, plane, block, tx_size, tx_type.primary_tx);
-
-  assert(eob > 0);
-  const int tx_type_cost =
-      get_tx_type_cost(x, xd, plane, tx_size, tx_type,
-                       cm->features.reduced_tx_set_used, eob, bob_code, is_fsc);
-  int64_t rd_cost_skip = RDCOST(rdmult, skip_cost, 0);
-  accu_rate = non_skip_cost + tx_type_cost + min_rate;
-  int64_t rd_cost_coded =
-      min_path_cost + (int64_t)RDCOST(rdmult, non_skip_cost + tx_type_cost, 0);
-  // skip block
-  if ((rd_cost_coded > rd_cost_skip) && sharpness == 0) {
-    for (int scan_idx = 0; scan_idx <= first_scan_pos; scan_idx++) {
-      int blk_idx = scan[scan_idx];
-      qcoeff[blk_idx] = 0;
-      dqcoeff[blk_idx] = 0;
+  int min_rate = 0;
+  int64_t min_path_cost = INT64_MAX;
+  if (first_scan_pos == 0) {
+    // Fast path for eob == 1 (DC-only): avoids tcq_ctx zeroing, 8-node
+    // trellis setup, and compact trellis stack frame.
+    const int blk_pos = scan[0];
+    const int tempdqv = get_dqv(dequant, blk_pos, iqmatrix);
+    const int shift = 16 - log_scale + QUANT_FP_BITS;
+    const tran_low_t abs_tqc = abs(tcoeff[blk_pos]);
+    const int16_t orig_qIdx = (int16_t)(((int64_t)abs_tqc * quant[0]) >> shift);
+    const int32_t qIdx_base = AVMMAX((int32_t)orig_qIdx - 2, 1);
+    const int32_t q0 = qIdx_base + ((4 - (qIdx_base & 3)) & 3);
+    const int32_t q2 = qIdx_base + ((2 - (qIdx_base & 3)) & 3);
+    const tran_low_t abs0 = (q0 + 1) >> 1;
+    const tran_low_t abs2 = (q2 + 1) >> 1;
+    const tran_low_t dqc0 = (tran_low_t)ROUND_POWER_OF_TWO_64(
+                                (tran_high_t)q0 * tempdqv, QUANT_TABLE_BITS) >>
+                            log_scale;
+    const tran_low_t dqc2 = (tran_low_t)ROUND_POWER_OF_TWO_64(
+                                (tran_high_t)q2 * tempdqv, QUANT_TABLE_BITS) >>
+                            log_scale;
+    const int dist_shift = log_scale - 1;
+    const int64_t abs_s = (int64_t)abs_tqc << dist_shift;
+    const int64_t dqc0_s = (int64_t)dqc0 << dist_shift;
+    const int64_t dqc2_s = (int64_t)dqc2 << dist_shift;
+    const int64_t deltaDist0 = dqc0_s * (dqc0_s - (abs_s << 1));
+    const int64_t deltaDist2 = dqc2_s * (dqc2_s - (abs_s << 1));
+    const int coeff_ctx = get_lower_levels_ctx_eob(bwl, height, 0);
+    const int eob_rate = block_eob_rate[0];
+    const int t_sign = xd->tmp_sign[blk_pos];
+    const int qc_sign = (qcoeff[blk_pos] < 0);
+    const int rate_a = get_coeff_cost_eob(blk_pos, abs0, qc_sign, coeff_ctx,
+                                          txb_ctx->dc_sign_ctx, txb_costs, bwl,
+                                          tx_class, t_sign, plane) +
+                       eob_rate;
+    const int rate_b = get_coeff_cost_eob(blk_pos, abs2, qc_sign, coeff_ctx,
+                                          txb_ctx->dc_sign_ctx, txb_costs, bwl,
+                                          tx_class, t_sign, plane) +
+                       eob_rate;
+    const int64_t cost_a = RDCOST(rdmult, rate_a, deltaDist0);
+    const int64_t cost_b = RDCOST(rdmult, rate_b, deltaDist2);
+    const int64_t def_cost = INT64_MAX >> 10;
+    tran_low_t best_abs = 0;
+    tran_low_t best_dqc = 0;
+    int valid = 0;
+    if (cost_a < def_cost) {
+      min_path_cost = cost_a;
+      min_rate = rate_a;
+      best_abs = abs0;
+      best_dqc = dqc0;
+      valid = 1;
     }
+    if (cost_b < (valid ? min_path_cost : def_cost)) {
+      min_path_cost = cost_b;
+      min_rate = rate_b;
+      best_abs = abs2;
+      best_dqc = dqc2;
+      valid = 1;
+    }
+    if (!valid) {
+      min_path_cost = def_cost;
+      min_rate = 0;
+      qcoeff[blk_pos] = 0;
+      dqcoeff[blk_pos] = 0;
+      eob = 0;
+    } else if (sharpness == 0 &&
+               min_path_cost + (int64_t)RDCOST(rdmult, non_skip_cost, 0) >
+                   rd_cost_skip) {
+      qcoeff[blk_pos] = 0;
+      dqcoeff[blk_pos] = 0;
+      eob = 0;
+    } else {
+      const int sgn = -(tcoeff[blk_pos] < 0);
+      qcoeff[blk_pos] = (best_abs ^ sgn) - sgn;
+      dqcoeff[blk_pos] = (best_dqc ^ sgn) - sgn;
+      eob = 1;
+    }
+  } else {
+    // Buffers for diagonal contexts.
+    tcq_ctx_t tcq_ctx;
+    init_tcq_ctx(&tcq_ctx, &param, first_scan_pos);
+
+    // Process the first position into 8 nodes (avoids 131 KB stack allocation).
+    tcq_node_t first_nodes[TCQ_N_STATES];
+    trellis_first_pos_nodes(&param, first_scan_pos, &tcq_ctx, first_nodes);
+
+    eob = av2_trellis_quant_compact_st8(
+        &param, first_scan_pos, &tcq_ctx, first_nodes, non_skip_cost,
+        rd_cost_skip, qcoeff, dqcoeff, &min_rate, &min_path_cost);
+  }
+
+  if (eob > 0 && (tx_type.primary_tx == IDTX || is_fsc)) {
+    set_bob(x, plane, block, tx_size, tx_type.primary_tx);
+  }
+
+  int accu_rate;
+  if (eob == 0) {
     accu_rate = skip_cost;
-    eob = 0;
+  } else {
+    const int tx_type_cost = get_tx_type_cost(x, xd, plane, tx_size, tx_type,
+                                              cm->features.reduced_tx_set_used,
+                                              eob, bob_code, is_fsc);
+    accu_rate = non_skip_cost + tx_type_cost + min_rate;
+    const int64_t rd_cost_coded =
+        min_path_cost +
+        (int64_t)RDCOST(rdmult, non_skip_cost + tx_type_cost, 0);
+    // skip block
+    if ((rd_cost_coded > rd_cost_skip) && sharpness == 0) {
+      for (int scan_idx = 0; scan_idx < eob; scan_idx++) {
+        int blk_idx = scan[scan_idx];
+        qcoeff[blk_idx] = 0;
+        dqcoeff[blk_idx] = 0;
+      }
+      accu_rate = skip_cost;
+      eob = 0;
+    }
   }
 
   p->eobs[block] = eob;
-  p->txb_entropy_ctx[block] =
-      av2_get_txb_entropy_context(qcoeff, scan_order, p->eobs[block]);
+  if (eob == 0) {
+    p->txb_entropy_ctx[block] = 0;
+  } else if (eob == 1) {
+    const tran_low_t dc = qcoeff[0];
+    int cul_level = abs(dc);
+    if (cul_level > COEFF_CONTEXT_MASK) cul_level = COEFF_CONTEXT_MASK;
+    set_dc_sign(&cul_level, dc);
+    p->txb_entropy_ctx[block] = (uint8_t)cul_level;
+  } else {
+    p->txb_entropy_ctx[block] =
+        av2_get_txb_entropy_context(qcoeff, scan_order, eob);
+  }
 
   *rate_cost = accu_rate;
 

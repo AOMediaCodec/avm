@@ -249,6 +249,8 @@ if (avm_config("CONFIG_AV2_ENCODER") eq "yes") {
   specialize qw/av2_update_nbr_diagonal avx2/;
   add_proto qw/void av2_trellis_loop_diagonal_st8/, "const struct tcq_param_t *p, int scan_hi, int scan_lo, struct tcq_ctx_t *tcq_ctx, struct tcq_node_t *trellis";
   specialize qw/av2_trellis_loop_diagonal_st8 avx2 avx512 neon/;
+  add_proto qw/int av2_trellis_quant_compact_st8/, "const struct tcq_param_t *p, int first_scan_pos, struct tcq_ctx_t *tcq_ctx, const struct tcq_node_t *first_nodes, int non_skip_cost, int64_t rd_cost_skip, tran_low_t *qcoeff, tran_low_t *dqcoeff, int *min_rate, int64_t *min_cost";
+  specialize qw/av2_trellis_quant_compact_st8 avx2 avx512/;
 
   # fdct functions
 
