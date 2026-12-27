@@ -202,6 +202,44 @@ void av2_wedge_mask_dot_c(const int16_t *s_buf, const uint8_t *const *masks,
   }
 }
 
+void av2_wedge_sse_from_residuals_x4_c(const int16_t *r1, const int16_t *d,
+                                       const uint8_t *const *masks, int N,
+                                       uint64_t *sse_out) {
+  for (int k = 0; k < 4; ++k) {
+    sse_out[k] = av2_wedge_sse_from_residuals_c(r1, d, masks[k], N);
+  }
+}
+
+void av2_wedge_sse_from_residuals_x2_both_signs_c(const int16_t *r1,
+                                                  const int16_t *d,
+                                                  const uint8_t *m0,
+                                                  const uint8_t *m1, int N,
+                                                  uint64_t *sse_out) {
+  const uint8_t *const ms[2] = { m0, m1 };
+  for (int k = 0; k < 2; ++k) {
+    uint64_t csse0 = 0, csse1 = 0;
+    const uint8_t *const m = ms[k];
+    for (int i = 0; i < N; ++i) {
+      int32_t t0 = MAX_MASK_VALUE * r1[i] + m[i] * d[i];
+      int32_t t1 = MAX_MASK_VALUE * r1[i] + (MAX_MASK_VALUE - m[i]) * d[i];
+      t0 = clamp(t0, INT16_MIN, INT16_MAX);
+      t1 = clamp(t1, INT16_MIN, INT16_MAX);
+      csse0 += (uint64_t)(t0 * t0);
+      csse1 += (uint64_t)(t1 * t1);
+    }
+    sse_out[2 * k] = ROUND_POWER_OF_TWO(csse0, 2 * WEDGE_WEIGHT_BITS);
+    sse_out[2 * k + 1] = ROUND_POWER_OF_TWO(csse1, 2 * WEDGE_WEIGHT_BITS);
+  }
+}
+
+void av2_wedge_sign_from_residuals_x4_c(const int16_t *ds,
+                                        const uint8_t *const *masks, int N,
+                                        int64_t limit, int8_t *signs) {
+  for (int k = 0; k < 4; ++k) {
+    signs[k] = av2_wedge_sign_from_residuals_c(ds, masks[k], N, limit);
+  }
+}
+
 /**
  * Function to estimate lowest possible wedge prediction mode error.
  *

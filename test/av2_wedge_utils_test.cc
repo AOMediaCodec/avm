@@ -864,6 +864,248 @@ INSTANTIATE_TEST_SUITE_P(
                                             av2_wedge_headroom_sse_avx2)));
 #endif  // HAVE_AVX2
 
+//////////////////////////////////////////////////////////////////////////////
+// av2_wedge_sse_from_residuals_x4
+//////////////////////////////////////////////////////////////////////////////
+
+typedef void (*FSseX4)(const int16_t *r1, const int16_t *d,
+                       const uint8_t *const *masks, int N, uint64_t *sse_out);
+typedef libavm_test::FuncParam<FSseX4> TestFuncsFSseX4;
+
+class WedgeUtilsSseX4OptTest : public FunctionEquivalenceTest<FSseX4> {
+ protected:
+  static const int kIterations = 1000;
+  static const int kMaxN = 4096;
+};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WedgeUtilsSseX4OptTest);
+
+TEST_P(WedgeUtilsSseX4OptTest, RandomValues) {
+  DECLARE_ALIGNED(32, int16_t, r1[kMaxN]);
+  DECLARE_ALIGNED(32, int16_t, d[kMaxN]);
+  DECLARE_ALIGNED(32, uint8_t, m[4][kMaxN]);
+  const uint8_t *masks[4] = { m[0], m[1], m[2], m[3] };
+
+  for (int iter = 0; iter < kIterations && !HasFatalFailure(); ++iter) {
+    const int N = 64 * (rng_(kMaxN / 64) + 1);
+    for (int i = 0; i < N; ++i) {
+      r1[i] = rng_(2 * kInt13Max + 1) - kInt13Max;
+      d[i] = rng_(2 * kInt13Max + 1) - kInt13Max;
+      for (int k = 0; k < 4; ++k) m[k][i] = rng_(MAX_MASK_VALUE + 1);
+    }
+    uint64_t ref[4], tst[4];
+    params_.ref_func(r1, d, masks, N, ref);
+    ASM_REGISTER_STATE_CHECK(params_.tst_func(r1, d, masks, N, tst));
+    for (int k = 0; k < 4; ++k) {
+      ASSERT_EQ(ref[k], tst[k]) << "N=" << N << " mask=" << k;
+    }
+  }
+}
+
+TEST_P(WedgeUtilsSseX4OptTest, ExtremeValues) {
+  DECLARE_ALIGNED(32, int16_t, r1[MAX_SB_SQUARE]);
+  DECLARE_ALIGNED(32, int16_t, d[MAX_SB_SQUARE]);
+  DECLARE_ALIGNED(32, uint8_t, m[4][MAX_SB_SQUARE]);
+  const uint8_t *masks[4] = { m[0], m[1], m[2], m[3] };
+  const uint8_t kMaskVals[4] = { 0, 1, MAX_MASK_VALUE / 2, MAX_MASK_VALUE };
+
+  for (int k = 0; k < kNumFdaSizes && !HasFatalFailure(); ++k) {
+    const int N = kFdaSizes[k][0] * kFdaSizes[k][1];
+    for (int s1 = 0; s1 < 2; ++s1) {
+      for (int sd = 0; sd < 2; ++sd) {
+        const int16_t rv = s1 ? -kInt13Max : kInt13Max;
+        const int16_t dv = sd ? -kInt13Max : kInt13Max;
+        for (int i = 0; i < N; ++i) {
+          r1[i] = rv;
+          d[i] = dv;
+          for (int q = 0; q < 4; ++q) m[q][i] = kMaskVals[q];
+        }
+        uint64_t ref[4], tst[4];
+        params_.ref_func(r1, d, masks, N, ref);
+        ASM_REGISTER_STATE_CHECK(params_.tst_func(r1, d, masks, N, tst));
+        for (int q = 0; q < 4; ++q) {
+          ASSERT_EQ(ref[q], tst[q]) << "N=" << N << " mask=" << q;
+        }
+      }
+    }
+  }
+}
+
+#if HAVE_AVX2
+INSTANTIATE_TEST_SUITE_P(
+    AVX2, WedgeUtilsSseX4OptTest,
+    ::testing::Values(TestFuncsFSseX4(av2_wedge_sse_from_residuals_x4_c,
+                                      av2_wedge_sse_from_residuals_x4_avx2)));
+#endif  // HAVE_AVX2
+
+//////////////////////////////////////////////////////////////////////////////
+// av2_wedge_sse_from_residuals_x2_both_signs
+//////////////////////////////////////////////////////////////////////////////
+
+typedef void (*FSseX2BothSigns)(const int16_t *r1, const int16_t *d,
+                                const uint8_t *m0, const uint8_t *m1, int N,
+                                uint64_t *sse_out);
+typedef libavm_test::FuncParam<FSseX2BothSigns> TestFuncsFSseX2BothSigns;
+
+class WedgeUtilsSseX2BothSignsOptTest
+    : public FunctionEquivalenceTest<FSseX2BothSigns> {
+ protected:
+  static const int kIterations = 1000;
+  static const int kMaxN = 4096;
+};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WedgeUtilsSseX2BothSignsOptTest);
+
+TEST_P(WedgeUtilsSseX2BothSignsOptTest, RandomValues) {
+  DECLARE_ALIGNED(32, int16_t, r1[kMaxN]);
+  DECLARE_ALIGNED(32, int16_t, d[kMaxN]);
+  DECLARE_ALIGNED(32, uint8_t, m0[kMaxN]);
+  DECLARE_ALIGNED(32, uint8_t, m1[kMaxN]);
+
+  for (int iter = 0; iter < kIterations && !HasFatalFailure(); ++iter) {
+    const int N = 64 * (rng_(kMaxN / 64) + 1);
+    for (int i = 0; i < N; ++i) {
+      r1[i] = rng_(2 * kInt13Max + 1) - kInt13Max;
+      d[i] = rng_(2 * kInt13Max + 1) - kInt13Max;
+      m0[i] = rng_(MAX_MASK_VALUE + 1);
+      m1[i] = rng_(MAX_MASK_VALUE + 1);
+    }
+    uint64_t ref[4], tst[4];
+    params_.ref_func(r1, d, m0, m1, N, ref);
+    ASM_REGISTER_STATE_CHECK(params_.tst_func(r1, d, m0, m1, N, tst));
+    for (int k = 0; k < 4; ++k) {
+      ASSERT_EQ(ref[k], tst[k]) << "N=" << N << " out=" << k;
+    }
+  }
+}
+
+TEST_P(WedgeUtilsSseX2BothSignsOptTest, ExtremeValues) {
+  DECLARE_ALIGNED(32, int16_t, r1[MAX_SB_SQUARE]);
+  DECLARE_ALIGNED(32, int16_t, d[MAX_SB_SQUARE]);
+  DECLARE_ALIGNED(32, uint8_t, m0[MAX_SB_SQUARE]);
+  DECLARE_ALIGNED(32, uint8_t, m1[MAX_SB_SQUARE]);
+
+  for (int k = 0; k < kNumFdaSizes && !HasFatalFailure(); ++k) {
+    const int N = kFdaSizes[k][0] * kFdaSizes[k][1];
+    for (int s1 = 0; s1 < 2; ++s1) {
+      for (int sd = 0; sd < 2; ++sd) {
+        const int16_t rv = s1 ? -kInt13Max : kInt13Max;
+        const int16_t dv = sd ? -kInt13Max : kInt13Max;
+        for (int i = 0; i < N; ++i) {
+          r1[i] = rv;
+          d[i] = dv;
+          m0[i] = (i & 1) ? 0 : MAX_MASK_VALUE;
+          m1[i] = MAX_MASK_VALUE / 2;
+        }
+        uint64_t ref[4], tst[4];
+        params_.ref_func(r1, d, m0, m1, N, ref);
+        ASM_REGISTER_STATE_CHECK(params_.tst_func(r1, d, m0, m1, N, tst));
+        for (int q = 0; q < 4; ++q) {
+          ASSERT_EQ(ref[q], tst[q]) << "N=" << N << " out=" << q;
+        }
+      }
+    }
+  }
+}
+
+#if HAVE_AVX2
+INSTANTIATE_TEST_SUITE_P(AVX2, WedgeUtilsSseX2BothSignsOptTest,
+                         ::testing::Values(TestFuncsFSseX2BothSigns(
+                             av2_wedge_sse_from_residuals_x2_both_signs_c,
+                             av2_wedge_sse_from_residuals_x2_both_signs_avx2)));
+#endif  // HAVE_AVX2
+
+//////////////////////////////////////////////////////////////////////////////
+// av2_wedge_sign_from_residuals_x4
+//////////////////////////////////////////////////////////////////////////////
+
+typedef void (*FSignX4)(const int16_t *ds, const uint8_t *const *masks, int N,
+                        int64_t limit, int8_t *signs);
+typedef libavm_test::FuncParam<FSignX4> TestFuncsFSignX4;
+
+class WedgeUtilsSignX4OptTest : public FunctionEquivalenceTest<FSignX4> {
+ protected:
+  static const int kIterations = 600;
+  static const int kMaxN = 8128;  // Largest multiple of 64 < 8192.
+};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(WedgeUtilsSignX4OptTest);
+
+TEST_P(WedgeUtilsSignX4OptTest, RandomValues) {
+  DECLARE_ALIGNED(32, int16_t, r0[kMaxN]);
+  DECLARE_ALIGNED(32, int16_t, r1[kMaxN]);
+  DECLARE_ALIGNED(32, int16_t, ds[kMaxN]);
+  DECLARE_ALIGNED(32, uint8_t, m[4][kMaxN]);
+  const uint8_t *masks[4] = { m[0], m[1], m[2], m[3] };
+
+  for (int iter = 0; iter < kIterations && !HasFatalFailure(); ++iter) {
+    const int N = 64 * (rng_(kMaxN / 64) + 1);
+    for (int i = 0; i < N; ++i) {
+      r0[i] = rng_(2 * kInt13Max + 1) - kInt13Max;
+      r1[i] = rng_(2 * kInt13Max + 1) - kInt13Max;
+      for (int k = 0; k < 4; ++k) m[k][i] = rng_(MAX_MASK_VALUE + 1);
+    }
+    for (int i = 0; i < N; ++i) {
+      ds[i] = clamp(r0[i] * r0[i] - r1[i] * r1[i], INT16_MIN, INT16_MAX);
+    }
+
+    int64_t limit;
+    if (iter & 1) {
+      // Pin limit to acc - 1, acc, or acc + 1 for one of the 4 masks.
+      const int target = rng_(4);
+      int64_t acc = 0;
+      for (int i = 0; i < N; ++i) acc += ds[i] * m[target][i];
+      limit = acc - 1 + rng_(3);
+    } else {
+      limit = (int64_t)avm_sum_squares_i16(r0, N) -
+              (int64_t)avm_sum_squares_i16(r1, N);
+      limit *= (1 << WEDGE_WEIGHT_BITS) / 2;
+    }
+
+    int8_t ref[4], tst[4];
+    params_.ref_func(ds, masks, N, limit, ref);
+    ASM_REGISTER_STATE_CHECK(params_.tst_func(ds, masks, N, limit, tst));
+    for (int k = 0; k < 4; ++k) {
+      ASSERT_EQ(ref[k], tst[k])
+          << "N=" << N << " mask=" << k << " limit=" << limit;
+    }
+  }
+}
+
+TEST_P(WedgeUtilsSignX4OptTest, ExtremeValues) {
+  DECLARE_ALIGNED(32, int16_t, ds[kMaxN]);
+  DECLARE_ALIGNED(32, uint8_t, m[4][kMaxN]);
+  const uint8_t *masks[4] = { m[0], m[1], m[2], m[3] };
+  const uint8_t kMaskVals[4] = { 0, 1, MAX_MASK_VALUE / 2, MAX_MASK_VALUE };
+  const int kTestNs[] = { 64, 256, 1024, 4096, kMaxN };
+
+  for (int N : kTestNs) {
+    for (int s = 0; s < 2; ++s) {
+      const int16_t dv = s ? INT16_MIN : INT16_MAX;
+      for (int i = 0; i < N; ++i) {
+        ds[i] = dv;
+        for (int k = 0; k < 4; ++k) m[k][i] = kMaskVals[k];
+      }
+      for (int k = 0; k < 4; ++k) {
+        const int64_t acc = (int64_t)dv * kMaskVals[k] * N;
+        for (int delta = -1; delta <= 1; ++delta) {
+          int8_t ref[4], tst[4];
+          params_.ref_func(ds, masks, N, acc + delta, ref);
+          ASM_REGISTER_STATE_CHECK(
+              params_.tst_func(ds, masks, N, acc + delta, tst));
+          for (int q = 0; q < 4; ++q) {
+            ASSERT_EQ(ref[q], tst[q]) << "N=" << N << " mask=" << q;
+          }
+        }
+      }
+    }
+  }
+}
+
+#if HAVE_AVX2
+INSTANTIATE_TEST_SUITE_P(
+    AVX2, WedgeUtilsSignX4OptTest,
+    ::testing::Values(TestFuncsFSignX4(av2_wedge_sign_from_residuals_x4_c,
+                                       av2_wedge_sign_from_residuals_x4_avx2)));
+#endif  // HAVE_AVX2
+
 #if HAVE_NEON
 INSTANTIATE_TEST_SUITE_P(
     NEON, WedgeUtilsSSEOptTest,

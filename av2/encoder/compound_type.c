@@ -90,76 +90,244 @@ static int64_t pick_wedge(const AV2_COMP *const cpi, const MACROBLOCK *const x,
   const int N = bw * bh;
   assert(N >= 64);
   assert(IMPLIES(sign_mode == WEDGE_SIGN_FIXED, *best_wedge_sign >= 0));
-  int rate;
-  int64_t dist;
-  int64_t rd, best_rd = INT64_MAX;
   const int8_t wedge_types = get_wedge_types_lookup(bsize);
+  assert(wedge_types > 0);
   const int bd_round = (xd->bd - 8) * 2;
   const int k = get_wedge_boundary_type(bsize);
-  int best_wedge_cost = 0;
   const int use_cand =
       cands != NULL && cands->num > 0 && sign_mode != WEDGE_SIGN_FIXED;
   const uint8_t *const cand = use_cand ? cands->cand : NULL;
-  const int num_iter = use_cand ? cands->num : wedge_types;
 
-  // Both mask polarities (m vs 64 - m) carry the same signaling rate, so the
-  // lower-SSE sign always wins. Comparing their blended SSEs cancels symmetric
-  // m * (64 - m) cross-terms into the exact algebraic condition:
-  //   sum(m * (r0^2 - r1^2)) > 32 * sum(r0^2 - r1^2).
-  // Precomputing the bit-depth-scaled r0^2 - r1^2 array and block threshold
-  // once lets each mask pick its better sign via one SIMD dot product before
-  // running a single blended SSE and model-RD evaluation.
-  DECLARE_ALIGNED(32, int16_t, ds[MAX_SB_SQUARE]);
-  int64_t ds_limit = 0;
-  if (!use_cand && sign_mode == WEDGE_SIGN_DELTA_SQUARES) {
-    const int64_t ds_sum =
-        av2_wedge_init_delta_squares(ds, residual1, diff10, N, xd->bd);
-    ds_limit = ds_sum * (1 << (WEDGE_WEIGHT_BITS - 1));
-  }
+  uint64_t eval_sse[2 * MAX_WEDGE_TYPES];
+  int8_t eval_idx[2 * MAX_WEDGE_TYPES];
+  int8_t eval_sign[2 * MAX_WEDGE_TYPES];
+  eval_sse[0] = 0;
+  eval_idx[0] = 0;
+  eval_sign[0] = 0;
+  int num_eval = 0;
+  uint64_t min_sse = UINT64_MAX;
+  int min_sse_ord = 0;
 
-  for (int c = 0; c < num_iter; ++c) {
-    const int8_t wedge_index = use_cand ? (cand[c] >> 1) : c;
-    const int wedge_cost = get_wedge_cost(wedge_index, x);
-    int8_t sign_start = 0;
-    int8_t sign_end = 1;
-    const uint8_t *mask0 = NULL;
-
-    if (use_cand) {
-      sign_start = sign_end = (cand[c] & 1);
-    } else if (sign_mode == WEDGE_SIGN_FIXED) {
-      sign_start = sign_end = *best_wedge_sign;
-    } else if (sign_mode == WEDGE_SIGN_DELTA_SQUARES) {
-      mask0 = av2_get_all_contiguous_soft_mask(wedge_index, 0, bsize, k);
-      sign_start = sign_end =
-          av2_wedge_sign_from_residuals(ds, mask0, N, ds_limit);
-    }
-
-    for (int8_t wedge_sign = sign_start; wedge_sign <= sign_end; ++wedge_sign) {
-      const uint8_t *mask = (wedge_sign == 0 && mask0 != NULL)
-                                ? mask0
-                                : av2_get_all_contiguous_soft_mask(
-                                      wedge_index, wedge_sign, bsize, k);
-      uint64_t sse = av2_wedge_sse_from_residuals(residual1, diff10, mask, N);
-      sse = ROUND_POWER_OF_TWO(sse, bd_round);
-
-      model_rd_sse_fn[MODELRD_TYPE_MASKED_COMPOUND](cpi, x, bsize, 0, sse, N,
-                                                    &rate, &dist);
-
-      rate += wedge_cost;
-      rd = RDCOST(x->rdmult, rate, dist);
-
-      if (rd < best_rd) {
-        *best_wedge_index = wedge_index;
-        *best_wedge_sign = wedge_sign;
-        *best_boundary_index = k;
-        best_rd = rd;
-        best_wedge_cost = wedge_cost;
-        *best_sse = sse;
+  if (use_cand) {
+    const int num_iter = cands->num;
+    for (int base = 0; base < num_iter; base += 4) {
+      const int cnt = AVMMIN(4, num_iter - base);
+      const uint8_t *masks[4];
+      uint64_t sse4[4];
+      for (int j = 0; j < cnt; ++j) {
+        const int8_t idx = (int8_t)(cand[base + j] >> 1);
+        const int8_t sign = (int8_t)(cand[base + j] & 1);
+        eval_idx[base + j] = idx;
+        eval_sign[base + j] = sign;
+        masks[j] = av2_get_all_contiguous_soft_mask(idx, sign, bsize, k);
+      }
+      for (int j = cnt; j < 4; ++j) masks[j] = masks[0];
+      av2_wedge_sse_from_residuals_x4(residual1, diff10, masks, N, sse4);
+      for (int j = 0; j < cnt; ++j) {
+        const uint64_t sse = ROUND_POWER_OF_TWO(sse4[j], bd_round);
+        const int ord = base + j;
+        eval_sse[ord] = sse;
+        if (sse < min_sse) {
+          min_sse = sse;
+          min_sse_ord = ord;
+        }
       }
     }
+    num_eval = num_iter;
+  } else if (sign_mode == WEDGE_SIGN_FIXED) {
+    const int8_t fixed_sign = *best_wedge_sign;
+    for (int base = 0; base < wedge_types; base += 4) {
+      const int cnt = AVMMIN(4, wedge_types - base);
+      const uint8_t *masks[4];
+      uint64_t sse4[4];
+      for (int j = 0; j < cnt; ++j) {
+        const int8_t idx = (int8_t)(base + j);
+        eval_idx[base + j] = idx;
+        eval_sign[base + j] = fixed_sign;
+        masks[j] = av2_get_all_contiguous_soft_mask(idx, fixed_sign, bsize, k);
+      }
+      for (int j = cnt; j < 4; ++j) masks[j] = masks[0];
+      av2_wedge_sse_from_residuals_x4(residual1, diff10, masks, N, sse4);
+      for (int j = 0; j < cnt; ++j) {
+        const uint64_t sse = ROUND_POWER_OF_TWO(sse4[j], bd_round);
+        const int ord = base + j;
+        eval_sse[ord] = sse;
+        if (sse < min_sse) {
+          min_sse = sse;
+          min_sse_ord = ord;
+        }
+      }
+    }
+    num_eval = wedge_types;
+  } else if (sign_mode == WEDGE_SIGN_DELTA_SQUARES) {
+    // Both mask polarities (m vs 64 - m) carry the same signaling rate, so the
+    // lower-SSE sign always wins: sum(m * (r0^2 - r1^2)) > 32 * sum(r0^2 -
+    // r1^2).
+    DECLARE_ALIGNED(32, int16_t, ds[MAX_SB_SQUARE]);
+    const int64_t ds_sum =
+        av2_wedge_init_delta_squares(ds, residual1, diff10, N, xd->bd);
+    const int64_t ds_limit = ds_sum * (1 << (WEDGE_WEIGHT_BITS - 1));
+    for (int base = 0; base < wedge_types; base += 4) {
+      const int cnt = AVMMIN(4, wedge_types - base);
+      const uint8_t *masks0[4];
+      const uint8_t *chosen[4];
+      int8_t signs4[4];
+      uint64_t sse4[4];
+      for (int j = 0; j < cnt; ++j) {
+        masks0[j] =
+            av2_get_all_contiguous_soft_mask((int8_t)(base + j), 0, bsize, k);
+      }
+      for (int j = cnt; j < 4; ++j) masks0[j] = masks0[0];
+      av2_wedge_sign_from_residuals_x4(ds, masks0, N, ds_limit, signs4);
+      for (int j = 0; j < cnt; ++j) {
+        const int8_t idx = (int8_t)(base + j);
+        const int8_t sign = signs4[j];
+        eval_idx[base + j] = idx;
+        eval_sign[base + j] = sign;
+        chosen[j] = sign ? av2_get_all_contiguous_soft_mask(idx, 1, bsize, k)
+                         : masks0[j];
+      }
+      for (int j = cnt; j < 4; ++j) chosen[j] = chosen[0];
+      av2_wedge_sse_from_residuals_x4(residual1, diff10, chosen, N, sse4);
+      for (int j = 0; j < cnt; ++j) {
+        const uint64_t sse = ROUND_POWER_OF_TWO(sse4[j], bd_round);
+        const int ord = base + j;
+        eval_sse[ord] = sse;
+        if (sse < min_sse) {
+          min_sse = sse;
+          min_sse_ord = ord;
+        }
+      }
+    }
+    num_eval = wedge_types;
+  } else {
+    // WEDGE_SIGN_SEARCH_BOTH: evaluate 2 base masks and both polarities per
+    // pass.
+    for (int base = 0; base < wedge_types; base += 2) {
+      const uint8_t *const m0 =
+          av2_get_all_contiguous_soft_mask((int8_t)base, 0, bsize, k);
+      const int has_m1 = (base + 1 < wedge_types);
+      const uint8_t *const m1 = has_m1 ? av2_get_all_contiguous_soft_mask(
+                                             (int8_t)(base + 1), 0, bsize, k)
+                                       : m0;
+      uint64_t sse4[4];
+      av2_wedge_sse_from_residuals_x2_both_signs(residual1, diff10, m0, m1, N,
+                                                 sse4);
+      const int pairs = has_m1 ? 4 : 2;
+      for (int j = 0; j < pairs; ++j) {
+        const uint64_t sse = ROUND_POWER_OF_TWO(sse4[j], bd_round);
+        const int ord = 2 * base + j;
+        eval_idx[ord] = (int8_t)(base + (j >> 1));
+        eval_sign[ord] = (int8_t)(j & 1);
+        eval_sse[ord] = sse;
+        if (sse < min_sse) {
+          min_sse = sse;
+          min_sse_ord = ord;
+        }
+      }
+    }
+    num_eval = 2 * wedge_types;
   }
 
-  return best_rd - RDCOST(x->rdmult, best_wedge_cost, 0);
+  assert(num_eval > 0);
+  // Evaluate min-SSE candidate first to establish a tight best_rd upper bound
+  // for exact per-interval curvfit lower-bound pruning of remaining masks.
+  int rate;
+  int64_t dist;
+  const int rdmult = x->rdmult;
+  model_rd_sse_fn[MODELRD_TYPE_MASKED_COMPOUND](
+      cpi, x, bsize, 0, eval_sse[min_sse_ord], N, &rate, &dist);
+  int best_wedge_cost = get_wedge_cost(eval_idx[min_sse_ord], x);
+  int64_t best_rd = RDCOST(rdmult, rate + best_wedge_cost, dist);
+  int best_ord = min_sse_ord;
+  *best_wedge_index = eval_idx[min_sse_ord];
+  *best_wedge_sign = eval_sign[min_sse_ord];
+  *best_boundary_index = (int8_t)k;
+  *best_sse = eval_sse[min_sse_ord];
+
+  uint64_t last_sse = eval_sse[min_sse_ord];
+  int last_rate = rate;
+  int64_t last_dist = dist;
+
+  const int dequant_shift = xd->bd - 5;
+  const int qstep =
+      AVMMAX(ROUND_POWER_OF_TWO(x->plane[0].dequant_QTX[1], QUANT_TABLE_BITS) >>
+                 dequant_shift,
+             1);
+  const double N_qstepsqr = (double)N * (double)qstep * (double)qstep;
+  const uint64_t sse_dcat_thresh = (uint64_t)N << 4;
+  const int rcat = av2_model_rd_curvfit_rcat(bsize);
+  const uint64_t kSqrt2Mant = 0x6A09E667F3BCDULL;
+
+  for (int ord = 0; ord < num_eval; ++ord) {
+    if (ord == min_sse_ord) continue;
+    const uint64_t sse = eval_sse[ord];
+    const int wedge_cost = get_wedge_cost(eval_idx[ord], x);
+
+    if (sse == 0) {
+      rate = 0;
+      dist = 0;
+    } else if (sse == last_sse) {
+      rate = last_rate;
+      dist = last_dist;
+    } else if (MODELRD_TYPE_MASKED_COMPOUND == MODELRD_CURVFIT) {
+      const double ratio = (double)sse / N_qstepsqr;
+      uint64_t bits;
+      memcpy(&bits, &ratio, sizeof(bits));
+      const int exp2 = (int)((bits >> 52) & 0x7FF) - 1023;
+      const uint64_t mant = bits & ((1ULL << 52) - 1);
+      const int near_boundary =
+          (mant <= 64) || (mant >= ((1ULL << 52) - 64)) ||
+          (mant >= kSqrt2Mant - 64 && mant <= kSqrt2Mant + 64);
+      const int xi_raw = 2 * exp2 + (mant >= kSqrt2Mant) + 31;
+
+      if (xi_raw <= 7 || (xi_raw == 8 && !near_boundary)) {
+        // interp_rgrid_curv[rcat][0..10] == 0.0 identically -> rate_i == 0.
+        rate = 0;
+        dist = (int64_t)(sse << 4);
+      } else {
+        if (!near_boundary) {
+          const int xi = xi_raw < 1 ? 1 : (xi_raw > 62 ? 62 : xi_raw);
+          const int dcat = (sse > sse_dcat_thresh);
+          const int rate_lb = (int)(av2_curvfit_rate_min[rcat][xi] * (double)N);
+          const int64_t dist_lb =
+              (int64_t)(av2_curvfit_dist_min[dcat][xi] * (double)sse);
+          const int64_t rd_nonskip_lb =
+              RDCOST(rdmult, rate_lb + wedge_cost, dist_lb);
+          const int64_t rd_skip =
+              RDCOST(rdmult, wedge_cost, (int64_t)(sse << 4));
+          const int64_t rd_lb = AVMMIN(rd_nonskip_lb, rd_skip);
+          if (rd_lb > best_rd || (rd_lb == best_rd && ord > best_ord)) {
+            continue;
+          }
+        }
+        model_rd_sse_fn[MODELRD_TYPE_MASKED_COMPOUND](cpi, x, bsize, 0, sse, N,
+                                                      &rate, &dist);
+        last_sse = sse;
+        last_rate = rate;
+        last_dist = dist;
+      }
+    } else {
+      model_rd_sse_fn[MODELRD_TYPE_MASKED_COMPOUND](cpi, x, bsize, 0, sse, N,
+                                                    &rate, &dist);
+      last_sse = sse;
+      last_rate = rate;
+      last_dist = dist;
+    }
+
+    const int64_t rd = RDCOST(rdmult, rate + wedge_cost, dist);
+    if (rd < best_rd || (rd == best_rd && ord < best_ord)) {
+      *best_wedge_index = eval_idx[ord];
+      *best_wedge_sign = eval_sign[ord];
+      *best_boundary_index = (int8_t)k;
+      best_rd = rd;
+      best_ord = ord;
+      best_wedge_cost = wedge_cost;
+      *best_sse = sse;
+    }
+  }
+
+  return best_rd - RDCOST(rdmult, best_wedge_cost, 0);
 }
 
 static int64_t pick_interinter_wedge(

@@ -407,3 +407,190 @@ void av2_wedge_mask_dot_avx2(const int16_t *s_buf, const uint8_t *const *masks,
     sum_p0_masks[k] = summary_4x64_avx2(sum_4x64);
   }
 }
+
+#define WEDGE_SSE_16_MASK(MPTR, ACC)                                          \
+  do {                                                                        \
+    const __m256i v_m_w =                                                     \
+        _mm256_cvtepu8_epi16(_mm_lddqu_si128((const __m128i *)((MPTR) + n))); \
+    const __m256i v_ml_w = _mm256_unpacklo_epi16(v_m_w, v_mask_max_w);        \
+    const __m256i v_mh_w = _mm256_unpackhi_epi16(v_m_w, v_mask_max_w);        \
+    const __m256i v_tl_d = _mm256_madd_epi16(v_rdl_w, v_ml_w);                \
+    const __m256i v_th_d = _mm256_madd_epi16(v_rdh_w, v_mh_w);                \
+    const __m256i v_t_w = _mm256_packs_epi32(v_tl_d, v_th_d);                 \
+    const __m256i v_sq_d = _mm256_madd_epi16(v_t_w, v_t_w);                   \
+    (ACC) = _mm256_add_epi64(                                                 \
+        (ACC), _mm256_add_epi64(_mm256_and_si256(v_sq_d, v_zext_q),           \
+                                _mm256_srli_epi64(v_sq_d, 32)));              \
+  } while (0)
+
+void av2_wedge_sse_from_residuals_x4_avx2(const int16_t *r1, const int16_t *d,
+                                          const uint8_t *const *masks, int N,
+                                          uint64_t *sse_out) {
+  assert(N % 16 == 0);
+  const __m256i v_mask_max_w = _mm256_set1_epi16(MAX_MASK_VALUE);
+  const __m256i v_zext_q = yy_set1_64_from_32i(0xffffffff);
+  const uint8_t *const m0 = masks[0];
+  const uint8_t *const m1 = masks[1];
+  const uint8_t *const m2 = masks[2];
+  const uint8_t *const m3 = masks[3];
+  __m256i acc0 = _mm256_setzero_si256();
+  __m256i acc1 = acc0, acc2 = acc0, acc3 = acc0;
+
+  for (int n = 0; n < N; n += 16) {
+    const __m256i v_r_w = _mm256_lddqu_si256((const __m256i *)(r1 + n));
+    const __m256i v_d_w = _mm256_lddqu_si256((const __m256i *)(d + n));
+    const __m256i v_rdl_w = _mm256_unpacklo_epi16(v_d_w, v_r_w);
+    const __m256i v_rdh_w = _mm256_unpackhi_epi16(v_d_w, v_r_w);
+    WEDGE_SSE_16_MASK(m0, acc0);
+    WEDGE_SSE_16_MASK(m1, acc1);
+    WEDGE_SSE_16_MASK(m2, acc2);
+    WEDGE_SSE_16_MASK(m3, acc3);
+  }
+
+  sse_out[0] = ROUND_POWER_OF_TWO((uint64_t)summary_4x64_avx2(acc0),
+                                  2 * WEDGE_WEIGHT_BITS);
+  sse_out[1] = ROUND_POWER_OF_TWO((uint64_t)summary_4x64_avx2(acc1),
+                                  2 * WEDGE_WEIGHT_BITS);
+  sse_out[2] = ROUND_POWER_OF_TWO((uint64_t)summary_4x64_avx2(acc2),
+                                  2 * WEDGE_WEIGHT_BITS);
+  sse_out[3] = ROUND_POWER_OF_TWO((uint64_t)summary_4x64_avx2(acc3),
+                                  2 * WEDGE_WEIGHT_BITS);
+}
+
+#undef WEDGE_SSE_16_MASK
+
+void av2_wedge_sse_from_residuals_x2_both_signs_avx2(const int16_t *r1,
+                                                     const int16_t *d,
+                                                     const uint8_t *m0,
+                                                     const uint8_t *m1, int N,
+                                                     uint64_t *sse_out) {
+  assert(N % 16 == 0);
+  const __m256i v_mask_max_w = _mm256_set1_epi16(MAX_MASK_VALUE);
+  const __m256i v_s_w =
+      _mm256_set1_epi32(((2 * MAX_MASK_VALUE) << 16) | MAX_MASK_VALUE);
+  const __m256i v_zext_q = yy_set1_64_from_32i(0xffffffff);
+  __m256i acc0 = _mm256_setzero_si256();
+  __m256i acc1 = acc0, acc2 = acc0, acc3 = acc0;
+
+  for (int n = 0; n < N; n += 16) {
+    const __m256i v_r_w = _mm256_lddqu_si256((const __m256i *)(r1 + n));
+    const __m256i v_d_w = _mm256_lddqu_si256((const __m256i *)(d + n));
+    const __m256i v_rdl_w = _mm256_unpacklo_epi16(v_d_w, v_r_w);
+    const __m256i v_rdh_w = _mm256_unpackhi_epi16(v_d_w, v_r_w);
+    // S = 64*d + 128*r1 so (64 - m)*d + 64*r1 == S - (m*d + 64*r1) exactly.
+    const __m256i v_sl_d = _mm256_madd_epi16(v_rdl_w, v_s_w);
+    const __m256i v_sh_d = _mm256_madd_epi16(v_rdh_w, v_s_w);
+
+    {
+      const __m256i v_m_w =
+          _mm256_cvtepu8_epi16(_mm_lddqu_si128((const __m128i *)(m0 + n)));
+      const __m256i v_ml_w = _mm256_unpacklo_epi16(v_m_w, v_mask_max_w);
+      const __m256i v_mh_w = _mm256_unpackhi_epi16(v_m_w, v_mask_max_w);
+      const __m256i v_tl0_d = _mm256_madd_epi16(v_rdl_w, v_ml_w);
+      const __m256i v_th0_d = _mm256_madd_epi16(v_rdh_w, v_mh_w);
+      const __m256i v_tl1_d = _mm256_sub_epi32(v_sl_d, v_tl0_d);
+      const __m256i v_th1_d = _mm256_sub_epi32(v_sh_d, v_th0_d);
+      const __m256i v_t0_w = _mm256_packs_epi32(v_tl0_d, v_th0_d);
+      const __m256i v_t1_w = _mm256_packs_epi32(v_tl1_d, v_th1_d);
+      const __m256i v_sq0_d = _mm256_madd_epi16(v_t0_w, v_t0_w);
+      const __m256i v_sq1_d = _mm256_madd_epi16(v_t1_w, v_t1_w);
+      acc0 = _mm256_add_epi64(
+          acc0, _mm256_add_epi64(_mm256_and_si256(v_sq0_d, v_zext_q),
+                                 _mm256_srli_epi64(v_sq0_d, 32)));
+      acc1 = _mm256_add_epi64(
+          acc1, _mm256_add_epi64(_mm256_and_si256(v_sq1_d, v_zext_q),
+                                 _mm256_srli_epi64(v_sq1_d, 32)));
+    }
+    {
+      const __m256i v_m_w =
+          _mm256_cvtepu8_epi16(_mm_lddqu_si128((const __m128i *)(m1 + n)));
+      const __m256i v_ml_w = _mm256_unpacklo_epi16(v_m_w, v_mask_max_w);
+      const __m256i v_mh_w = _mm256_unpackhi_epi16(v_m_w, v_mask_max_w);
+      const __m256i v_tl0_d = _mm256_madd_epi16(v_rdl_w, v_ml_w);
+      const __m256i v_th0_d = _mm256_madd_epi16(v_rdh_w, v_mh_w);
+      const __m256i v_tl1_d = _mm256_sub_epi32(v_sl_d, v_tl0_d);
+      const __m256i v_th1_d = _mm256_sub_epi32(v_sh_d, v_th0_d);
+      const __m256i v_t0_w = _mm256_packs_epi32(v_tl0_d, v_th0_d);
+      const __m256i v_t1_w = _mm256_packs_epi32(v_tl1_d, v_th1_d);
+      const __m256i v_sq0_d = _mm256_madd_epi16(v_t0_w, v_t0_w);
+      const __m256i v_sq1_d = _mm256_madd_epi16(v_t1_w, v_t1_w);
+      acc2 = _mm256_add_epi64(
+          acc2, _mm256_add_epi64(_mm256_and_si256(v_sq0_d, v_zext_q),
+                                 _mm256_srli_epi64(v_sq0_d, 32)));
+      acc3 = _mm256_add_epi64(
+          acc3, _mm256_add_epi64(_mm256_and_si256(v_sq1_d, v_zext_q),
+                                 _mm256_srli_epi64(v_sq1_d, 32)));
+    }
+  }
+
+  sse_out[0] = ROUND_POWER_OF_TWO((uint64_t)summary_4x64_avx2(acc0),
+                                  2 * WEDGE_WEIGHT_BITS);
+  sse_out[1] = ROUND_POWER_OF_TWO((uint64_t)summary_4x64_avx2(acc1),
+                                  2 * WEDGE_WEIGHT_BITS);
+  sse_out[2] = ROUND_POWER_OF_TWO((uint64_t)summary_4x64_avx2(acc2),
+                                  2 * WEDGE_WEIGHT_BITS);
+  sse_out[3] = ROUND_POWER_OF_TWO((uint64_t)summary_4x64_avx2(acc3),
+                                  2 * WEDGE_WEIGHT_BITS);
+}
+
+void av2_wedge_sign_from_residuals_x4_avx2(const int16_t *ds,
+                                           const uint8_t *const *masks, int N,
+                                           int64_t limit, int8_t *signs) {
+  assert(N < 8192);
+  assert(N % 32 == 0);
+  const uint8_t *const m0 = masks[0];
+  const uint8_t *const m1 = masks[1];
+  const uint8_t *const m2 = masks[2];
+  const uint8_t *const m3 = masks[3];
+  __m256i acc0 = _mm256_setzero_si256();
+  __m256i acc1 = acc0, acc2 = acc0, acc3 = acc0;
+
+  for (int n = 0; n < N; n += 32) {
+    const __m256i v_d0 = _mm256_lddqu_si256((const __m256i *)(ds + n));
+    const __m256i v_d1 = _mm256_lddqu_si256((const __m256i *)(ds + n + 16));
+
+    const __m256i v_m0 = _mm256_lddqu_si256((const __m256i *)(m0 + n));
+    acc0 = _mm256_add_epi32(
+        acc0,
+        _mm256_add_epi32(
+            _mm256_madd_epi16(
+                v_d0, _mm256_cvtepu8_epi16(_mm256_castsi256_si128(v_m0))),
+            _mm256_madd_epi16(v_d1, _mm256_cvtepu8_epi16(
+                                        _mm256_extracti128_si256(v_m0, 1)))));
+
+    const __m256i v_m1 = _mm256_lddqu_si256((const __m256i *)(m1 + n));
+    acc1 = _mm256_add_epi32(
+        acc1,
+        _mm256_add_epi32(
+            _mm256_madd_epi16(
+                v_d0, _mm256_cvtepu8_epi16(_mm256_castsi256_si128(v_m1))),
+            _mm256_madd_epi16(v_d1, _mm256_cvtepu8_epi16(
+                                        _mm256_extracti128_si256(v_m1, 1)))));
+
+    const __m256i v_m2 = _mm256_lddqu_si256((const __m256i *)(m2 + n));
+    acc2 = _mm256_add_epi32(
+        acc2,
+        _mm256_add_epi32(
+            _mm256_madd_epi16(
+                v_d0, _mm256_cvtepu8_epi16(_mm256_castsi256_si128(v_m2))),
+            _mm256_madd_epi16(v_d1, _mm256_cvtepu8_epi16(
+                                        _mm256_extracti128_si256(v_m2, 1)))));
+
+    const __m256i v_m3 = _mm256_lddqu_si256((const __m256i *)(m3 + n));
+    acc3 = _mm256_add_epi32(
+        acc3,
+        _mm256_add_epi32(
+            _mm256_madd_epi16(
+                v_d0, _mm256_cvtepu8_epi16(_mm256_castsi256_si128(v_m3))),
+            _mm256_madd_epi16(v_d1, _mm256_cvtepu8_epi16(
+                                        _mm256_extracti128_si256(v_m3, 1)))));
+  }
+
+  const __m256i accs[4] = { acc0, acc1, acc2, acc3 };
+  for (int k = 0; k < 4; ++k) {
+    const __m256i sum_4x64 = _mm256_add_epi64(
+        _mm256_cvtepi32_epi64(_mm256_castsi256_si128(accs[k])),
+        _mm256_cvtepi32_epi64(_mm256_extracti128_si256(accs[k], 1)));
+    signs[k] = (int8_t)(summary_4x64_avx2(sum_4x64) > limit);
+  }
+}
