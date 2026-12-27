@@ -16,6 +16,7 @@
 #include "gtest/gtest.h"
 
 #include "config/av2_rtcd.h"
+#include "av2/encoder/rd.h"
 #include "avm_ports/avm_timer.h"
 #include "test/acm_random.h"
 #include "test/register_state_check.h"
@@ -123,5 +124,47 @@ TEST_P(InterpCubicTest, DISABLED_Speed) { SpeedTest(); }
 INSTANTIATE_TEST_SUITE_P(SSE2, InterpCubicTest,
                          ::testing::Values(av2_interp_cubic_rate_dist_sse2));
 #endif  // HAVE_SSE2
+
+TEST(ModelRdCurvfitTest, LowerBoundsHold) {
+  constexpr double kXStart = -15.5;
+  constexpr double kXStep = 0.5;
+  constexpr double kEps = 1e-5;
+  constexpr int kStepsPerCell = 256;
+
+  for (int bs = 0; bs < BLOCK_SIZES_ALL; ++bs) {
+    const BLOCK_SIZE bsize = static_cast<BLOCK_SIZE>(bs);
+    const int rcat = av2_model_rd_curvfit_rcat(bsize);
+    ASSERT_GE(rcat, 0);
+    ASSERT_LT(rcat, 4);
+
+    for (int dcat = 0; dcat < 2; ++dcat) {
+      const double sse_norm = dcat ? 32.0 : 1.0;
+      for (int xi = 1; xi <= 62; ++xi) {
+        const double x_lo = kXStart + xi * kXStep + (xi == 1 ? kEps : 0.0);
+        const double x_hi =
+            kXStart + (xi + 1) * kXStep - (xi == 62 ? kEps : 1e-9);
+        for (int s = 0; s <= kStepsPerCell; ++s) {
+          const double t = static_cast<double>(s) / kStepsPerCell;
+          const double xqr = x_lo + t * (x_hi - x_lo);
+          double rate_dist_f[2] = { 0.0, 0.0 };
+          av2_model_rd_curvfit(bsize, sse_norm, xqr, rate_dist_f);
+          // model_rd_with_curvfit() clamps both interpolated outputs to >= 0.0.
+          const double rate_f = AVMMAX(0.0, rate_dist_f[0]);
+          const double dist_f = AVMMAX(0.0, rate_dist_f[1]);
+          ASSERT_LE(av2_curvfit_rate_min[rcat][xi], rate_f)
+              << "rate lower bound violated: bsize=" << bs << " rcat=" << rcat
+              << " xi=" << xi << " s=" << s;
+          ASSERT_LE(av2_curvfit_dist_min[dcat][xi], dist_f)
+              << "dist lower bound violated: bsize=" << bs << " dcat=" << dcat
+              << " xi=" << xi << " s=" << s;
+          if (xi <= 8) {
+            ASSERT_EQ(rate_f, 0.0)
+                << "expected zero rate for xi=" << xi << " bsize=" << bs;
+          }
+        }
+      }
+    }
+  }
+}
 
 }  // namespace

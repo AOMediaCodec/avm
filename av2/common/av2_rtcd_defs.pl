@@ -330,6 +330,12 @@ if (avm_config("CONFIG_AV2_ENCODER") eq "yes") {
   specialize qw/av2_wedge_pixel_weights avx2/;
   add_proto qw/void av2_wedge_mask_dot/, "const int16_t *s_buf, const uint8_t *const *masks, int pels, int64_t *sum_p0_masks";
   specialize qw/av2_wedge_mask_dot avx2/;
+  add_proto qw/void av2_wedge_sse_from_residuals_x4/, "const int16_t *r1, const int16_t *d, const uint8_t *const *masks, int N, uint64_t *sse_out";
+  specialize qw/av2_wedge_sse_from_residuals_x4 avx2/;
+  add_proto qw/void av2_wedge_sse_from_residuals_x2_both_signs/, "const int16_t *r1, const int16_t *d, const uint8_t *m0, const uint8_t *m1, int N, uint64_t *sse_out";
+  specialize qw/av2_wedge_sse_from_residuals_x2_both_signs avx2/;
+  add_proto qw/void av2_wedge_sign_from_residuals_x4/, "const int16_t *ds, const uint8_t *const *masks, int N, int64_t limit, int8_t *signs";
+  specialize qw/av2_wedge_sign_from_residuals_x4 avx2/;
 
   # hash
   add_proto qw/uint32_t av2_get_crc32c_value/, "void *crc_calculator, uint8_t *p, size_t length";

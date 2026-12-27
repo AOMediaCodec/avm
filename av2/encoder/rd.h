@@ -256,6 +256,15 @@ void av2_model_rd_from_var_lapndz(int64_t var, unsigned int n,
 void av2_model_rd_curvfit(BLOCK_SIZE bsize, double sse_norm, double xqr,
                           double rate_dist_f[2]);
 
+// Returns the rate-model category index [0..3] used by av2_model_rd_curvfit().
+int av2_model_rd_curvfit_rcat(BLOCK_SIZE bsize);
+
+// Per-interval guaranteed lower bounds on av2_model_rd_curvfit() cubic
+// interpolation outputs (interp_rgrid_curv / interp_dgrid_curv) over each
+// half-integer log2(sse_norm / qstep^2) grid cell xi in [1, 62].
+extern const double av2_curvfit_rate_min[4][64];
+extern const double av2_curvfit_dist_min[2][64];
+
 int av2_get_switchable_rate(const MACROBLOCK *x, const MACROBLOCKD *xd,
                             InterpFilter interp_filter);
 
