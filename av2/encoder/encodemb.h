@@ -93,6 +93,8 @@ void av2_xform_quant(const int use_deadzone_boost, const AV2_COMMON *cm,
                      int blk_col, BLOCK_SIZE plane_bsize, TxfmParam *txfm_param,
                      QUANT_PARAM *qparam);
 
+// When non-NULL, ist_buf_filled must point to an array of IST_BUF_STATE_SLOTS
+// elements (see av2_fwd_stxfm()).
 void av2_xform(MACROBLOCK *x, int plane, int block, int blk_row, int blk_col,
                BLOCK_SIZE plane_bsize, TxfmParam *txfm_param, int reuse,
                int64_t *sec_tx_sse, int *ist_buf_filled);

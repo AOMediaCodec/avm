@@ -1050,7 +1050,7 @@ void av2_fwd_stxfm(struct macroblock_plane *p, tran_low_t *coeff,
         : (width >= 8 && height >= 8)
             ? (txfm_param->primary_tx_type == DCT_DCT ? 2 : 3)
             : 0;
-    tran_low_t buf1[32] = { 0 };
+    DECLARE_ALIGNED(32, tran_low_t, buf1[32]);
     fwd_stxfm(p->ist_input_buf[ist_slot_idx], buf1, mode_t, stx_type - 1,
               st_size_class, txfm_param->bd);
     const int reduced_height =
@@ -1060,10 +1060,13 @@ void av2_fwd_stxfm(struct macroblock_plane *p, tran_low_t *coeff,
             : ((st_size_class == 3) ? IST_ADST_NZ_CNT : IST_8x8_HEIGHT);
     if (sec_tx_sse != NULL) {
       // SIMD implementation of avm_sum_squares_i32() only supports if n value
-      // is multiple of 16. Hence, the n value is ensured to be at least 16
-      // since the remaining elements of buf1[] are initialized with zero.
-      uint64_t sec_tx_coeff_energy =
-          avm_sum_squares_i32(buf1, ALIGN_POWER_OF_TWO(reduced_height, 4));
+      // is multiple of 16. Zero only the trailing padding elements if needed.
+      const int aligned_h = ALIGN_POWER_OF_TWO(reduced_height, 4);
+      if (reduced_height < aligned_h) {
+        memset(buf1 + reduced_height, 0,
+               (size_t)(aligned_h - reduced_height) * sizeof(tran_low_t));
+      }
+      uint64_t sec_tx_coeff_energy = avm_sum_squares_i32(buf1, aligned_h);
       const int bd_shift = 2 * (txfm_param->bd - 8);
       const int rounding = bd_shift > 0 ? 1 << (bd_shift - 1) : 0;
       sec_tx_coeff_energy = (sec_tx_coeff_energy + rounding) >> bd_shift;
@@ -1072,7 +1075,14 @@ void av2_fwd_stxfm(struct macroblock_plane *p, tran_low_t *coeff,
       sec_tx_coeff_energy = RIGHT_SIGNED_SHIFT(sec_tx_coeff_energy, tx_shift);
       *sec_tx_sse = sec_tx_coeff_energy;
     }
-    memset(coeff, 0, width * height * sizeof(tran_low_t));
+    // In search_sec_tx_type_ist(), all IST candidates for the same
+    // (primary_tx_type, tx_size) share identical scan[0..reduced_height-1]
+    // positions and never modify coeff downstream, so coeff only needs to be
+    // zeroed once (tracked in ist_buf_filled[IST_COEFF_ZEROED_SLOT]).
+    if (ist_buf_filled == NULL || !ist_buf_filled[IST_COEFF_ZEROED_SLOT]) {
+      memset(coeff, 0, (size_t)width * height * sizeof(tran_low_t));
+      if (ist_buf_filled != NULL) ist_buf_filled[IST_COEFF_ZEROED_SLOT] = 1;
+    }
     tran_low_t *tmp = buf1;
     for (int i = 0; i < reduced_height; i++) {
       // Align scan order of IST with primary transform scan order

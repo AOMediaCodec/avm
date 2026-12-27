@@ -2588,7 +2588,9 @@ static AVM_NOINLINE void search_sec_tx_type_ist(
   const int max_set_id = get_ist_max_set_id(
       /*skip_stx=*/false, ctx->is_inter, ctx->txw, ctx->txh, primary_tx_type);
   assert(max_set_id < IST_SET_SIZE);
-  int ist_buf_filled[IST_INPUT_BUF_SLOTS] = { 0 };
+  // Tracks filled ist_input_buf slots and whether p->coeff has been zeroed
+  // once (slot IST_COEFF_ZEROED_SLOT) for this IST search.
+  int ist_buf_filled[IST_BUF_STATE_SLOTS] = { 0 };
   for (int set_idx = 0; set_idx < max_set_id && !(*skip_idx); ++set_idx) {
     txfm_param->sec_tx_set_idx = set_idx;
     const uint8_t set_id = get_ist_set_id(set_idx, ctx->is_inter, intra_mode,

@@ -83,216 +83,157 @@ void av2_fwd_cross_chroma_tx_block_avx2(tran_low_t *coeff_c1,
   }
 }
 
-// Forward secondary transform
+// Horizontally reduce 4 x 8 int32 accumulators into 4 int32 sums without hadd.
+static INLINE __m128i hsum4_epi32_avx2(__m256i r0, __m256i r1, __m256i r2,
+                                       __m256i r3) {
+  const __m256i t0 = _mm256_add_epi32(_mm256_unpacklo_epi32(r0, r1),
+                                      _mm256_unpackhi_epi32(r0, r1));
+  const __m256i t1 = _mm256_add_epi32(_mm256_unpacklo_epi32(r2, r3),
+                                      _mm256_unpackhi_epi32(r2, r3));
+  const __m256i t2 = _mm256_add_epi32(_mm256_unpacklo_epi64(t0, t1),
+                                      _mm256_unpackhi_epi64(t0, t1));
+  return _mm_add_epi32(_mm256_castsi256_si128(t2),
+                       _mm256_extracti128_si256(t2, 1));
+}
+
+// Forward secondary transform: keeps src[0..reduced_width-1] resident in YMM
+// registers across all output rows and avoids hadd/register spills.
 void fwd_stxfm_avx2(tran_low_t *src, tran_low_t *dst,
                     const PREDICTION_MODE mode, const uint8_t stx_idx,
                     const int size, const int bd) {
   assert(stx_idx < STX_TYPES - 1);
-  // Secondary transform kernels are stored as 32-bit integers to match SIMD
-  // processing needs. This avoids on-the-fly conversion from int16_t to int32_t
-  // during execution by letting SIMD variants directly load the pre-converted
-  // filter weights.
-  const int32_t *kernel = (size == 0) ? ist_4x4_kernel_int32[mode][stx_idx][0]
-                                      : ist_8x8_kernel_int32[mode][stx_idx][0];
-
-  int reduced_width, reduced_height;
-  if (size == 0) {
-    reduced_height = IST_4x4_HEIGHT;
-    reduced_width = IST_4x4_WIDTH;
-  } else {
-    reduced_height = (size == 1)
-                         ? IST_8x8_HEIGHT_RED
-                         : ((size == 3) ? IST_ADST_NZ_CNT : IST_8x8_HEIGHT);
-    reduced_width = IST_8x8_WIDTH;
-  }
-
   const int shift = 7;
+  const __m128i max_value = _mm_set1_epi32((1 << (7 + bd)) - 1);
+  const __m128i min_value = _mm_set1_epi32(-(1 << (7 + bd)));
 
-  if (reduced_height == 8) {
-    assert(reduced_width % 8 == 0);
-    __m256i resi_vec[8];
-    const __m256i max_value = _mm256_set1_epi32((1 << (7 + bd)) - 1);
-    const __m256i min_value = _mm256_set1_epi32(-(1 << (7 + bd)));
-    const int *out = dst;
-    const int *src_ptr = src;
-    const __m256i zeros = _mm256_setzero_si256();
-    resi_vec[0] = zeros;
-    resi_vec[1] = zeros;
-    resi_vec[2] = zeros;
-    resi_vec[3] = zeros;
-    resi_vec[4] = zeros;
-    resi_vec[5] = zeros;
-    resi_vec[6] = zeros;
-    resi_vec[7] = zeros;
-    for (int i = 0; i < reduced_width; i += 8) {
-      __m256i kernel_vec0 = _mm256_loadu_si256((__m256i *)(kernel + i));
-      __m256i kernel_vec1 =
-          _mm256_loadu_si256((__m256i *)(kernel + reduced_width + i));
-      __m256i kernel_vec2 =
-          _mm256_loadu_si256((__m256i *)(kernel + 2 * reduced_width + i));
-      __m256i kernel_vec3 =
-          _mm256_loadu_si256((__m256i *)(kernel + 3 * reduced_width + i));
-      __m256i kernel_vec4 =
-          _mm256_loadu_si256((__m256i *)(kernel + 4 * reduced_width + i));
-      __m256i kernel_vec5 =
-          _mm256_loadu_si256((__m256i *)(kernel + 5 * reduced_width + i));
-      __m256i kernel_vec6 =
-          _mm256_loadu_si256((__m256i *)(kernel + 6 * reduced_width + i));
-      __m256i kernel_vec7 =
-          _mm256_loadu_si256((__m256i *)(kernel + 7 * reduced_width + i));
-
-      __m256i src_vec = _mm256_loadu_si256((__m256i *)(src_ptr + i));
-
-      kernel_vec0 = _mm256_mullo_epi32(kernel_vec0, src_vec);
-      kernel_vec1 = _mm256_mullo_epi32(kernel_vec1, src_vec);
-      kernel_vec2 = _mm256_mullo_epi32(kernel_vec2, src_vec);
-      kernel_vec3 = _mm256_mullo_epi32(kernel_vec3, src_vec);
-      kernel_vec4 = _mm256_mullo_epi32(kernel_vec4, src_vec);
-      kernel_vec5 = _mm256_mullo_epi32(kernel_vec5, src_vec);
-      kernel_vec6 = _mm256_mullo_epi32(kernel_vec6, src_vec);
-      kernel_vec7 = _mm256_mullo_epi32(kernel_vec7, src_vec);
-
-      resi_vec[0] = _mm256_add_epi32(resi_vec[0], kernel_vec0);
-      resi_vec[1] = _mm256_add_epi32(resi_vec[1], kernel_vec1);
-      resi_vec[2] = _mm256_add_epi32(resi_vec[2], kernel_vec2);
-      resi_vec[3] = _mm256_add_epi32(resi_vec[3], kernel_vec3);
-      resi_vec[4] = _mm256_add_epi32(resi_vec[4], kernel_vec4);
-      resi_vec[5] = _mm256_add_epi32(resi_vec[5], kernel_vec5);
-      resi_vec[6] = _mm256_add_epi32(resi_vec[6], kernel_vec6);
-      resi_vec[7] = _mm256_add_epi32(resi_vec[7], kernel_vec7);
-    }
-    const __m256i horiz_sum_a = _mm256_hadd_epi32(resi_vec[0], resi_vec[1]);
-    const __m256i horiz_sum_b = _mm256_hadd_epi32(resi_vec[2], resi_vec[3]);
-    const __m256i horiz_sum_c = _mm256_hadd_epi32(resi_vec[4], resi_vec[5]);
-    const __m256i horiz_sum_d = _mm256_hadd_epi32(resi_vec[6], resi_vec[7]);
-
-    const __m256i horiz_sum_e = _mm256_hadd_epi32(horiz_sum_a, horiz_sum_b);
-    const __m256i horiz_sum_f = _mm256_hadd_epi32(horiz_sum_c, horiz_sum_d);
-    __m256i sum_vec = _mm256_add_epi32(
-        _mm256_permute2x128_si256(horiz_sum_e, horiz_sum_f, 0x20),
-        _mm256_permute2x128_si256(horiz_sum_e, horiz_sum_f, 0x31));
-
-    sum_vec = round_power_of_two_signed_avx2(sum_vec, shift);
-    sum_vec = _mm256_min_epi32(_mm256_max_epi32(sum_vec, min_value), max_value);
-    _mm256_storeu_si256((__m256i *)out, sum_vec);
-  } else if (reduced_height % 8 != 0) {
-    assert(reduced_height % 4 == 0 && reduced_width % 8 == 0);
-    __m256i resi_vec[4];
-    const int *src_ptr = src;
-    const __m128i max_value = _mm_set1_epi32((1 << (7 + bd)) - 1);
-    const __m128i min_value = _mm_set1_epi32(-(1 << (7 + bd)));
-    int *out = dst;
-    const __m256i zeros = _mm256_setzero_si256();
-    for (int j = 0; j < reduced_height; j += 4) {
-      resi_vec[0] = zeros;
-      resi_vec[1] = zeros;
-      resi_vec[2] = zeros;
-      resi_vec[3] = zeros;
-      for (int i = 0; i < reduced_width; i += 8) {
-        __m256i kernel_vec0 = _mm256_loadu_si256((__m256i *)(kernel + i));
-        __m256i kernel_vec1 =
-            _mm256_loadu_si256((__m256i *)(kernel + reduced_width + i));
-        __m256i kernel_vec2 =
-            _mm256_loadu_si256((__m256i *)(kernel + 2 * reduced_width + i));
-        __m256i kernel_vec3 =
-            _mm256_loadu_si256((__m256i *)(kernel + 3 * reduced_width + i));
-
-        __m256i src_vec = _mm256_loadu_si256((__m256i *)(src_ptr + i));
-
-        kernel_vec0 = _mm256_mullo_epi32(kernel_vec0, src_vec);
-        kernel_vec1 = _mm256_mullo_epi32(kernel_vec1, src_vec);
-        kernel_vec2 = _mm256_mullo_epi32(kernel_vec2, src_vec);
-        kernel_vec3 = _mm256_mullo_epi32(kernel_vec3, src_vec);
-
-        resi_vec[0] = _mm256_add_epi32(resi_vec[0], kernel_vec0);
-        resi_vec[1] = _mm256_add_epi32(resi_vec[1], kernel_vec1);
-        resi_vec[2] = _mm256_add_epi32(resi_vec[2], kernel_vec2);
-        resi_vec[3] = _mm256_add_epi32(resi_vec[3], kernel_vec3);
-      }
-      const __m256i horiz_sum_a = _mm256_hadd_epi32(resi_vec[0], resi_vec[1]);
-      const __m256i horiz_sum_b = _mm256_hadd_epi32(resi_vec[2], resi_vec[3]);
-
-      const __m256i horiz_sum_c = _mm256_hadd_epi32(horiz_sum_a, horiz_sum_b);
-      __m128i sum_vec = _mm_add_epi32(_mm256_castsi256_si128(horiz_sum_c),
-                                      _mm256_extracti128_si256(horiz_sum_c, 1));
-
-      sum_vec = round_power_of_two_signed_sse2(sum_vec, shift);
-      sum_vec = _mm_min_epi32(_mm_max_epi32(sum_vec, min_value), max_value);
-      _mm_storeu_si128((__m128i *)out, sum_vec);
-      kernel += reduced_width << 2;
-      out += 4;
+  if (size == 0) {
+    // 4x4 IST: reduced_width = 16 (2 YMM), reduced_height = 8 (2 x 4 rows).
+    const int32_t *kernel = ist_4x4_kernel_int32[mode][stx_idx][0];
+    const __m256i s0 = _mm256_loadu_si256((const __m256i *)(src + 0));
+    const __m256i s1 = _mm256_loadu_si256((const __m256i *)(src + 8));
+    for (int j = 0; j < IST_4x4_HEIGHT; j += 4, kernel += 4 * IST_4x4_WIDTH) {
+      const int32_t *k0 = kernel;
+      const int32_t *k1 = kernel + IST_4x4_WIDTH;
+      const int32_t *k2 = kernel + 2 * IST_4x4_WIDTH;
+      const int32_t *k3 = kernel + 3 * IST_4x4_WIDTH;
+      __m256i r0 = _mm256_add_epi32(
+          _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k0 + 0)), s0),
+          _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k0 + 8)),
+                             s1));
+      __m256i r1 = _mm256_add_epi32(
+          _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k1 + 0)), s0),
+          _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k1 + 8)),
+                             s1));
+      __m256i r2 = _mm256_add_epi32(
+          _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k2 + 0)), s0),
+          _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k2 + 8)),
+                             s1));
+      __m256i r3 = _mm256_add_epi32(
+          _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k3 + 0)), s0),
+          _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k3 + 8)),
+                             s1));
+      __m128i sum = hsum4_epi32_avx2(r0, r1, r2, r3);
+      sum = round_power_of_two_signed_sse2(sum, shift);
+      sum = _mm_min_epi32(_mm_max_epi32(sum, min_value), max_value);
+      _mm_storeu_si128((__m128i *)(dst + j), sum);
     }
   } else {
-    assert(reduced_height % 8 == 0 && reduced_width % 8 == 0);
-    __m256i resi_vec[8];
-    const __m256i max_value = _mm256_set1_epi32((1 << (7 + bd)) - 1);
-    const __m256i min_value = _mm256_set1_epi32(-(1 << (7 + bd)));
-    int *out = dst;
-    int *src_ptr = src;
-    int stride_width = reduced_width;
-    const __m256i zeros = _mm256_setzero_si256();
-    for (int j = 0; j < reduced_height; j += 8) {
-      resi_vec[0] = zeros;
-      resi_vec[1] = zeros;
-      resi_vec[2] = zeros;
-      resi_vec[3] = zeros;
-      resi_vec[4] = zeros;
-      resi_vec[5] = zeros;
-      resi_vec[6] = zeros;
-      resi_vec[7] = zeros;
-      for (int i = 0; i < reduced_width; i += 8) {
-        __m256i kernel_vec0 = _mm256_loadu_si256((__m256i *)(kernel + i));
-        __m256i kernel_vec1 =
-            _mm256_loadu_si256((__m256i *)(kernel + stride_width + i));
-        __m256i kernel_vec2 =
-            _mm256_loadu_si256((__m256i *)(kernel + 2 * stride_width + i));
-        __m256i kernel_vec3 =
-            _mm256_loadu_si256((__m256i *)(kernel + 3 * stride_width + i));
-        __m256i kernel_vec4 =
-            _mm256_loadu_si256((__m256i *)(kernel + 4 * stride_width + i));
-        __m256i kernel_vec5 =
-            _mm256_loadu_si256((__m256i *)(kernel + 5 * stride_width + i));
-        __m256i kernel_vec6 =
-            _mm256_loadu_si256((__m256i *)(kernel + 6 * stride_width + i));
-        __m256i kernel_vec7 =
-            _mm256_loadu_si256((__m256i *)(kernel + 7 * stride_width + i));
+    // 8x8 IST: reduced_width = 48 (6 YMM), reduced_height = 20 or 32 (mult of
+    // 4).
+    const int32_t *kernel = ist_8x8_kernel_int32[mode][stx_idx][0];
+    const int reduced_height =
+        (size == 1) ? IST_8x8_HEIGHT_RED
+                    : ((size == 3) ? IST_ADST_NZ_CNT : IST_8x8_HEIGHT);
+    assert((reduced_height & 3) == 0);
+    const __m256i s0 = _mm256_loadu_si256((const __m256i *)(src + 0));
+    const __m256i s1 = _mm256_loadu_si256((const __m256i *)(src + 8));
+    const __m256i s2 = _mm256_loadu_si256((const __m256i *)(src + 16));
+    const __m256i s3 = _mm256_loadu_si256((const __m256i *)(src + 24));
+    const __m256i s4 = _mm256_loadu_si256((const __m256i *)(src + 32));
+    const __m256i s5 = _mm256_loadu_si256((const __m256i *)(src + 40));
+    for (int j = 0; j < reduced_height; j += 4, kernel += 4 * IST_8x8_WIDTH) {
+      const int32_t *k0 = kernel;
+      const int32_t *k1 = kernel + IST_8x8_WIDTH;
+      const int32_t *k2 = kernel + 2 * IST_8x8_WIDTH;
+      const int32_t *k3 = kernel + 3 * IST_8x8_WIDTH;
+      __m256i r0 =
+          _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k0 + 0)), s0);
+      __m256i r1 =
+          _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k1 + 0)), s0);
+      __m256i r2 =
+          _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k2 + 0)), s0);
+      __m256i r3 =
+          _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k3 + 0)), s0);
 
-        __m256i src_vec = _mm256_loadu_si256((__m256i *)(src_ptr + i));
+      r0 = _mm256_add_epi32(
+          r0, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k0 + 8)),
+                                 s1));
+      r1 = _mm256_add_epi32(
+          r1, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k1 + 8)),
+                                 s1));
+      r2 = _mm256_add_epi32(
+          r2, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k2 + 8)),
+                                 s1));
+      r3 = _mm256_add_epi32(
+          r3, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k3 + 8)),
+                                 s1));
 
-        kernel_vec0 = _mm256_mullo_epi32(kernel_vec0, src_vec);
-        kernel_vec1 = _mm256_mullo_epi32(kernel_vec1, src_vec);
-        kernel_vec2 = _mm256_mullo_epi32(kernel_vec2, src_vec);
-        kernel_vec3 = _mm256_mullo_epi32(kernel_vec3, src_vec);
-        kernel_vec4 = _mm256_mullo_epi32(kernel_vec4, src_vec);
-        kernel_vec5 = _mm256_mullo_epi32(kernel_vec5, src_vec);
-        kernel_vec6 = _mm256_mullo_epi32(kernel_vec6, src_vec);
-        kernel_vec7 = _mm256_mullo_epi32(kernel_vec7, src_vec);
+      r0 = _mm256_add_epi32(
+          r0, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k0 + 16)),
+                                 s2));
+      r1 = _mm256_add_epi32(
+          r1, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k1 + 16)),
+                                 s2));
+      r2 = _mm256_add_epi32(
+          r2, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k2 + 16)),
+                                 s2));
+      r3 = _mm256_add_epi32(
+          r3, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k3 + 16)),
+                                 s2));
 
-        resi_vec[0] = _mm256_add_epi32(resi_vec[0], kernel_vec0);
-        resi_vec[1] = _mm256_add_epi32(resi_vec[1], kernel_vec1);
-        resi_vec[2] = _mm256_add_epi32(resi_vec[2], kernel_vec2);
-        resi_vec[3] = _mm256_add_epi32(resi_vec[3], kernel_vec3);
-        resi_vec[4] = _mm256_add_epi32(resi_vec[4], kernel_vec4);
-        resi_vec[5] = _mm256_add_epi32(resi_vec[5], kernel_vec5);
-        resi_vec[6] = _mm256_add_epi32(resi_vec[6], kernel_vec6);
-        resi_vec[7] = _mm256_add_epi32(resi_vec[7], kernel_vec7);
-      }
-      const __m256i horiz_sum_a = _mm256_hadd_epi32(resi_vec[0], resi_vec[1]);
-      const __m256i horiz_sum_b = _mm256_hadd_epi32(resi_vec[2], resi_vec[3]);
-      const __m256i horiz_sum_c = _mm256_hadd_epi32(resi_vec[4], resi_vec[5]);
-      const __m256i horiz_sum_d = _mm256_hadd_epi32(resi_vec[6], resi_vec[7]);
+      r0 = _mm256_add_epi32(
+          r0, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k0 + 24)),
+                                 s3));
+      r1 = _mm256_add_epi32(
+          r1, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k1 + 24)),
+                                 s3));
+      r2 = _mm256_add_epi32(
+          r2, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k2 + 24)),
+                                 s3));
+      r3 = _mm256_add_epi32(
+          r3, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k3 + 24)),
+                                 s3));
 
-      const __m256i horiz_sum_e = _mm256_hadd_epi32(horiz_sum_a, horiz_sum_b);
-      const __m256i horiz_sum_f = _mm256_hadd_epi32(horiz_sum_c, horiz_sum_d);
-      __m256i sum_vec = _mm256_add_epi32(
-          _mm256_permute2x128_si256(horiz_sum_e, horiz_sum_f, 0x20),
-          _mm256_permute2x128_si256(horiz_sum_e, horiz_sum_f, 0x31));
-      sum_vec = round_power_of_two_signed_avx2(sum_vec, shift);
-      sum_vec =
-          _mm256_min_epi32(_mm256_max_epi32(sum_vec, min_value), max_value);
-      _mm256_storeu_si256((__m256i *)out, sum_vec);
-      kernel += stride_width << 3;
-      out += 8;
+      r0 = _mm256_add_epi32(
+          r0, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k0 + 32)),
+                                 s4));
+      r1 = _mm256_add_epi32(
+          r1, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k1 + 32)),
+                                 s4));
+      r2 = _mm256_add_epi32(
+          r2, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k2 + 32)),
+                                 s4));
+      r3 = _mm256_add_epi32(
+          r3, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k3 + 32)),
+                                 s4));
+
+      r0 = _mm256_add_epi32(
+          r0, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k0 + 40)),
+                                 s5));
+      r1 = _mm256_add_epi32(
+          r1, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k1 + 40)),
+                                 s5));
+      r2 = _mm256_add_epi32(
+          r2, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k2 + 40)),
+                                 s5));
+      r3 = _mm256_add_epi32(
+          r3, _mm256_mullo_epi32(_mm256_loadu_si256((const __m256i *)(k3 + 40)),
+                                 s5));
+
+      __m128i sum = hsum4_epi32_avx2(r0, r1, r2, r3);
+      sum = round_power_of_two_signed_sse2(sum, shift);
+      sum = _mm_min_epi32(_mm_max_epi32(sum, min_value), max_value);
+      _mm_storeu_si128((__m128i *)(dst + j), sum);
     }
   }
 }

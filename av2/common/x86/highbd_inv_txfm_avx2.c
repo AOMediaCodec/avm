@@ -35,48 +35,117 @@ static INLINE __m256i round_power_of_two_signed_avx2(__m256i v_val_d,
   return _mm256_srai_epi32(v_tmp_d, bits);
 }
 
-// Inverse secondary transform
+// Inverse secondary transform: keeps all output accumulators in YMM registers
+// (overwriting dst directly without requiring zero-init) and skips zero inputs.
 void inv_stxfm_avx2(tran_low_t *src, tran_low_t *dst,
                     const PREDICTION_MODE mode, const uint8_t stx_idx,
                     const int size, const int bd) {
   assert(stx_idx < STX_TYPES - 1);
-  const int32_t *kernel = (size == 0) ? ist_4x4_kernel_int32[mode][stx_idx][0]
-                                      : ist_8x8_kernel_int32[mode][stx_idx][0];
-
-  int reduced_width, reduced_height;
-  if (size == 0) {
-    reduced_height = IST_4x4_HEIGHT;
-    reduced_width = IST_4x4_WIDTH;
-  } else {
-    reduced_height = (size == 1)
-                         ? IST_8x8_HEIGHT_RED
-                         : ((size == 3) ? IST_ADST_NZ_CNT : IST_8x8_HEIGHT);
-    reduced_width = IST_8x8_WIDTH;
-  }
-  for (int j = 0; j < reduced_height; j++) {
-    const int32_t *kernel_tmp = kernel;
-    int *srcPtr = src;
-    int *out = dst;
-    __m256i tmpCoeff = _mm256_set1_epi32(srcPtr[j]);
-    __m256i *tmpBlock = (__m256i *)out;
-    for (int i = 0; i < reduced_width; i += 8, tmpBlock++) {
-      __m256i tmp = _mm256_loadu_si256((__m256i *)(kernel_tmp + i));
-      __m256i sum = _mm256_loadu_si256(tmpBlock);
-      tmp = _mm256_mullo_epi32(tmpCoeff, tmp);
-      tmp = _mm256_add_epi32(tmp, sum);
-      _mm256_storeu_si256(tmpBlock, tmp);
-    }
-    kernel += reduced_width;
-  }
-  int *out = dst;
-  __m256i *tmpBlock = (__m256i *)out;
   const __m256i max_value = _mm256_set1_epi32((1 << (7 + bd)) - 1);
   const __m256i min_value = _mm256_set1_epi32(-(1 << (7 + bd)));
-  for (int j = 0; j < reduced_width; j += 8, tmpBlock++) {
-    __m256i tmp = _mm256_loadu_si256(tmpBlock);
-    tmp = round_power_of_two_signed_avx2(tmp, 7);
-    tmp = _mm256_min_epi32(_mm256_max_epi32(tmp, min_value), max_value);
-    _mm256_storeu_si256(tmpBlock, tmp);
+  if (size == 0) {
+    const int32_t *kernel = ist_4x4_kernel_int32[mode][stx_idx][0];
+    __m256i acc0 = _mm256_setzero_si256();
+    __m256i acc1 = _mm256_setzero_si256();
+    for (int j = 0; j < IST_4x4_HEIGHT; j += 4, kernel += 4 * IST_4x4_WIDTH) {
+      const int32_t s0 = src[j + 0];
+      const int32_t s1 = src[j + 1];
+      const int32_t s2 = src[j + 2];
+      const int32_t s3 = src[j + 3];
+      if ((s0 | s1 | s2 | s3) == 0) continue;
+      const __m256i vc0 = _mm256_set1_epi32(s0);
+      const __m256i vc1 = _mm256_set1_epi32(s1);
+      const __m256i vc2 = _mm256_set1_epi32(s2);
+      const __m256i vc3 = _mm256_set1_epi32(s3);
+      acc0 = _mm256_add_epi32(
+          acc0, _mm256_mullo_epi32(
+                    vc0, _mm256_loadu_si256((const __m256i *)(kernel + 0))));
+      acc1 = _mm256_add_epi32(
+          acc1, _mm256_mullo_epi32(
+                    vc0, _mm256_loadu_si256((const __m256i *)(kernel + 8))));
+      acc0 = _mm256_add_epi32(
+          acc0, _mm256_mullo_epi32(
+                    vc1, _mm256_loadu_si256((const __m256i *)(kernel + 16))));
+      acc1 = _mm256_add_epi32(
+          acc1, _mm256_mullo_epi32(
+                    vc1, _mm256_loadu_si256((const __m256i *)(kernel + 24))));
+      acc0 = _mm256_add_epi32(
+          acc0, _mm256_mullo_epi32(
+                    vc2, _mm256_loadu_si256((const __m256i *)(kernel + 32))));
+      acc1 = _mm256_add_epi32(
+          acc1, _mm256_mullo_epi32(
+                    vc2, _mm256_loadu_si256((const __m256i *)(kernel + 40))));
+      acc0 = _mm256_add_epi32(
+          acc0, _mm256_mullo_epi32(
+                    vc3, _mm256_loadu_si256((const __m256i *)(kernel + 48))));
+      acc1 = _mm256_add_epi32(
+          acc1, _mm256_mullo_epi32(
+                    vc3, _mm256_loadu_si256((const __m256i *)(kernel + 56))));
+    }
+    acc0 = round_power_of_two_signed_avx2(acc0, 7);
+    acc1 = round_power_of_two_signed_avx2(acc1, 7);
+    acc0 = _mm256_min_epi32(_mm256_max_epi32(acc0, min_value), max_value);
+    acc1 = _mm256_min_epi32(_mm256_max_epi32(acc1, min_value), max_value);
+    _mm256_storeu_si256((__m256i *)(dst + 0), acc0);
+    _mm256_storeu_si256((__m256i *)(dst + 8), acc1);
+  } else {
+    const int32_t *kernel = ist_8x8_kernel_int32[mode][stx_idx][0];
+    const int reduced_height =
+        (size == 1) ? IST_8x8_HEIGHT_RED
+                    : ((size == 3) ? IST_ADST_NZ_CNT : IST_8x8_HEIGHT);
+    __m256i acc0 = _mm256_setzero_si256();
+    __m256i acc1 = _mm256_setzero_si256();
+    __m256i acc2 = _mm256_setzero_si256();
+    __m256i acc3 = _mm256_setzero_si256();
+    __m256i acc4 = _mm256_setzero_si256();
+    __m256i acc5 = _mm256_setzero_si256();
+    for (int j = 0; j < reduced_height; j++, kernel += IST_8x8_WIDTH) {
+      const int32_t s = src[j];
+      if (s == 0) continue;
+      const __m256i vc = _mm256_set1_epi32(s);
+      acc0 = _mm256_add_epi32(
+          acc0, _mm256_mullo_epi32(
+                    vc, _mm256_loadu_si256((const __m256i *)(kernel + 0))));
+      acc1 = _mm256_add_epi32(
+          acc1, _mm256_mullo_epi32(
+                    vc, _mm256_loadu_si256((const __m256i *)(kernel + 8))));
+      acc2 = _mm256_add_epi32(
+          acc2, _mm256_mullo_epi32(
+                    vc, _mm256_loadu_si256((const __m256i *)(kernel + 16))));
+      acc3 = _mm256_add_epi32(
+          acc3, _mm256_mullo_epi32(
+                    vc, _mm256_loadu_si256((const __m256i *)(kernel + 24))));
+      acc4 = _mm256_add_epi32(
+          acc4, _mm256_mullo_epi32(
+                    vc, _mm256_loadu_si256((const __m256i *)(kernel + 32))));
+      acc5 = _mm256_add_epi32(
+          acc5, _mm256_mullo_epi32(
+                    vc, _mm256_loadu_si256((const __m256i *)(kernel + 40))));
+    }
+    acc0 = _mm256_min_epi32(
+        _mm256_max_epi32(round_power_of_two_signed_avx2(acc0, 7), min_value),
+        max_value);
+    acc1 = _mm256_min_epi32(
+        _mm256_max_epi32(round_power_of_two_signed_avx2(acc1, 7), min_value),
+        max_value);
+    acc2 = _mm256_min_epi32(
+        _mm256_max_epi32(round_power_of_two_signed_avx2(acc2, 7), min_value),
+        max_value);
+    acc3 = _mm256_min_epi32(
+        _mm256_max_epi32(round_power_of_two_signed_avx2(acc3, 7), min_value),
+        max_value);
+    acc4 = _mm256_min_epi32(
+        _mm256_max_epi32(round_power_of_two_signed_avx2(acc4, 7), min_value),
+        max_value);
+    acc5 = _mm256_min_epi32(
+        _mm256_max_epi32(round_power_of_two_signed_avx2(acc5, 7), min_value),
+        max_value);
+    _mm256_storeu_si256((__m256i *)(dst + 0), acc0);
+    _mm256_storeu_si256((__m256i *)(dst + 8), acc1);
+    _mm256_storeu_si256((__m256i *)(dst + 16), acc2);
+    _mm256_storeu_si256((__m256i *)(dst + 24), acc3);
+    _mm256_storeu_si256((__m256i *)(dst + 32), acc4);
+    _mm256_storeu_si256((__m256i *)(dst + 40), acc5);
   }
 }
 
@@ -2290,182 +2359,302 @@ void inv_txfm_fdst_size4_avx2(const int *src, int *dst, int shift, int line,
   }
 }
 
+static AVM_FORCE_INLINE void store_transposed_4x8_avx2(int *dst, int line,
+                                                       __m256i r0, __m256i r1,
+                                                       __m256i r2, __m256i r3,
+                                                       int reverse) {
+  const __m256i t0 = _mm256_unpacklo_epi32(r0, r1);
+  const __m256i t1 = _mm256_unpackhi_epi32(r0, r1);
+  const __m256i t2 = _mm256_unpacklo_epi32(r2, r3);
+  const __m256i t3 = _mm256_unpackhi_epi32(r2, r3);
+  const __m256i c04 = _mm256_unpacklo_epi64(t0, t2);
+  const __m256i c15 = _mm256_unpackhi_epi64(t0, t2);
+  const __m256i c26 = _mm256_unpacklo_epi64(t1, t3);
+  const __m256i c37 = _mm256_unpackhi_epi64(t1, t3);
+  if (!reverse) {
+    _mm_storeu_si128((__m128i *)(dst + 0 * line), _mm256_castsi256_si128(c04));
+    _mm_storeu_si128((__m128i *)(dst + 1 * line), _mm256_castsi256_si128(c15));
+    _mm_storeu_si128((__m128i *)(dst + 2 * line), _mm256_castsi256_si128(c26));
+    _mm_storeu_si128((__m128i *)(dst + 3 * line), _mm256_castsi256_si128(c37));
+    _mm_storeu_si128((__m128i *)(dst + 4 * line),
+                     _mm256_extracti128_si256(c04, 1));
+    _mm_storeu_si128((__m128i *)(dst + 5 * line),
+                     _mm256_extracti128_si256(c15, 1));
+    _mm_storeu_si128((__m128i *)(dst + 6 * line),
+                     _mm256_extracti128_si256(c26, 1));
+    _mm_storeu_si128((__m128i *)(dst + 7 * line),
+                     _mm256_extracti128_si256(c37, 1));
+  } else {
+    _mm_storeu_si128((__m128i *)(dst + 7 * line), _mm256_castsi256_si128(c04));
+    _mm_storeu_si128((__m128i *)(dst + 6 * line), _mm256_castsi256_si128(c15));
+    _mm_storeu_si128((__m128i *)(dst + 5 * line), _mm256_castsi256_si128(c26));
+    _mm_storeu_si128((__m128i *)(dst + 4 * line), _mm256_castsi256_si128(c37));
+    _mm_storeu_si128((__m128i *)(dst + 3 * line),
+                     _mm256_extracti128_si256(c04, 1));
+    _mm_storeu_si128((__m128i *)(dst + 2 * line),
+                     _mm256_extracti128_si256(c15, 1));
+    _mm_storeu_si128((__m128i *)(dst + 1 * line),
+                     _mm256_extracti128_si256(c26, 1));
+    _mm_storeu_si128((__m128i *)(dst + 0 * line),
+                     _mm256_extracti128_si256(c37, 1));
+  }
+}
+
+static INLINE void inv_txfm_mat_size8_avx2(const int *src, int *dst, int shift,
+                                           int line, int skip_line,
+                                           int zero_line, const int coef_min,
+                                           const int coef_max,
+                                           const int *tx_mat, int reverse) {
+  const int offset = 1 << (shift - 1);
+  const int nz_line = line - skip_line;
+  const int nz_k = 8 - zero_line;
+  const __m256i v_offset = _mm256_set1_epi32(offset);
+  const __m256i v_coef_min = _mm256_set1_epi32(coef_min);
+  const __m256i v_coef_max = _mm256_set1_epi32(coef_max);
+
+  // Preload up to 8 kernel rows into YMM registers (reused across all nz_line).
+  __m256i m[8];
+  for (int k = 0; k < nz_k; k++) {
+    m[k] = _mm256_loadu_si256((const __m256i *)(tx_mat + k * 8));
+  }
+
+  int j = 0;
+  for (; j + 3 < nz_line; j += 4) {
+    const int *s0 = src + (j + 0) * 8;
+    const int *s1 = src + (j + 1) * 8;
+    const int *s2 = src + (j + 2) * 8;
+    const int *s3 = src + (j + 3) * 8;
+    __m256i a0 = _mm256_setzero_si256();
+    __m256i a1 = _mm256_setzero_si256();
+    __m256i a2 = _mm256_setzero_si256();
+    __m256i a3 = _mm256_setzero_si256();
+    for (int k = 0; k < nz_k; k++) {
+      const __m256i mk = m[k];
+      a0 = _mm256_add_epi32(a0,
+                            _mm256_mullo_epi32(_mm256_set1_epi32(s0[k]), mk));
+      a1 = _mm256_add_epi32(a1,
+                            _mm256_mullo_epi32(_mm256_set1_epi32(s1[k]), mk));
+      a2 = _mm256_add_epi32(a2,
+                            _mm256_mullo_epi32(_mm256_set1_epi32(s2[k]), mk));
+      a3 = _mm256_add_epi32(a3,
+                            _mm256_mullo_epi32(_mm256_set1_epi32(s3[k]), mk));
+    }
+    a0 = _mm256_srai_epi32(_mm256_add_epi32(a0, v_offset), shift);
+    a1 = _mm256_srai_epi32(_mm256_add_epi32(a1, v_offset), shift);
+    a2 = _mm256_srai_epi32(_mm256_add_epi32(a2, v_offset), shift);
+    a3 = _mm256_srai_epi32(_mm256_add_epi32(a3, v_offset), shift);
+    a0 = _mm256_max_epi32(_mm256_min_epi32(a0, v_coef_max), v_coef_min);
+    a1 = _mm256_max_epi32(_mm256_min_epi32(a1, v_coef_max), v_coef_min);
+    a2 = _mm256_max_epi32(_mm256_min_epi32(a2, v_coef_max), v_coef_min);
+    a3 = _mm256_max_epi32(_mm256_min_epi32(a3, v_coef_max), v_coef_min);
+    store_transposed_4x8_avx2(dst + j, line, a0, a1, a2, a3, reverse);
+  }
+  for (; j < nz_line; j++) {
+    const int *src_row = src + j * 8;
+    __m256i sum = _mm256_setzero_si256();
+    for (int k = 0; k < nz_k; k++) {
+      sum = _mm256_add_epi32(
+          _mm256_mullo_epi32(_mm256_set1_epi32(src_row[k]), m[k]), sum);
+    }
+    sum = _mm256_srai_epi32(_mm256_add_epi32(sum, v_offset), shift);
+    sum = _mm256_max_epi32(_mm256_min_epi32(sum, v_coef_max), v_coef_min);
+    if (!reverse) {
+      dst[0 * line + j] = _mm256_extract_epi32(sum, 0);
+      dst[1 * line + j] = _mm256_extract_epi32(sum, 1);
+      dst[2 * line + j] = _mm256_extract_epi32(sum, 2);
+      dst[3 * line + j] = _mm256_extract_epi32(sum, 3);
+      dst[4 * line + j] = _mm256_extract_epi32(sum, 4);
+      dst[5 * line + j] = _mm256_extract_epi32(sum, 5);
+      dst[6 * line + j] = _mm256_extract_epi32(sum, 6);
+      dst[7 * line + j] = _mm256_extract_epi32(sum, 7);
+    } else {
+      dst[7 * line + j] = _mm256_extract_epi32(sum, 0);
+      dst[6 * line + j] = _mm256_extract_epi32(sum, 1);
+      dst[5 * line + j] = _mm256_extract_epi32(sum, 2);
+      dst[4 * line + j] = _mm256_extract_epi32(sum, 3);
+      dst[3 * line + j] = _mm256_extract_epi32(sum, 4);
+      dst[2 * line + j] = _mm256_extract_epi32(sum, 5);
+      dst[1 * line + j] = _mm256_extract_epi32(sum, 6);
+      dst[0 * line + j] = _mm256_extract_epi32(sum, 7);
+    }
+  }
+}
+
+static INLINE void inv_txfm_mat_size16_avx2(const int *src, int *dst, int shift,
+                                            int line, int skip_line,
+                                            int zero_line, const int coef_min,
+                                            const int coef_max,
+                                            const int *tx_mat, int reverse) {
+  const int offset = 1 << (shift - 1);
+  const int nz_line = line - skip_line;
+  const int nz_k = 16 - zero_line;
+  const __m256i v_offset = _mm256_set1_epi32(offset);
+  const __m256i v_coef_min = _mm256_set1_epi32(coef_min);
+  const __m256i v_coef_max = _mm256_set1_epi32(coef_max);
+
+  int j = 0;
+  for (; j + 3 < nz_line; j += 4) {
+    const int *s0 = src + (j + 0) * 16;
+    const int *s1 = src + (j + 1) * 16;
+    const int *s2 = src + (j + 2) * 16;
+    const int *s3 = src + (j + 3) * 16;
+    __m256i lo0 = _mm256_setzero_si256(), hi0 = _mm256_setzero_si256();
+    __m256i lo1 = _mm256_setzero_si256(), hi1 = _mm256_setzero_si256();
+    __m256i lo2 = _mm256_setzero_si256(), hi2 = _mm256_setzero_si256();
+    __m256i lo3 = _mm256_setzero_si256(), hi3 = _mm256_setzero_si256();
+    for (int k = 0; k < nz_k; k++) {
+      const int *row_mat = tx_mat + k * 16;
+      const __m256i ml = _mm256_loadu_si256((const __m256i *)(row_mat + 0));
+      const __m256i mh = _mm256_loadu_si256((const __m256i *)(row_mat + 8));
+      const __m256i c0 = _mm256_set1_epi32(s0[k]);
+      const __m256i c1 = _mm256_set1_epi32(s1[k]);
+      const __m256i c2 = _mm256_set1_epi32(s2[k]);
+      const __m256i c3 = _mm256_set1_epi32(s3[k]);
+      lo0 = _mm256_add_epi32(lo0, _mm256_mullo_epi32(c0, ml));
+      hi0 = _mm256_add_epi32(hi0, _mm256_mullo_epi32(c0, mh));
+      lo1 = _mm256_add_epi32(lo1, _mm256_mullo_epi32(c1, ml));
+      hi1 = _mm256_add_epi32(hi1, _mm256_mullo_epi32(c1, mh));
+      lo2 = _mm256_add_epi32(lo2, _mm256_mullo_epi32(c2, ml));
+      hi2 = _mm256_add_epi32(hi2, _mm256_mullo_epi32(c2, mh));
+      lo3 = _mm256_add_epi32(lo3, _mm256_mullo_epi32(c3, ml));
+      hi3 = _mm256_add_epi32(hi3, _mm256_mullo_epi32(c3, mh));
+    }
+    lo0 = _mm256_max_epi32(
+        _mm256_min_epi32(
+            _mm256_srai_epi32(_mm256_add_epi32(lo0, v_offset), shift),
+            v_coef_max),
+        v_coef_min);
+    lo1 = _mm256_max_epi32(
+        _mm256_min_epi32(
+            _mm256_srai_epi32(_mm256_add_epi32(lo1, v_offset), shift),
+            v_coef_max),
+        v_coef_min);
+    lo2 = _mm256_max_epi32(
+        _mm256_min_epi32(
+            _mm256_srai_epi32(_mm256_add_epi32(lo2, v_offset), shift),
+            v_coef_max),
+        v_coef_min);
+    lo3 = _mm256_max_epi32(
+        _mm256_min_epi32(
+            _mm256_srai_epi32(_mm256_add_epi32(lo3, v_offset), shift),
+            v_coef_max),
+        v_coef_min);
+    hi0 = _mm256_max_epi32(
+        _mm256_min_epi32(
+            _mm256_srai_epi32(_mm256_add_epi32(hi0, v_offset), shift),
+            v_coef_max),
+        v_coef_min);
+    hi1 = _mm256_max_epi32(
+        _mm256_min_epi32(
+            _mm256_srai_epi32(_mm256_add_epi32(hi1, v_offset), shift),
+            v_coef_max),
+        v_coef_min);
+    hi2 = _mm256_max_epi32(
+        _mm256_min_epi32(
+            _mm256_srai_epi32(_mm256_add_epi32(hi2, v_offset), shift),
+            v_coef_max),
+        v_coef_min);
+    hi3 = _mm256_max_epi32(
+        _mm256_min_epi32(
+            _mm256_srai_epi32(_mm256_add_epi32(hi3, v_offset), shift),
+            v_coef_max),
+        v_coef_min);
+    if (!reverse) {
+      store_transposed_4x8_avx2(dst + j, line, lo0, lo1, lo2, lo3, 0);
+      store_transposed_4x8_avx2(dst + 8 * line + j, line, hi0, hi1, hi2, hi3,
+                                0);
+    } else {
+      store_transposed_4x8_avx2(dst + 8 * line + j, line, lo0, lo1, lo2, lo3,
+                                1);
+      store_transposed_4x8_avx2(dst + j, line, hi0, hi1, hi2, hi3, 1);
+    }
+  }
+  for (; j < nz_line; j++) {
+    const int *src_row = src + j * 16;
+    __m256i sum0 = _mm256_setzero_si256();
+    __m256i sum1 = _mm256_setzero_si256();
+    for (int k = 0; k < nz_k; k++) {
+      const __m256i tmp_src = _mm256_set1_epi32(src_row[k]);
+      const int *row_mat = tx_mat + k * 16;
+      sum0 = _mm256_add_epi32(
+          _mm256_mullo_epi32(tmp_src,
+                             _mm256_loadu_si256((const __m256i *)row_mat)),
+          sum0);
+      sum1 = _mm256_add_epi32(
+          _mm256_mullo_epi32(
+              tmp_src, _mm256_loadu_si256((const __m256i *)(row_mat + 8))),
+          sum1);
+    }
+    sum0 = _mm256_srai_epi32(_mm256_add_epi32(sum0, v_offset), shift);
+    sum1 = _mm256_srai_epi32(_mm256_add_epi32(sum1, v_offset), shift);
+    sum0 = _mm256_max_epi32(_mm256_min_epi32(sum0, v_coef_max), v_coef_min);
+    sum1 = _mm256_max_epi32(_mm256_min_epi32(sum1, v_coef_max), v_coef_min);
+    if (!reverse) {
+      dst[0 * line + j] = _mm256_extract_epi32(sum0, 0);
+      dst[1 * line + j] = _mm256_extract_epi32(sum0, 1);
+      dst[2 * line + j] = _mm256_extract_epi32(sum0, 2);
+      dst[3 * line + j] = _mm256_extract_epi32(sum0, 3);
+      dst[4 * line + j] = _mm256_extract_epi32(sum0, 4);
+      dst[5 * line + j] = _mm256_extract_epi32(sum0, 5);
+      dst[6 * line + j] = _mm256_extract_epi32(sum0, 6);
+      dst[7 * line + j] = _mm256_extract_epi32(sum0, 7);
+      dst[8 * line + j] = _mm256_extract_epi32(sum1, 0);
+      dst[9 * line + j] = _mm256_extract_epi32(sum1, 1);
+      dst[10 * line + j] = _mm256_extract_epi32(sum1, 2);
+      dst[11 * line + j] = _mm256_extract_epi32(sum1, 3);
+      dst[12 * line + j] = _mm256_extract_epi32(sum1, 4);
+      dst[13 * line + j] = _mm256_extract_epi32(sum1, 5);
+      dst[14 * line + j] = _mm256_extract_epi32(sum1, 6);
+      dst[15 * line + j] = _mm256_extract_epi32(sum1, 7);
+    } else {
+      dst[15 * line + j] = _mm256_extract_epi32(sum0, 0);
+      dst[14 * line + j] = _mm256_extract_epi32(sum0, 1);
+      dst[13 * line + j] = _mm256_extract_epi32(sum0, 2);
+      dst[12 * line + j] = _mm256_extract_epi32(sum0, 3);
+      dst[11 * line + j] = _mm256_extract_epi32(sum0, 4);
+      dst[10 * line + j] = _mm256_extract_epi32(sum0, 5);
+      dst[9 * line + j] = _mm256_extract_epi32(sum0, 6);
+      dst[8 * line + j] = _mm256_extract_epi32(sum0, 7);
+      dst[7 * line + j] = _mm256_extract_epi32(sum1, 0);
+      dst[6 * line + j] = _mm256_extract_epi32(sum1, 1);
+      dst[5 * line + j] = _mm256_extract_epi32(sum1, 2);
+      dst[4 * line + j] = _mm256_extract_epi32(sum1, 3);
+      dst[3 * line + j] = _mm256_extract_epi32(sum1, 4);
+      dst[2 * line + j] = _mm256_extract_epi32(sum1, 5);
+      dst[1 * line + j] = _mm256_extract_epi32(sum1, 6);
+      dst[0 * line + j] = _mm256_extract_epi32(sum1, 7);
+    }
+  }
+}
+
 void inv_txfm_adst_size8_avx2(const int *src, int *dst, int shift, int line,
                               int skip_line, int zero_line, const int coef_min,
                               const int coef_max) {
-  (void)zero_line;
-  const int offset = 1 << (shift - 1);
-  const int nz_line = line - skip_line;
-  const int tx1d_size = 8;
-  const int *tx_mat = tx_kernel_adst_size8[INV_TXFM][0];
-
-  __m256i v_offset = _mm256_set1_epi32(offset);
-  __m256i v_coef_min = _mm256_set1_epi32(coef_min);
-  __m256i v_coef_max = _mm256_set1_epi32(coef_max);
-
-  for (int j = 0; j < nz_line; j++) {
-    __m256i sum = _mm256_set1_epi32(0);
-    for (int k = 0; k < tx1d_size; k++) {
-      __m256i tmp_src = _mm256_set1_epi32(src[j * tx1d_size + k]);
-      __m256i tmp_val = _mm256_loadu_si256((__m256i *)(tx_mat + k * tx1d_size));
-      tmp_val = _mm256_mullo_epi32(tmp_src, tmp_val);
-      sum = _mm256_add_epi32(tmp_val, sum);
-    }
-    // Multiply by scale and add offset
-    sum = _mm256_add_epi32(sum, v_offset);
-
-    // Right shift by shift
-    sum = _mm256_srai_epi32(sum, shift);
-
-    // Clamp to coef_min and coef_max
-    sum = _mm256_min_epi32(sum, v_coef_max);
-    sum = _mm256_max_epi32(sum, v_coef_min);
-
-    // Store results
-    dst[0 * line + j] = _mm256_extract_epi32(sum, 0);
-    dst[1 * line + j] = _mm256_extract_epi32(sum, 1);
-    dst[2 * line + j] = _mm256_extract_epi32(sum, 2);
-    dst[3 * line + j] = _mm256_extract_epi32(sum, 3);
-    dst[4 * line + j] = _mm256_extract_epi32(sum, 4);
-    dst[5 * line + j] = _mm256_extract_epi32(sum, 5);
-    dst[6 * line + j] = _mm256_extract_epi32(sum, 6);
-    dst[7 * line + j] = _mm256_extract_epi32(sum, 7);
-  }
+  inv_txfm_mat_size8_avx2(src, dst, shift, line, skip_line, zero_line, coef_min,
+                          coef_max, tx_kernel_adst_size8[INV_TXFM][0], 0);
 }
 
 void inv_txfm_fdst_size8_avx2(const int *src, int *dst, int shift, int line,
                               int skip_line, int zero_line, const int coef_min,
                               const int coef_max) {
-  (void)zero_line;
-  const int offset = 1 << (shift - 1);
-  const int nz_line = line - skip_line;
-  const int tx1d_size = 8;
-  const int *tx_mat = tx_kernel_fdst_size8[INV_TXFM][0];
-
-  __m256i v_offset = _mm256_set1_epi32(offset);
-  __m256i v_coef_min = _mm256_set1_epi32(coef_min);
-  __m256i v_coef_max = _mm256_set1_epi32(coef_max);
-
-  for (int j = 0; j < nz_line; j++) {
-    __m256i sum = _mm256_set1_epi32(0);
-    for (int k = 0; k < tx1d_size; k++) {
-      __m256i tmp_src = _mm256_set1_epi32(src[j * tx1d_size + k]);
-      __m256i tmp_val = _mm256_loadu_si256((__m256i *)(tx_mat + k * tx1d_size));
-      tmp_val = _mm256_mullo_epi32(tmp_src, tmp_val);
-      sum = _mm256_add_epi32(tmp_val, sum);
-    }
-    // Multiply by scale and add offset
-    sum = _mm256_add_epi32(sum, v_offset);
-
-    // Right shift by shift
-    sum = _mm256_srai_epi32(sum, shift);
-
-    // Clamp to coef_min and coef_max
-    sum = _mm256_min_epi32(sum, v_coef_max);
-    sum = _mm256_max_epi32(sum, v_coef_min);
-
-    // Store results
-    dst[0 * line + j] = _mm256_extract_epi32(sum, 0);
-    dst[1 * line + j] = _mm256_extract_epi32(sum, 1);
-    dst[2 * line + j] = _mm256_extract_epi32(sum, 2);
-    dst[3 * line + j] = _mm256_extract_epi32(sum, 3);
-    dst[4 * line + j] = _mm256_extract_epi32(sum, 4);
-    dst[5 * line + j] = _mm256_extract_epi32(sum, 5);
-    dst[6 * line + j] = _mm256_extract_epi32(sum, 6);
-    dst[7 * line + j] = _mm256_extract_epi32(sum, 7);
-  }
+  inv_txfm_mat_size8_avx2(src, dst, shift, line, skip_line, zero_line, coef_min,
+                          coef_max, tx_kernel_fdst_size8[INV_TXFM][0], 0);
 }
 
 void inv_txfm_adst_size16_avx2(const int *src, int *dst, int shift, int line,
                                int skip_line, int zero_line, const int coef_min,
                                const int coef_max) {
-  (void)zero_line;
-  const int offset = 1 << (shift - 1);
-  const int nz_line = line - skip_line;
-  const int tx1d_size = 16;
-  const int *tx_mat = tx_kernel_adst_size16[INV_TXFM][0];
-
-  __m256i v_offset = _mm256_set1_epi32(offset);
-  __m256i v_coef_min = _mm256_set1_epi32(coef_min);
-  __m256i v_coef_max = _mm256_set1_epi32(coef_max);
-
-  for (int j = 0; j < nz_line; j++) {
-    for (int i = 0; i < tx1d_size; i += 8) {
-      __m256i sum = _mm256_set1_epi32(0);
-      for (int k = 0; k < tx1d_size; k++) {
-        __m256i tmp_src = _mm256_set1_epi32(src[j * tx1d_size + k]);
-        __m256i tmp_val =
-            _mm256_loadu_si256((__m256i *)(tx_mat + k * tx1d_size + i));
-        tmp_val = _mm256_mullo_epi32(tmp_src, tmp_val);
-        sum = _mm256_add_epi32(tmp_val, sum);
-      }
-      // Multiply by scale and add offset
-      sum = _mm256_add_epi32(sum, v_offset);
-
-      // Right shift by shift
-      sum = _mm256_srai_epi32(sum, shift);
-
-      // Clamp to coef_min and coef_max
-      sum = _mm256_min_epi32(sum, v_coef_max);
-      sum = _mm256_max_epi32(sum, v_coef_min);
-
-      // Store results
-      dst[(i + 0) * line + j] = _mm256_extract_epi32(sum, 0);
-      dst[(i + 1) * line + j] = _mm256_extract_epi32(sum, 1);
-      dst[(i + 2) * line + j] = _mm256_extract_epi32(sum, 2);
-      dst[(i + 3) * line + j] = _mm256_extract_epi32(sum, 3);
-      dst[(i + 4) * line + j] = _mm256_extract_epi32(sum, 4);
-      dst[(i + 5) * line + j] = _mm256_extract_epi32(sum, 5);
-      dst[(i + 6) * line + j] = _mm256_extract_epi32(sum, 6);
-      dst[(i + 7) * line + j] = _mm256_extract_epi32(sum, 7);
-    }
-  }
+  inv_txfm_mat_size16_avx2(src, dst, shift, line, skip_line, zero_line,
+                           coef_min, coef_max,
+                           tx_kernel_adst_size16[INV_TXFM][0], 0);
 }
 
 void inv_txfm_fdst_size16_avx2(const int *src, int *dst, int shift, int line,
                                int skip_line, int zero_line, const int coef_min,
                                const int coef_max) {
-  (void)zero_line;
-  const int offset = 1 << (shift - 1);
-  const int nz_line = line - skip_line;
-  const int tx1d_size = 16;
-  const int *tx_mat = tx_kernel_fdst_size16[INV_TXFM][0];
-
-  __m256i v_offset = _mm256_set1_epi32(offset);
-  __m256i v_coef_min = _mm256_set1_epi32(coef_min);
-  __m256i v_coef_max = _mm256_set1_epi32(coef_max);
-
-  for (int j = 0; j < nz_line; j++) {
-    for (int i = 0; i < tx1d_size; i += 8) {
-      __m256i sum = _mm256_set1_epi32(0);
-      for (int k = 0; k < tx1d_size; k++) {
-        __m256i tmp_src = _mm256_set1_epi32(src[j * tx1d_size + k]);
-        __m256i tmp_val =
-            _mm256_loadu_si256((__m256i *)(tx_mat + k * tx1d_size + i));
-        tmp_val = _mm256_mullo_epi32(tmp_src, tmp_val);
-        sum = _mm256_add_epi32(tmp_val, sum);
-      }
-      // Multiply by scale and add offset
-      sum = _mm256_add_epi32(sum, v_offset);
-
-      // Right shift by shift
-      sum = _mm256_srai_epi32(sum, shift);
-
-      // Clamp to coef_min and coef_max
-      sum = _mm256_min_epi32(sum, v_coef_max);
-      sum = _mm256_max_epi32(sum, v_coef_min);
-
-      // Store results
-      dst[(i + 0) * line + j] = _mm256_extract_epi32(sum, 0);
-      dst[(i + 1) * line + j] = _mm256_extract_epi32(sum, 1);
-      dst[(i + 2) * line + j] = _mm256_extract_epi32(sum, 2);
-      dst[(i + 3) * line + j] = _mm256_extract_epi32(sum, 3);
-      dst[(i + 4) * line + j] = _mm256_extract_epi32(sum, 4);
-      dst[(i + 5) * line + j] = _mm256_extract_epi32(sum, 5);
-      dst[(i + 6) * line + j] = _mm256_extract_epi32(sum, 6);
-      dst[(i + 7) * line + j] = _mm256_extract_epi32(sum, 7);
-    }
-  }
+  inv_txfm_mat_size16_avx2(src, dst, shift, line, skip_line, zero_line,
+                           coef_min, coef_max,
+                           tx_kernel_fdst_size16[INV_TXFM][0], 0);
 }
 
 void inv_txfm_ddtx_size4_avx2(const int *src, int *dst, int shift, int line,
@@ -2519,90 +2708,16 @@ void inv_txfm_ddtx_size4_avx2(const int *src, int *dst, int shift, int line,
 void inv_txfm_ddtx_size8_avx2(const int *src, int *dst, int shift, int line,
                               int skip_line, int zero_line, const int coef_min,
                               const int coef_max) {
-  (void)zero_line;
-  const int offset = 1 << (shift - 1);
-  const int nz_line = line - skip_line;
-  const int tx1d_size = 8;
-  const int *tx_mat = tx_kernel_ddtx_size8[INV_TXFM][0];
-
-  __m256i v_offset = _mm256_set1_epi32(offset);
-  __m256i v_coef_min = _mm256_set1_epi32(coef_min);
-  __m256i v_coef_max = _mm256_set1_epi32(coef_max);
-
-  for (int j = 0; j < nz_line; j++) {
-    __m256i sum = _mm256_set1_epi32(0);
-    for (int k = 0; k < tx1d_size; k++) {
-      __m256i tmp_src = _mm256_set1_epi32(src[j * tx1d_size + k]);
-      __m256i tmp_val = _mm256_loadu_si256((__m256i *)(tx_mat + k * tx1d_size));
-      tmp_val = _mm256_mullo_epi32(tmp_src, tmp_val);
-      sum = _mm256_add_epi32(tmp_val, sum);
-    }
-    // Multiply by scale and add offset
-    sum = _mm256_add_epi32(sum, v_offset);
-
-    // Right shift by shift
-    sum = _mm256_srai_epi32(sum, shift);
-
-    // Clamp to coef_min and coef_max
-    sum = _mm256_min_epi32(sum, v_coef_max);
-    sum = _mm256_max_epi32(sum, v_coef_min);
-
-    // Store results
-    dst[0 * line + j] = _mm256_extract_epi32(sum, 0);
-    dst[1 * line + j] = _mm256_extract_epi32(sum, 1);
-    dst[2 * line + j] = _mm256_extract_epi32(sum, 2);
-    dst[3 * line + j] = _mm256_extract_epi32(sum, 3);
-    dst[4 * line + j] = _mm256_extract_epi32(sum, 4);
-    dst[5 * line + j] = _mm256_extract_epi32(sum, 5);
-    dst[6 * line + j] = _mm256_extract_epi32(sum, 6);
-    dst[7 * line + j] = _mm256_extract_epi32(sum, 7);
-  }
+  inv_txfm_mat_size8_avx2(src, dst, shift, line, skip_line, zero_line, coef_min,
+                          coef_max, tx_kernel_ddtx_size8[INV_TXFM][0], 0);
 }
 
 void inv_txfm_ddtx_size16_avx2(const int *src, int *dst, int shift, int line,
                                int skip_line, int zero_line, const int coef_min,
                                const int coef_max) {
-  (void)zero_line;
-  const int offset = 1 << (shift - 1);
-  const int nz_line = line - skip_line;
-  const int tx1d_size = 16;
-  const int *tx_mat = tx_kernel_ddtx_size16[INV_TXFM][0];
-
-  __m256i v_offset = _mm256_set1_epi32(offset);
-  __m256i v_coef_min = _mm256_set1_epi32(coef_min);
-  __m256i v_coef_max = _mm256_set1_epi32(coef_max);
-
-  for (int j = 0; j < nz_line; j++) {
-    for (int i = 0; i < tx1d_size; i += 8) {
-      __m256i sum = _mm256_set1_epi32(0);
-      for (int k = 0; k < tx1d_size; k++) {
-        __m256i tmp_src = _mm256_set1_epi32(src[j * tx1d_size + k]);
-        __m256i tmp_val =
-            _mm256_loadu_si256((__m256i *)(tx_mat + k * tx1d_size + i));
-        tmp_val = _mm256_mullo_epi32(tmp_src, tmp_val);
-        sum = _mm256_add_epi32(tmp_val, sum);
-      }
-      // Multiply by scale and add offset
-      sum = _mm256_add_epi32(sum, v_offset);
-
-      // Right shift by shift
-      sum = _mm256_srai_epi32(sum, shift);
-
-      // Clamp to coef_min and coef_max
-      sum = _mm256_min_epi32(sum, v_coef_max);
-      sum = _mm256_max_epi32(sum, v_coef_min);
-
-      // Store results
-      dst[(i + 0) * line + j] = _mm256_extract_epi32(sum, 0);
-      dst[(i + 1) * line + j] = _mm256_extract_epi32(sum, 1);
-      dst[(i + 2) * line + j] = _mm256_extract_epi32(sum, 2);
-      dst[(i + 3) * line + j] = _mm256_extract_epi32(sum, 3);
-      dst[(i + 4) * line + j] = _mm256_extract_epi32(sum, 4);
-      dst[(i + 5) * line + j] = _mm256_extract_epi32(sum, 5);
-      dst[(i + 6) * line + j] = _mm256_extract_epi32(sum, 6);
-      dst[(i + 7) * line + j] = _mm256_extract_epi32(sum, 7);
-    }
-  }
+  inv_txfm_mat_size16_avx2(src, dst, shift, line, skip_line, zero_line,
+                           coef_min, coef_max,
+                           tx_kernel_ddtx_size16[INV_TXFM][0], 0);
 }
 
 void inv_txfm_fddt_size4_avx2(const int *src, int *dst, int shift, int line,
@@ -2656,90 +2771,16 @@ void inv_txfm_fddt_size4_avx2(const int *src, int *dst, int shift, int line,
 void inv_txfm_fddt_size8_avx2(const int *src, int *dst, int shift, int line,
                               int skip_line, int zero_line, const int coef_min,
                               const int coef_max) {
-  (void)zero_line;
-  const int offset = 1 << (shift - 1);
-  const int nz_line = line - skip_line;
-  const int tx1d_size = 8;
-  const int *tx_mat = tx_kernel_ddtx_size8[INV_TXFM][0];
-
-  __m256i v_offset = _mm256_set1_epi32(offset);
-  __m256i v_coef_min = _mm256_set1_epi32(coef_min);
-  __m256i v_coef_max = _mm256_set1_epi32(coef_max);
-
-  for (int j = 0; j < nz_line; j++) {
-    __m256i sum = _mm256_set1_epi32(0);
-    for (int k = 0; k < tx1d_size; k++) {
-      __m256i tmp_src = _mm256_set1_epi32(src[j * tx1d_size + k]);
-      __m256i tmp_val = _mm256_loadu_si256((__m256i *)(tx_mat + k * tx1d_size));
-      tmp_val = _mm256_mullo_epi32(tmp_src, tmp_val);
-      sum = _mm256_add_epi32(tmp_val, sum);
-    }
-    // Multiply by scale and add offset
-    sum = _mm256_add_epi32(sum, v_offset);
-
-    // Right shift by shift
-    sum = _mm256_srai_epi32(sum, shift);
-
-    // Clamp to coef_min and coef_max
-    sum = _mm256_min_epi32(sum, v_coef_max);
-    sum = _mm256_max_epi32(sum, v_coef_min);
-
-    // Store results
-    dst[7 * line + j] = _mm256_extract_epi32(sum, 0);
-    dst[6 * line + j] = _mm256_extract_epi32(sum, 1);
-    dst[5 * line + j] = _mm256_extract_epi32(sum, 2);
-    dst[4 * line + j] = _mm256_extract_epi32(sum, 3);
-    dst[3 * line + j] = _mm256_extract_epi32(sum, 4);
-    dst[2 * line + j] = _mm256_extract_epi32(sum, 5);
-    dst[1 * line + j] = _mm256_extract_epi32(sum, 6);
-    dst[0 * line + j] = _mm256_extract_epi32(sum, 7);
-  }
+  inv_txfm_mat_size8_avx2(src, dst, shift, line, skip_line, zero_line, coef_min,
+                          coef_max, tx_kernel_ddtx_size8[INV_TXFM][0], 1);
 }
 
 void inv_txfm_fddt_size16_avx2(const int *src, int *dst, int shift, int line,
                                int skip_line, int zero_line, const int coef_min,
                                const int coef_max) {
-  (void)zero_line;
-  const int offset = 1 << (shift - 1);
-  const int nz_line = line - skip_line;
-  const int tx1d_size = 16;
-  const int *tx_mat = tx_kernel_ddtx_size16[INV_TXFM][0];
-
-  __m256i v_offset = _mm256_set1_epi32(offset);
-  __m256i v_coef_min = _mm256_set1_epi32(coef_min);
-  __m256i v_coef_max = _mm256_set1_epi32(coef_max);
-
-  for (int j = 0; j < nz_line; j++) {
-    for (int i = 0; i < tx1d_size; i += 8) {
-      __m256i sum = _mm256_set1_epi32(0);
-      for (int k = 0; k < tx1d_size; k++) {
-        __m256i tmp_src = _mm256_set1_epi32(src[j * tx1d_size + k]);
-        __m256i tmp_val =
-            _mm256_loadu_si256((__m256i *)(tx_mat + k * tx1d_size + i));
-        tmp_val = _mm256_mullo_epi32(tmp_src, tmp_val);
-        sum = _mm256_add_epi32(tmp_val, sum);
-      }
-      // Multiply by scale and add offset
-      sum = _mm256_add_epi32(sum, v_offset);
-
-      // Right shift by shift
-      sum = _mm256_srai_epi32(sum, shift);
-
-      // Clamp to coef_min and coef_max
-      sum = _mm256_min_epi32(sum, v_coef_max);
-      sum = _mm256_max_epi32(sum, v_coef_min);
-
-      // Store results
-      dst[(15 - i) * line + j] = _mm256_extract_epi32(sum, 0);
-      dst[(14 - i) * line + j] = _mm256_extract_epi32(sum, 1);
-      dst[(13 - i) * line + j] = _mm256_extract_epi32(sum, 2);
-      dst[(12 - i) * line + j] = _mm256_extract_epi32(sum, 3);
-      dst[(11 - i) * line + j] = _mm256_extract_epi32(sum, 4);
-      dst[(10 - i) * line + j] = _mm256_extract_epi32(sum, 5);
-      dst[(9 - i) * line + j] = _mm256_extract_epi32(sum, 6);
-      dst[(8 - i) * line + j] = _mm256_extract_epi32(sum, 7);
-    }
-  }
+  inv_txfm_mat_size16_avx2(src, dst, shift, line, skip_line, zero_line,
+                           coef_min, coef_max,
+                           tx_kernel_ddtx_size16[INV_TXFM][0], 1);
 }
 
 void inv_transform_1d_avx2(const int *src, int *dst, int shift, int line,
@@ -2881,6 +2922,76 @@ void inv_txfm_avx2(const tran_low_t *input, uint16_t *dest, int stride,
     return;
   }
 
+  const int log2width = tx_size_wide_log2[tx_size];
+  const int log2height = tx_size_high_log2[tx_size];
+  const int sqrt2 = ((log2width + log2height) & 1) ? 1 : 0;
+  const int shift_1st = inv_tx_shift[tx_size][0];
+  const int shift_2nd = inv_tx_shift[tx_size][1];
+  assert(shift_1st > 0);
+  assert(shift_2nd > 0);
+
+  // Fast DC-only path for DCT_DCT without secondary transform.
+  if (txfm_param->eob == 1 && primary_tx_type == DCT_DCT &&
+      !txfm_param->sec_tx_type) {
+    int32_t v0 = input[0];
+    if (sqrt2) {
+      v0 =
+          (int32_t)(((int64_t)v0 * NewInvSqrt2 + (1LL << (NewSqrt2Bits - 1))) >>
+                    NewSqrt2Bits);
+    }
+    const int coef_min = -(1 << (txfm_param->bd + 7));
+    const int coef_max = (1 << (txfm_param->bd + 7)) - 1;
+    v0 = clamp(v0, coef_min, coef_max);
+    int32_t r0 = ((v0 * 64) + (1 << (shift_1st - 1))) >> shift_1st;
+    r0 = clamp(r0, rng_min, rng_max);
+    int32_t dc = ((r0 * 64) + (1 << (shift_2nd - 1))) >> shift_2nd;
+    dc = clamp(dc, col_rng_min, col_rng_max);
+    if (dc == 0) return;
+    const int full_w = tx_size_wide[tx_size];
+    const int full_h = tx_size_high[tx_size];
+    const int16_t max_pix = (int16_t)((1 << txfm_param->bd) - 1);
+    if ((full_w & 15) == 0) {
+      const __m256i vdc = _mm256_set1_epi16((int16_t)dc);
+      const __m256i vmin = _mm256_setzero_si256();
+      const __m256i vmax = _mm256_set1_epi16(max_pix);
+      for (int y = 0; y < full_h; ++y) {
+        uint16_t *row = dest + y * stride;
+        for (int x = 0; x < full_w; x += 16) {
+          __m256i d = _mm256_loadu_si256((const __m256i *)(row + x));
+          d = _mm256_add_epi16(d, vdc);
+          d = _mm256_min_epi16(_mm256_max_epi16(d, vmin), vmax);
+          _mm256_storeu_si256((__m256i *)(row + x), d);
+        }
+      }
+    } else if (full_w == 8) {
+      const __m128i vdc = _mm_set1_epi16((int16_t)dc);
+      const __m128i vmin = _mm_setzero_si128();
+      const __m128i vmax = _mm_set1_epi16(max_pix);
+      for (int y = 0; y < full_h; ++y) {
+        uint16_t *row = dest + y * stride;
+        __m128i d = _mm_loadu_si128((const __m128i *)row);
+        d = _mm_add_epi16(d, vdc);
+        d = _mm_min_epi16(_mm_max_epi16(d, vmin), vmax);
+        _mm_storeu_si128((__m128i *)row, d);
+      }
+    } else {
+      const __m128i vdc = _mm_set1_epi16((int16_t)dc);
+      const __m128i vmin = _mm_setzero_si128();
+      const __m128i vmax = _mm_set1_epi16(max_pix);
+      for (int y = 0; y < full_h; y += 2) {
+        uint16_t *r0p = dest + y * stride;
+        uint16_t *r1p = r0p + stride;
+        __m128i d = _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i *)r0p),
+                                       _mm_loadl_epi64((const __m128i *)r1p));
+        d = _mm_add_epi16(d, vdc);
+        d = _mm_min_epi16(_mm_max_epi16(d, vmin), vmax);
+        _mm_storel_epi64((__m128i *)r0p, d);
+        _mm_storel_epi64((__m128i *)r1p, _mm_srli_si128(d, 8));
+      }
+    }
+    return;
+  }
+
   int tx_type_row = g_hor_tx_type[primary_tx_type];
   int tx_type_col = g_ver_tx_type[primary_tx_type];
 
@@ -2899,15 +3010,17 @@ void inv_txfm_avx2(const tran_low_t *input, uint16_t *dest, int stride,
     }
   }
 
-  int skipWidth = width > 32 ? width - 32 : 0;
-  int skipHeight = height > 32 ? height - 32 : 0;
+  // Secondary transform (IST) only populates the top-left sb_size x sb_size
+  // region (4x4 or 8x8); all other rows and columns are guaranteed zero.
+  const int sb_size = (width >= 8 && height >= 8) ? 8 : 4;
+  const int nz_rows =
+      txfm_param->sec_tx_type ? AVMMIN(height, sb_size) : height;
+  const int nz_cols = txfm_param->sec_tx_type ? AVMMIN(width, sb_size) : width;
+  const int skipHeight = height - nz_rows;
+  const int zeroCols = width - nz_cols;
 
   int block[MAX_TX_SQUARE];
   int temp[MAX_TX_SQUARE];
-
-  const int log2width = tx_size_wide_log2[tx_size];
-  const int log2height = tx_size_high_log2[tx_size];
-  const int sqrt2 = ((log2width + log2height) & 1) ? 1 : 0;
 
   // This assert is required to silence the static analyzer warnings.
   assert(width * height > 0);
@@ -2915,88 +3028,56 @@ void inv_txfm_avx2(const tran_low_t *input, uint16_t *dest, int stride,
   // Load clamp boundaries into SIMD registers
   __m256i vcoefmin = _mm256_set1_epi32(-(1 << (txfm_param->bd + 7)));
   __m256i vcoefmax = _mm256_set1_epi32((1 << (txfm_param->bd + 7)) - 1);
-  if (skipWidth) {
-    for (int y = 0; y < height; y++) {
-      if (sqrt2) {
-        __m256i scale_vector = _mm256_set1_epi64x((int64_t)NewInvSqrt2);
-        __m128i shift_bits = _mm_set1_epi64x(NewSqrt2Bits);
-        __m256i round_offset = _mm256_set1_epi64x(1LL << (NewSqrt2Bits - 1));
-        __m256i idx = _mm256_set_epi32(6, 4, 2, 0, 6, 4, 2, 0);
-        for (int i = 0; i < 32; i += 8) {
-          __m256i data = _mm256_loadu_si256((__m256i *)(input + y * 32 + i));
+  const int n_in = AVMMIN(1024, width * nz_rows);
+  if (sqrt2) {
+    __m256i scale_vector = _mm256_set1_epi64x((int64_t)NewInvSqrt2);
+    __m128i shift_bits = _mm_set1_epi64x(NewSqrt2Bits);
+    __m256i round_offset = _mm256_set1_epi64x(1LL << (NewSqrt2Bits - 1));
+    __m256i idx = _mm256_set_epi32(6, 4, 2, 0, 6, 4, 2, 0);
+    for (int i = 0; i < n_in; i += 8) {
+      __m256i data = _mm256_loadu_si256((const __m256i *)(input + i));
 
-          __m256i data0 =
-              _mm256_cvtepi32_epi64(_mm256_extracti128_si256(data, 0));
-          data0 = _mm256_mul_epi32(data0, scale_vector);
-          data0 = _mm256_add_epi64(data0, round_offset);
-          data0 = _mm256_srl_epi64(data0, shift_bits);
-          data0 = _mm256_permutevar8x32_epi32(data0, idx);
+      __m256i data0 = _mm256_cvtepi32_epi64(_mm256_extracti128_si256(data, 0));
+      data0 = _mm256_mul_epi32(data0, scale_vector);
+      data0 = _mm256_add_epi64(data0, round_offset);
+      data0 = _mm256_srl_epi64(data0, shift_bits);
+      data0 = _mm256_permutevar8x32_epi32(data0, idx);
 
-          __m256i data1 =
-              _mm256_cvtepi32_epi64(_mm256_extracti128_si256(data, 1));
-          data1 = _mm256_mul_epi32(data1, scale_vector);
-          data1 = _mm256_add_epi64(data1, round_offset);
-          data1 = _mm256_srl_epi64(data1, shift_bits);
-          data1 = _mm256_permutevar8x32_epi32(data1, idx);
+      __m256i data1 = _mm256_cvtepi32_epi64(_mm256_extracti128_si256(data, 1));
+      data1 = _mm256_mul_epi32(data1, scale_vector);
+      data1 = _mm256_add_epi64(data1, round_offset);
+      data1 = _mm256_srl_epi64(data1, shift_bits);
+      data1 = _mm256_permutevar8x32_epi32(data1, idx);
 
-          data = _mm256_blend_epi32(data0, data1, 0xf0);
+      data = _mm256_blend_epi32(data0, data1, 0xf0);
 
-          data = _mm256_min_epi32(_mm256_max_epi32(data, vcoefmin), vcoefmax);
-          _mm256_storeu_si256((__m256i *)(block + y * width + i), data);
-        }
-      } else {
-        for (int i = 0; i < 32; i += 8) {
-          __m256i data = _mm256_loadu_si256((__m256i *)(input + y * 32 + i));
-          data = _mm256_min_epi32(_mm256_max_epi32(data, vcoefmin), vcoefmax);
-          _mm256_storeu_si256((__m256i *)(block + y * width + i), data);
-        }
-      }
+      data = _mm256_min_epi32(_mm256_max_epi32(data, vcoefmin), vcoefmax);
+      _mm256_storeu_si256((__m256i *)(block + i), data);
     }
   } else {
-    if (sqrt2) {
-      __m256i scale_vector = _mm256_set1_epi64x((int64_t)NewInvSqrt2);
-      __m128i shift_bits = _mm_set1_epi64x(NewSqrt2Bits);
-      __m256i round_offset = _mm256_set1_epi64x(1LL << (NewSqrt2Bits - 1));
-      __m256i idx = _mm256_set_epi32(6, 4, 2, 0, 6, 4, 2, 0);
-      for (int i = 0; i < AVMMIN(1024, width * height); i += 8) {
-        __m256i data = _mm256_loadu_si256((__m256i *)(input + i));
-
-        __m256i data0 =
-            _mm256_cvtepi32_epi64(_mm256_extracti128_si256(data, 0));
-        data0 = _mm256_mul_epi32(data0, scale_vector);
-        data0 = _mm256_add_epi64(data0, round_offset);
-        data0 = _mm256_srl_epi64(data0, shift_bits);
-        data0 = _mm256_permutevar8x32_epi32(data0, idx);
-
-        __m256i data1 =
-            _mm256_cvtepi32_epi64(_mm256_extracti128_si256(data, 1));
-        data1 = _mm256_mul_epi32(data1, scale_vector);
-        data1 = _mm256_add_epi64(data1, round_offset);
-        data1 = _mm256_srl_epi64(data1, shift_bits);
-        data1 = _mm256_permutevar8x32_epi32(data1, idx);
-
-        data = _mm256_blend_epi32(data0, data1, 0xf0);
-
-        data = _mm256_min_epi32(_mm256_max_epi32(data, vcoefmin), vcoefmax);
-        _mm256_storeu_si256((__m256i *)(block + i), data);
-      }
-    } else {
-      for (int i = 0; i < AVMMIN(1024, width * height); i += 8) {
-        __m256i data = _mm256_loadu_si256((__m256i *)(input + i));
-        data = _mm256_min_epi32(_mm256_max_epi32(data, vcoefmin), vcoefmax);
-        _mm256_storeu_si256((__m256i *)(block + i), data);
-      }
+    for (int i = 0; i < n_in; i += 8) {
+      __m256i data = _mm256_loadu_si256((const __m256i *)(input + i));
+      data = _mm256_min_epi32(_mm256_max_epi32(data, vcoefmin), vcoefmax);
+      _mm256_storeu_si256((__m256i *)(block + i), data);
     }
   }
 
-  const int shift_1st = inv_tx_shift[tx_size][0];
-  const int shift_2nd = inv_tx_shift[tx_size][1];
-
-  assert(shift_1st >= 0);
-  assert(shift_2nd >= 0);
-
-  inv_transform_1d_avx2(block, temp, shift_1st, height, skipHeight, skipWidth,
+  inv_transform_1d_avx2(block, temp, shift_1st, height, skipHeight, zeroCols,
                         rng_min, rng_max, tx_type_row, tx_wide_index);
+
+  if (skipHeight > 0) {
+    if (tx_type_col == DCT2 || tx_type_col == IDT) {
+      for (int k = 0; k < width; ++k) {
+        memset(temp + k * height + nz_rows, 0,
+               (size_t)skipHeight * sizeof(*temp));
+      }
+    } else {
+      // Skipping the temp memset relies on all reachable non-{DCT2, IDT}
+      // column kernels (sizes 8 and 16; size 4 cannot have skipHeight > 0
+      // since nz_rows >= 4) honoring zero_line.
+      assert(height >= 8);
+    }
+  }
 
   inv_transform_1d_avx2(temp, block, shift_2nd, width, 0, skipHeight,
                         col_rng_min, col_rng_max, tx_type_col, tx_high_index);
@@ -3025,50 +3106,62 @@ void inv_txfm_avx2(const tran_low_t *input, uint16_t *dest, int stride,
     height = tx_size_high[tx_size];
   }
 
-  // Load clamp boundaries into SIMD registers
-  __m256i vpixmin = _mm256_setzero_si256();
-  __m256i vpixmax = _mm256_set1_epi32((1 << txfm_param->bd) - 1);
-  if ((width & 7) == 0) {
+  // Residuals in block[] are clamped to [-(1 << bd), (1 << bd) - 1] and
+  // dest[] is in [0, (1 << bd) - 1], so their sum fits in signed int16_t.
+  if ((width & 15) == 0) {
+    const __m256i vpixmin16 = _mm256_setzero_si256();
+    const __m256i vpixmax16 =
+        _mm256_set1_epi16((int16_t)((1 << txfm_param->bd) - 1));
     for (int y = 0; y < height; y++) {
-      int row_offset = y * stride;
-      for (int x = 0; x < width; x += 8) {
-        __m256i vdest = _mm256_cvtepu16_epi32(
-            _mm_loadu_si128((__m128i *)&dest[row_offset + x]));
-        __m256i vblock = _mm256_loadu_si256((__m256i *)&block[y * width + x]);
-        __m256i vsum = _mm256_add_epi32(vdest, vblock);
-        __m256i vclamped =
-            _mm256_min_epi32(_mm256_max_epi32(vsum, vpixmin), vpixmax);
-        __m256i vresult = _mm256_permute4x64_epi64(
-            _mm256_packus_epi32(vclamped, vclamped), 0xd8);
-        _mm_storeu_si128((__m128i *)&dest[row_offset + x],
-                         _mm256_castsi256_si128(vresult));
+      uint16_t *row_dst = dest + y * stride;
+      const int *row_blk = block + y * width;
+      for (int x = 0; x < width; x += 16) {
+        const __m256i b0 = _mm256_loadu_si256((const __m256i *)(row_blk + x));
+        const __m256i b1 =
+            _mm256_loadu_si256((const __m256i *)(row_blk + x + 8));
+        const __m256i b16 =
+            _mm256_permute4x64_epi64(_mm256_packs_epi32(b0, b1), 0xD8);
+        const __m256i d16 = _mm256_loadu_si256((const __m256i *)(row_dst + x));
+        const __m256i sum16 = _mm256_add_epi16(d16, b16);
+        const __m256i clamped =
+            _mm256_min_epi16(_mm256_max_epi16(sum16, vpixmin16), vpixmax16);
+        _mm256_storeu_si256((__m256i *)(row_dst + x), clamped);
       }
     }
+  } else if ((width & 7) == 0) {
+    const __m128i vpixmin16 = _mm_setzero_si128();
+    const __m128i vpixmax16 =
+        _mm_set1_epi16((int16_t)((1 << txfm_param->bd) - 1));
+    for (int y = 0; y < height; y++) {
+      uint16_t *row_dst = dest + y * stride;
+      const int *row_blk = block + y * width;
+      const __m256i b = _mm256_loadu_si256((const __m256i *)row_blk);
+      const __m128i b16 = _mm_packs_epi32(_mm256_castsi256_si128(b),
+                                          _mm256_extracti128_si256(b, 1));
+      const __m128i d16 = _mm_loadu_si128((const __m128i *)row_dst);
+      const __m128i sum16 = _mm_add_epi16(d16, b16);
+      const __m128i clamped =
+          _mm_min_epi16(_mm_max_epi16(sum16, vpixmin16), vpixmax16);
+      _mm_storeu_si128((__m128i *)row_dst, clamped);
+    }
   } else {
+    const __m128i vpixmin16 = _mm_setzero_si128();
+    const __m128i vpixmax16 =
+        _mm_set1_epi16((int16_t)((1 << txfm_param->bd) - 1));
     for (int y = 0; y < height; y += 2) {
-      int row_offset = y * stride;
-      for (int x = 0; x < width; x += 4) {
-        __m128i vdest0 =
-            _mm_cvtepu16_epi32(_mm_loadu_si64(&dest[row_offset + x]));
-        __m128i vdest1 =
-            _mm_cvtepu16_epi32(_mm_loadu_si64(&dest[row_offset + stride + x]));
-        __m256i vdest = _mm256_set_m128i(vdest1, vdest0);
-        __m256i vblock = _mm256_loadu_si256((__m256i *)&block[y * width + x]);
-        __m256i vsum = _mm256_add_epi32(vdest, vblock);
-        __m256i vclamped =
-            _mm256_min_epi32(_mm256_max_epi32(vsum, vpixmin), vpixmax);
-        __m256i vresult = _mm256_packus_epi32(vclamped, vclamped);
-        __m128i vresult_lo = _mm256_extracti128_si256(vresult, 0);
-        __m128i vresult_hi = _mm256_extracti128_si256(vresult, 1);
-#if ARCH_X86_64
-        *((int64_t *)&dest[row_offset + x]) = _mm_extract_epi64(vresult_lo, 0);
-        *((int64_t *)&dest[row_offset + stride + x]) =
-            _mm_extract_epi64(vresult_hi, 0);
-#else
-        xx_storel_64(&dest[row_offset + x], vresult_lo);
-        xx_storel_64(&dest[row_offset + stride + x], vresult_hi);
-#endif
-      }
+      uint16_t *r0 = dest + y * stride;
+      uint16_t *r1 = r0 + stride;
+      const __m256i b = _mm256_loadu_si256((const __m256i *)(block + y * 4));
+      const __m128i b16 = _mm_packs_epi32(_mm256_castsi256_si128(b),
+                                          _mm256_extracti128_si256(b, 1));
+      const __m128i d16 =
+          _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i *)r0),
+                             _mm_loadl_epi64((const __m128i *)r1));
+      const __m128i sum16 = _mm_add_epi16(d16, b16);
+      const __m128i clamped =
+          _mm_min_epi16(_mm_max_epi16(sum16, vpixmin16), vpixmax16);
+      _mm_storel_epi64((__m128i *)r0, clamped);
+      _mm_storel_epi64((__m128i *)r1, _mm_srli_si128(clamped, 8));
     }
   }
 }

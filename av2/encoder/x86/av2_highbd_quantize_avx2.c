@@ -169,26 +169,36 @@ static AVM_FORCE_INLINE void quantize_fp(
   n_coeffs -= 8;
   update_qp(qp);
 
-  // Most AC coefficients quantize to zero: test 16 of them at a time.
-  const __m256i all_ones = _mm256_set1_epi32(-1);
+  // Most AC coefficients quantize to zero: precompute scalar AC zero threshold
+  // and test 16 AC coefficients at a time with a single max + cmpgt + testz.
+  const int shift_dz = 1 + log_scale + QUANT_TABLE_BITS;
+  const int dequant_ac = dequant_ptr[1];
+  const int thresh_ac =
+      use_deadzone_boost
+          ? (int)(((int64_t)10 * dequant_ac + (9 << shift_dz) - 1) /
+                  (9 << shift_dz))
+          : ((dequant_ac + (1 << shift_dz) - 1) >> shift_dz);
+  const __m256i v_thresh = _mm256_set1_epi32(thresh_ac);
+  const __m256i v_thresh_m1 = _mm256_set1_epi32(thresh_ac - 1);
+  const __m256i zero = _mm256_setzero_si256();
+
   for (; n_coeffs >= 16; n_coeffs -= 16) {
     const __m256i coeff0 = _mm256_loadu_si256((const __m256i *)coeff_ptr);
     const __m256i coeff1 = _mm256_loadu_si256((const __m256i *)(coeff_ptr + 8));
     const __m256i abs0 = _mm256_abs_epi32(coeff0);
     const __m256i abs1 = _mm256_abs_epi32(coeff1);
-    const __m256i mask0 = zero_mask(qp, abs0, log_scale, use_deadzone_boost);
-    const __m256i mask1 = zero_mask(qp, abs1, log_scale, use_deadzone_boost);
-    if (_mm256_testc_si256(_mm256_and_si256(mask0, mask1), all_ones)) {
-      const __m256i zero = _mm256_setzero_si256();
+    const __m256i nz =
+        _mm256_cmpgt_epi32(_mm256_max_epi32(abs0, abs1), v_thresh_m1);
+    if (LIKELY(_mm256_testz_si256(nz, nz))) {
       _mm256_storeu_si256((__m256i *)qcoeff_ptr, zero);
       _mm256_storeu_si256((__m256i *)(qcoeff_ptr + 8), zero);
       _mm256_storeu_si256((__m256i *)dqcoeff_ptr, zero);
       _mm256_storeu_si256((__m256i *)(dqcoeff_ptr + 8), zero);
     } else {
-      quantize(qp, coeff0, abs0, mask0, iscan, log_scale, qcoeff_ptr,
-               dqcoeff_ptr, &eob);
-      quantize(qp, coeff1, abs1, mask1, iscan + 8, log_scale, qcoeff_ptr + 8,
-               dqcoeff_ptr + 8, &eob);
+      quantize(qp, coeff0, abs0, _mm256_cmpgt_epi32(v_thresh, abs0), iscan,
+               log_scale, qcoeff_ptr, dqcoeff_ptr, &eob);
+      quantize(qp, coeff1, abs1, _mm256_cmpgt_epi32(v_thresh, abs1), iscan + 8,
+               log_scale, qcoeff_ptr + 8, dqcoeff_ptr + 8, &eob);
     }
     coeff_ptr += 16;
     qcoeff_ptr += 16;
@@ -196,8 +206,10 @@ static AVM_FORCE_INLINE void quantize_fp(
     iscan += 16;
   }
   if (n_coeffs > 0) {
-    quantize_8(qp, coeff_ptr, iscan, log_scale, qcoeff_ptr, dqcoeff_ptr, &eob,
-               use_deadzone_boost);
+    const __m256i coeff0 = _mm256_loadu_si256((const __m256i *)coeff_ptr);
+    const __m256i abs0 = _mm256_abs_epi32(coeff0);
+    quantize(qp, coeff0, abs0, _mm256_cmpgt_epi32(v_thresh, abs0), iscan,
+             log_scale, qcoeff_ptr, dqcoeff_ptr, &eob);
   }
   *eob_ptr = get_max_eob(eob);
 }

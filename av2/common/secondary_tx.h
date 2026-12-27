@@ -169,6 +169,11 @@ static const int16_t stx_scan_orders_4x4[TX_SIZES][IST_4x4_WIDTH] = {
 // Number of distinct IST input buffer slots; values in coeff8x8_mapping_idx
 // are always in [0, IST_INPUT_BUF_SLOTS - 1].
 #define IST_INPUT_BUF_SLOTS 3
+// Slot index in ist_buf_filled[] tracking whether coeff[] has already been
+// zeroed once for the current (primary_tx_type, tx_size) IST candidate loop,
+// and total number of state slots required by callers passing ist_buf_filled.
+#define IST_COEFF_ZEROED_SLOT IST_INPUT_BUF_SLOTS
+#define IST_BUF_STATE_SLOTS (IST_INPUT_BUF_SLOTS + 1)
 
 // Flattened [IST_8x8_SET_SIZE * (STX_TYPES - 1)]: index = set * (STX_TYPES - 1)
 // + (stx_type - 1). Maps each (set, stx_type) pair to one of the
