@@ -128,6 +128,17 @@ static const int8_t kLevPrevShuf[32] = { 0,  4,  -1, -1, 8,  12, -1, -1,
                                          1,  5,  -1, -1, 9,  13, -1, -1,
                                          -1, -1, 8,  12, -1, -1, 0,  4,
                                          -1, -1, 9,  13, -1, -1, 1,  5 };
+// Same for q1 where absLevel is 0/1 (byte 0) and prevId is in byte 3 directly.
+static const int8_t kLevPrevShufQ1[32] = { 0,  4,  -1, -1, 8,  12, -1, -1,
+                                           3,  7,  -1, -1, 11, 15, -1, -1,
+                                           -1, -1, 8,  12, -1, -1, 0,  4,
+                                           -1, -1, 11, 15, -1, -1, 3,  7 };
+
+// Next-state lane permutation for s->orig after pair selection.
+// Selected pairs are {ra0, rb0, ra1, rb1 | ra2, rb2, ra3, rb3};
+// lane order {0,1,4,5, 6,7,2,3} takes {ra0, ra3, rb0, rb3 | ra1, ra2, rb1,
+// rb2}.
+static const int32_t kOrigNextPerm[8] = { 0, 6, 1, 7, 2, 4, 3, 5 };
 
 // Returns the low-range table index of the general path (qidx >= 1) and sets
 // *mid_idx to the mid-range table index, or to -1 when no mid range is coded.
@@ -140,6 +151,14 @@ static INLINE int tcq_range_idx(int lf, int qidx, int *mid_idx) {
 // _mm256_shuffle_ps() of two vectors of 4 entries yields the entries
 // { 0, 1, 4, 5, 2, 3, 6, 7 }; permuting by the same order restores 0 to 7.
 static const int32_t kShufOrder[8] = { 0, 1, 4, 5, 2, 3, 6, 7 };
+
+// Rate cost of the 64-bit lanes of rate, with rdmult zero-extended to 64 bits.
+static AVM_FORCE_INLINE __m256i tcq_rate_cost(__m256i rate, __m256i rdmult) {
+  const __m256i round = _mm256_set1_epi64x(1 << (AV2_PROB_COST_SHIFT - 1));
+  return _mm256_srli_epi64(
+      _mm256_add_epi64(_mm256_mul_epu32(rate, rdmult), round),
+      AV2_PROB_COST_SHIFT);
+}
 
 // Build the per-diagonal tables from the zero costs and the qIdx = 1 entries
 // of the base cost table (8 contexts starting at the diagonal offset).
@@ -171,12 +190,17 @@ static AVM_FORCE_INLINE void tcq_diag_tables(__m256i z0, __m256i z1,
   t->neg_z = _mm256_permutevar8x32_epi32(t->lz, zero);
 }
 
-// Rate cost of the 64-bit lanes of rate, with rdmult zero-extended to 64 bits.
-static AVM_FORCE_INLINE __m256i tcq_rate_cost(__m256i rate, __m256i rdmult) {
-  const __m256i round = _mm256_set1_epi64x(1 << (AV2_PROB_COST_SHIFT - 1));
-  return _mm256_srli_epi64(
-      _mm256_add_epi64(_mm256_mul_epu32(rate, rdmult), round),
-      AV2_PROB_COST_SHIFT);
+// Select pair winners' origins in parallel with RD/info select.
+static AVM_FORCE_INLINE __m256i tcq_select_orig(__m256i orig, __m256i use_odd_a,
+                                                __m256i use_odd_b) {
+  const __m256i swapped = _mm256_shuffle_epi32(orig, 0xB1);
+  const __m256i mask = _mm256_blend_epi32(use_odd_a, use_odd_b, 0xAA);
+  return _mm256_blendv_epi8(orig, swapped, mask);
+}
+
+static AVM_FORCE_INLINE __m256i tcq_permute_orig(__m256i sel) {
+  return _mm256_permutevar8x32_epi32(
+      sel, _mm256_loadu_si256((const __m256i *)kOrigNextPerm));
 }
 
 // Distortion change (vs. zero) << RDDIV_BITS of quantization indices qc
@@ -576,15 +600,14 @@ static AVM_FORCE_INLINE void tcq_load_regs(const tcq_node_t *prev,
       orig, _mm256_loadu_si256((const __m256i *)kLaneState));
 }
 
-static AVM_FORCE_INLINE void tcq_store_orig(const TcqRegs *s,
-                                            tcq_ctx_t *tcq_ctx) {
+// Pack s->orig (lane order 32b) to 8 bytes in state order directly in XMM.
+static AVM_FORCE_INLINE __m128i tcq_pack_orig_st(const TcqRegs *s) {
   const __m256i orig = _mm256_permutevar8x32_epi32(
       s->orig, _mm256_loadu_si256((const __m256i *)kStateLane));
   const __m256i w = _mm256_packs_epi32(orig, orig);
   const __m256i b = _mm256_packs_epi16(w, w);
-  const __m128i st = _mm_unpacklo_epi32(_mm256_castsi256_si128(b),
-                                        _mm256_extracti128_si256(b, 1));
-  _mm_storel_epi64((__m128i *)tcq_ctx->orig_st, st);
+  return _mm_unpacklo_epi32(_mm256_castsi256_si128(b),
+                            _mm256_extracti128_si256(b, 1));
 }
 
 static AVM_FORCE_INLINE void tcq_store_nodes(const TcqRegs *s,
@@ -603,17 +626,9 @@ static AVM_FORCE_INLINE void tcq_store_nodes(const TcqRegs *s,
   _mm_storeu_si128((__m128i *)&decision[3], _mm256_extracti128_si256(n53, 1));
 }
 
-// Origins via the new prevIds, plus lev_new / prev_st.
-// hi: absLevel | prevId << 24, lane order, after try_eob.
-static AVM_FORCE_INLINE void tcq_update_orig(TcqRegs *s, __m256i hi,
-                                             uint8_t *lev_new,
-                                             int8_t *prev_st) {
-  const __m256i prev = _mm256_srai_epi32(hi, 24);
-  const __m256i orig_by_state = _mm256_permutevar8x32_epi32(
-      s->orig, _mm256_loadu_si256((const __m256i *)kStateLane));
-  const __m256i orig = _mm256_permutevar8x32_epi32(orig_by_state, prev);
-  s->orig = _mm256_blendv_epi8(orig, prev, prev);
-
+// Store lev_new and prev_st in state order (off the critical path).
+static AVM_FORCE_INLINE void tcq_store_lev_prev(__m256i hi, uint8_t *lev_new,
+                                                int8_t *prev_st) {
   __m256i lev =
       _mm256_min_epi32(_mm256_and_si256(hi, _mm256_set1_epi32(0xFFFFFF)),
                        _mm256_set1_epi32(MAX_VAL_BR_CTX));
@@ -623,6 +638,17 @@ static AVM_FORCE_INLINE void tcq_update_orig(TcqRegs *s, __m256i hi,
                             _mm256_loadu_si256((const __m256i *)kLevPrevShuf));
   const __m128i lp = _mm_or_si128(_mm256_castsi256_si128(lev),
                                   _mm256_extracti128_si256(lev, 1));
+  _mm_storel_epi64((__m128i *)lev_new, lp);
+  _mm_storeh_pi((__m64 *)prev_st, _mm_castsi128_ps(lp));
+}
+
+// Fast lev_new / prev_st store for q1 where absLevel is 0/1 (no clamp needed).
+static AVM_FORCE_INLINE void tcq_store_lev_prev_q1(__m256i hi, uint8_t *lev_new,
+                                                   int8_t *prev_st) {
+  const __m256i sh = _mm256_shuffle_epi8(
+      hi, _mm256_loadu_si256((const __m256i *)kLevPrevShufQ1));
+  const __m128i lp =
+      _mm_or_si128(_mm256_castsi256_si128(sh), _mm256_extracti128_si256(sh, 1));
   _mm_storel_epi64((__m128i *)lev_new, lp);
   _mm_storeh_pi((__m64 *)prev_st, _mm_castsi128_ps(lp));
 }
@@ -743,6 +769,105 @@ static INLINE __m128i map_state(__m128i state, __m128i prev_st) {
   return map_st;
 }
 
+static const uint8_t kNbrConst[4][16] = {
+  { 0, 0, 0, 0, 0, 0, 0, 0, 8, 8, 8, 8, 8, 8, 8, 8 },
+  { 0, 0, 0, 0, 0, 0, 0, 0, 8, 8, 8, 8, 8, 8, 8, 8 },
+  { 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7 },
+  { 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7 },
+};
+
+// Inlined neighbor diagonal update taking orig_st directly in an XMM register
+// to avoid function call and store-to-load forwarding overhead.
+static AVM_FORCE_INLINE void tcq_update_nbr_diagonal_inline(
+    struct tcq_ctx_t *tcq_ctx, __m128i orig_st_128, int row, int col, int bwl,
+    int write_orig_st) {
+  const int diag = row + col;
+  const int idx_start = col;
+  const int idx_end = AVMMIN(diag + 1, 1 << bwl);
+  const __m256i zero = _mm256_setzero_si256();
+
+  __m256i orig_st = _mm256_castsi128_si256(orig_st_128);
+  orig_st = _mm256_permute4x64_epi64(orig_st, 0);
+  const __m256i mask8 = _mm256_lddqu_si256((const __m256i *)kNbrConst[0]);
+  orig_st = _mm256_or_si256(orig_st, mask8);
+
+  static const int8_t max_tbl[4] = { 0, 8, 6, 4 };
+  const int max1 = diag < 5 ? 5 : 3;
+  const int max2 = diag < 6 ? 5 : 3;
+  const int base_max = max_tbl[AVMMIN(diag, 3)];
+  const int idx0 = AVMMAX(idx_start - 2, 0);
+  const __m128i state_id = _mm_lddqu_si128((const __m128i *)kNbrConst[2]);
+  if (write_orig_st) _mm_storeu_si64(&tcq_ctx->orig_st, state_id);
+  const __m128i state0 = state_id;
+  __m128i lev01 = _mm_lddqu_si128((const __m128i *)&tcq_ctx->lev_new[idx0]);
+  const __m128i prev_st0 = _mm_loadu_si64(tcq_ctx->prev_st[idx0]);
+  const __m128i prev_st1 = _mm_loadu_si64(tcq_ctx->prev_st[idx0 + 1]);
+  const __m128i state1 = map_state(prev_st0, state0);
+  __m128i state2 = map_state(prev_st1, state1);
+  __m128i state01 = _mm_unpacklo_epi64(state0, state1);
+  state01 = _mm_or_si128(state01, _mm256_castsi256_si128(mask8));
+  lev01 = _mm_shuffle_epi8(lev01, state01);
+  __m256i lev__01 = _mm256_set_m128i(lev01, lev01);
+
+  const __m256i lev_max1 = _mm256_set1_epi8(max1);
+  const __m256i base_ctx_max = _mm256_set1_epi8(base_max);
+  const __m256i mid_ctx_max = _mm256_set1_epi8(6);
+  const __m256i lev_max2 = _mm256_set1_epi8(max2);
+
+  for (int i = idx0; i < idx_end; i += 4) {
+    const __m128i prev_st2 = _mm_loadu_si64(tcq_ctx->prev_st[i + 2]);
+    const __m128i prev_st3 = _mm_loadu_si64(tcq_ctx->prev_st[i + 3]);
+    const __m128i prev_st4 = _mm_loadu_si64(tcq_ctx->prev_st[i + 4]);
+    const __m128i map3 = map_state(prev_st3, prev_st2);
+    const __m128i map4 = map_state(prev_st4, map3);
+    const __m128i state3 = map_state(prev_st2, state2);
+    const __m128i state4 = map_state(map3, state2);
+    const __m128i state5 = map_state(map4, state2);
+    const __m128i state23 = _mm_unpacklo_epi64(state2, state3);
+    const __m128i state45 = _mm_unpacklo_epi64(state4, state5);
+    __m256i state2345 = _mm256_set_m128i(state45, state23);
+    __m256i lev2345 =
+        _mm256_lddqu_si256((const __m256i *)&tcq_ctx->lev_new[i + 2]);
+    state2345 = _mm256_or_si256(state2345, mask8);
+    lev2345 = _mm256_shuffle_epi8(lev2345, state2345);
+    const __m256i lev0123 = _mm256_permute2x128_si256(lev__01, lev2345, 0x21);
+    const __m256i lev1234 = _mm256_alignr_epi8(lev2345, lev0123, 8);
+
+    __m256i base = _mm256_lddqu_si256((const __m256i *)tcq_ctx->mag_base[i]);
+    __m256i mid = _mm256_lddqu_si256((const __m256i *)tcq_ctx->mag_mid[i]);
+    base = _mm256_shuffle_epi8(base, orig_st);
+    mid = _mm256_shuffle_epi8(mid, orig_st);
+    const __m256i lev0123_max1 = _mm256_min_epu8(lev0123, lev_max1);
+    const __m256i lev1234_max1 = _mm256_min_epu8(lev1234, lev_max1);
+    const __m256i base_sum2 = _mm256_adds_epu8(lev0123_max1, lev1234_max1);
+    base = _mm256_adds_epu8(base, base_sum2);
+    base = _mm256_avg_epu8(base, zero);
+    base = _mm256_min_epu8(base, base_ctx_max);
+    const __m256i mid_sum2 = _mm256_adds_epu8(lev0123, lev1234);
+    mid = _mm256_adds_epu8(mid, mid_sum2);
+    mid = _mm256_avg_epu8(mid, zero);
+    mid = _mm256_min_epu8(mid, mid_ctx_max);
+    mid = _mm256_slli_epi16(mid, 4);
+    const __m256i ctx = _mm256_or_si256(base, mid);
+    _mm256_storeu_si256((__m256i *)tcq_ctx->ctx[i], ctx);
+
+    const __m256i lev0123_max2 = _mm256_min_epu8(lev0123, lev_max2);
+    const __m256i lev1234_max2 = _mm256_min_epu8(lev1234, lev_max2);
+    const __m256i lev2345_max2 = _mm256_min_epu8(lev2345, lev_max2);
+    __m256i base_sum3 = _mm256_adds_epu8(lev0123_max2, lev1234_max2);
+    base_sum3 = _mm256_adds_epu8(base_sum3, lev2345_max2);
+    _mm256_storeu_si256((__m256i *)tcq_ctx->mag_base[i], base_sum3);
+    _mm256_storeu_si256((__m256i *)tcq_ctx->mag_mid[i], lev1234);
+
+    if (i + 4 < idx_end) {
+      const __m128i prev_st5 = _mm_loadu_si64(tcq_ctx->prev_st[i + 5]);
+      const __m128i map5 = map_state(prev_st5, map4);
+      lev__01 = lev2345;
+      state2 = map_state(map5, state2);
+    }
+  }
+}
+
 // -----------------------------------------------------------------------------
 // DC position (scan_pos 0): the per-position steps of the C loop in AVX2,
 // specialized for the DC coefficient of a 2D luma block.
@@ -835,17 +960,17 @@ tcq_dc_rate_zero(const LV_MAP_COEFF_COST *txb_costs, int base_diag_ctx,
   return _mm256_add_epi8(base_ctx, _mm256_set1_epi8(base_diag_ctx));
 }
 
-// Base rates of the 8 states.
-static AVM_FORCE_INLINE void tcq_dc_rate_base(
-    const uint16_t (*cost_low)[TCQ_CTXS][2], __m256i base_ctx, __m128i add,
-    tcq_rate_t *rd) {
+// Base rates of the 8 states (reads base_ctx bytes directly without XMM->GPR
+// extract stalls).
+static AVM_FORCE_INLINE void tcq_dc_rate_base_ctx(
+    const uint16_t (*cost_low)[TCQ_CTXS][2], const uint8_t *coef,
+    int base_diag_ctx, __m128i add, tcq_rate_t *rd) {
   const __m128i zero = _mm_setzero_si128();
   for (int i = 0; i < (TCQ_N_STATES >> 2); i++) {
-    const int ctx0 = _mm256_extract_epi8(base_ctx, 0);
-    const int ctx1 = _mm256_extract_epi8(base_ctx, 1);
-    const int ctx2 = _mm256_extract_epi8(base_ctx, 2);
-    const int ctx3 = _mm256_extract_epi8(base_ctx, 3);
-    base_ctx = _mm256_bsrli_epi128(base_ctx, 4);
+    const int ctx0 = base_diag_ctx + (coef[4 * i + 0] & 15);
+    const int ctx1 = base_diag_ctx + (coef[4 * i + 1] & 15);
+    const int ctx2 = base_diag_ctx + (coef[4 * i + 2] & 15);
+    const int ctx3 = base_diag_ctx + (coef[4 * i + 3] & 15);
     const __m128i rate_01 = _mm_loadu_si64(&cost_low[ctx0][0]);
     const __m128i rate_23 = _mm_loadu_si64(&cost_low[ctx1][0]);
     const __m128i rate_45 = _mm_loadu_si64(&cost_low[ctx2][1]);
@@ -896,26 +1021,37 @@ static AVM_FORCE_INLINE void tcq_dc_rate(const tcq_param_t *p,
   const tran_low_t *absLevel = pq->absLevel;
   // Loaded once: the stores to rd->rate below may alias the cost tables.
   const int sign_cost = tcq_dc_sign_cost(p, coeff_sign);
-  const __m256i base_ctx =
-      tcq_dc_rate_zero(txb_costs, get_base_diag_ctx(diag_ctx), coeff_ctx, rd);
+  const int bd = get_base_diag_ctx(diag_ctx);
+  tcq_dc_rate_zero(txb_costs, bd, coeff_ctx, rd);
   const int idx = AVMMIN(pq->qIdx - 1, 8);
-  const __m128i zero = _mm_setzero_si128();
-  tcq_dc_rate_base(txb_costs->base_lf_cost_low_tbl[idx], base_ctx, zero, rd);
-  tcq_dc_rate_eob(txb_costs, idx, coeff_ctx->coef_eob, eob_rate, zero, rd);
-  // The per-state sign and mid range costs are added in scalar code.
-  for (int i = 0; i < TCQ_N_STATES; i++) {
-    const int a0 = i & 2 ? 1 : 0;
-    const int mid_ctx = coeff_ctx->coef[i] >> 4;
-    rd->rate[2 * i] +=
-        tcq_dc_mid_cost(absLevel[a0], sign_cost, mid_ctx, txb_costs);
-    rd->rate[2 * i + 1] +=
-        tcq_dc_mid_cost(absLevel[a0 + 2], sign_cost, mid_ctx, txb_costs);
+  const __m128i v_sign = _mm_set1_epi32(sign_cost);
+  tcq_dc_rate_base_ctx(txb_costs->base_lf_cost_low_tbl[idx], coeff_ctx->coef,
+                       bd, v_sign, rd);
+  tcq_dc_rate_eob(txb_costs, idx, coeff_ctx->coef_eob, eob_rate, v_sign, rd);
+  // Mid-range cost only applies when absLevel > LF_NUM_BASE_LEVELS (qIdx >= 6).
+  if (UNLIKELY(pq->qIdx >= kTcqRange[1].mid_start)) {
+    for (int i = 0; i < TCQ_N_STATES; i++) {
+      const int a0 = i & 2 ? 1 : 0;
+      const int mid_ctx = coeff_ctx->coef[i] >> 4;
+      if (absLevel[a0] > LF_NUM_BASE_LEVELS) {
+        rd->rate[2 * i] +=
+            get_br_lf_cost_tcq(absLevel[a0], txb_costs->lps_lf_cost[mid_ctx]);
+      }
+      if (absLevel[a0 + 2] > LF_NUM_BASE_LEVELS) {
+        rd->rate[2 * i + 1] += get_br_lf_cost_tcq(
+            absLevel[a0 + 2], txb_costs->lps_lf_cost[mid_ctx]);
+      }
+    }
+    const int br_ctx_eob = get_br_ctx_lf_eob(0, TX_CLASS_2D);
+    if (absLevel[0] > LF_NUM_BASE_LEVELS) {
+      rd->rate_eob[0] +=
+          get_br_lf_cost_tcq(absLevel[0], txb_costs->lps_lf_cost[br_ctx_eob]);
+    }
+    if (absLevel[2] > LF_NUM_BASE_LEVELS) {
+      rd->rate_eob[1] +=
+          get_br_lf_cost_tcq(absLevel[2], txb_costs->lps_lf_cost[br_ctx_eob]);
+    }
   }
-  const int br_ctx_eob = get_br_ctx_lf_eob(0, TX_CLASS_2D);
-  rd->rate_eob[0] +=
-      tcq_dc_mid_cost(absLevel[0], sign_cost, br_ctx_eob, txb_costs);
-  rd->rate_eob[1] +=
-      tcq_dc_mid_cost(absLevel[2], sign_cost, br_ctx_eob, txb_costs);
 }
 
 // av2_get_rate_dist_lf_luma_q1_c() of the DC coefficient (orig_qIdx < 2).
@@ -924,11 +1060,12 @@ static AVM_FORCE_INLINE void tcq_dc_rate_q1(const tcq_param_t *p,
                                             int diag_ctx, int eob_rate,
                                             int coeff_sign, tcq_rate_t *rd) {
   const LV_MAP_COEFF_COST *txb_costs = p->txb_costs;
-  const __m256i base_ctx =
-      tcq_dc_rate_zero(txb_costs, get_base_diag_ctx(diag_ctx), coeff_ctx, rd);
+  const int bd = get_base_diag_ctx(diag_ctx);
+  tcq_dc_rate_zero(txb_costs, bd, coeff_ctx, rd);
   // Level 1 has no mid range, so every state adds the same sign cost.
   const __m128i dc_cost = _mm_set1_epi32(tcq_dc_sign_cost(p, coeff_sign));
-  tcq_dc_rate_base(txb_costs->base_lf_cost_low_tbl[0], base_ctx, dc_cost, rd);
+  tcq_dc_rate_base_ctx(txb_costs->base_lf_cost_low_tbl[0], coeff_ctx->coef, bd,
+                       dc_cost, rd);
   tcq_dc_rate_eob(txb_costs, 0, coeff_ctx->coef_eob, eob_rate, dc_cost, rd);
 }
 
@@ -1164,16 +1301,17 @@ static AVM_FORCE_INLINE void tcq_dc_update_states(const tcq_node_t *decision,
                   map_state(_mm_loadu_si64(tcq_ctx->orig_st), prev_st));
 }
 
-static INLINE void tcq_dc_position(const tcq_param_t *p, tcq_ctx_t *tcq_ctx,
-                                   tcq_node_t *trellis) {
+static INLINE void tcq_dc_position_impl(const tcq_param_t *p,
+                                        tcq_ctx_t *tcq_ctx,
+                                        const tcq_node_t *prev_decision,
+                                        tcq_node_t *decision,
+                                        int update_states) {
   const int log_scale = p->log_scale;
   const int try_eob = p->sharpness == 0;
   const tran_low_t *tcoeff = p->tcoeff;
   const int shift = 16 - log_scale + QUANT_FP_BITS;
   const int dc_coeff_sign = tcoeff[0] < 0;
   const int diag_ctx = get_diag_ctx(1, 0, 0, p->bwl);
-  tcq_node_t *decision = trellis;
-  const tcq_node_t *prev_decision = &decision[TCQ_N_STATES];
   prequant_t pq_data;
   const int temp_dqv = get_dqv(p->dequant, p->scan[0], p->iqmatrix);
   pq_data.orig_qIdx =
@@ -1198,18 +1336,25 @@ static INLINE void tcq_dc_position(const tcq_param_t *p, tcq_ctx_t *tcq_ctx,
                 &rd);
     tcq_dc_decide(prev_decision, &rd, &pq_data, try_eob, p->rdmult, decision);
   }
-  tcq_dc_update_states(decision, tcq_ctx);
+  if (update_states) tcq_dc_update_states(decision, tcq_ctx);
 }
 
 // full[k]: general-path inputs of scan_hi - k (qidx > 0 only).
-static AVM_FORCE_INLINE void tcq_prepare_diagonal(const tcq_param_t *p,
-                                                  const TcqSegPos *d,
-                                                  int seg_lo, int scan_hi,
-                                                  int scan_lo, int lf,
-                                                  TcqFullPos *full) {
+static AVM_FORCE_INLINE int tcq_prepare_diagonal(const tcq_param_t *p,
+                                                 const TcqSegPos *d, int seg_lo,
+                                                 int scan_hi, int scan_lo,
+                                                 int lf, TcqFullPos *full) {
   assert(scan_hi - scan_lo < MAX_DIAG);
   assert(scan_lo >= seg_lo && scan_hi - seg_lo < TCQ_PREP_SEG);
   const int32_t *seg_qidx = &d->qidx[scan_lo - seg_lo];
+  int any_full = 0;
+  for (int scan_pos = scan_hi; scan_pos >= scan_lo; --scan_pos) {
+    if (seg_qidx[scan_pos - scan_lo] != 0) {
+      any_full = 1;
+      break;
+    }
+  }
+  if (!any_full) return 0;
   TcqFullConsts fc;
   tcq_full_consts(p, &fc);
   for (int k = 0, scan_pos = scan_hi; scan_pos >= scan_lo; --scan_pos, ++k) {
@@ -1217,6 +1362,7 @@ static AVM_FORCE_INLINE void tcq_prepare_diagonal(const tcq_param_t *p,
     if (qidx == 0) continue;
     tcq_prepare_full(&fc, d, scan_pos - seg_lo, scan_pos, lf, qidx, &full[k]);
   }
+  return 1;
 }
 
 // General-path low table; *mid: mid table, NULL below the mid range.
@@ -1238,12 +1384,13 @@ static AVM_FORCE_INLINE const uint16_t *tcq_full_tbl_ptrs(
 static AVM_FORCE_INLINE void tcq_diagonal(
     const tcq_param_t *p, const TcqConsts *c, const TcqSegPos *d,
     const TcqDiagTables *t, int seg_lo, int scan_hi, int scan_lo, int col,
-    int diag_ctx, const int lf, TcqRegs *s, tcq_ctx_t *tcq_ctx,
-    tcq_node_t *trellis);
+    int diag_ctx, const int lf, TcqRegs *s, tcq_ctx_t *tcq_ctx, int compact,
+    uint32_t (*bt)[TCQ_N_STATES], tcq_node_t *trellis);
 
-static AVM_FORCE_INLINE void tcq_trellis_loop(const tcq_param_t *p, int scan_hi,
-                                              tcq_ctx_t *tcq_ctx,
-                                              tcq_node_t *trellis) {
+static AVM_FORCE_INLINE void tcq_trellis_loop_impl(
+    const tcq_param_t *p, int scan_hi, tcq_ctx_t *tcq_ctx, int compact,
+    const tcq_node_t *first_nodes, tcq_node_t *dc_nodes,
+    uint32_t (*bt)[TCQ_N_STATES], tcq_node_t *trellis) {
   assert(p->plane == 0);
   assert(p->tx_class == TX_CLASS_2D);
   assert((p->rdmult >> 32) == 0);
@@ -1255,7 +1402,11 @@ static AVM_FORCE_INLINE void tcq_trellis_loop(const tcq_param_t *p, int scan_hi,
   tcq_init_consts(p->rdmult, &c);
   TcqSegPos d;
   TcqRegs s;
-  tcq_load_regs(&trellis[(scan_hi + 1) << TCQ_N_STATES_LOG], tcq_ctx, &s);
+  tcq_load_regs(
+      compact ? first_nodes : &trellis[(scan_hi + 1) << TCQ_N_STATES_LOG],
+      tcq_ctx, &s);
+
+  const __m256i lane_state = _mm256_loadu_si256((const __m256i *)kLaneState);
 
   int seg_lo = scan_hi + 1;  // no position prepared yet
   TcqDiagTables t;
@@ -1286,18 +1437,171 @@ static AVM_FORCE_INLINE void tcq_trellis_loop(const tcq_param_t *p, int scan_hi,
     // Constant lf: one copy per region.
     if (!lf) {
       tcq_diagonal(p, &c, &d, &t, seg_lo, scan_hi, lo, col, diag_ctx, 0, &s,
-                   tcq_ctx, trellis);
+                   tcq_ctx, compact, bt, trellis);
     } else {
       tcq_diagonal(p, &c, &d, &t, seg_lo, scan_hi, lo, col, diag_ctx, 1, &s,
-                   tcq_ctx, trellis);
+                   tcq_ctx, compact, bt, trellis);
     }
-    tcq_store_orig(&s, tcq_ctx);
-    av2_update_nbr_diagonal_avx2(tcq_ctx, row + inc, col - inc, bwl);
-    s.orig = _mm256_loadu_si256((const __m256i *)kLaneState);
+    const __m128i orig_st = tcq_pack_orig_st(&s);
+    tcq_update_nbr_diagonal_inline(tcq_ctx, orig_st, row + inc, col - inc, bwl,
+                                   /*write_orig_st=*/(lo == 1));
+    s.orig = lane_state;
     scan_hi = lo - 1;
   }
   assert(scan_hi == 0);
-  tcq_dc_position(p, tcq_ctx, trellis);
+  if (compact) {
+    tcq_node_t prev_dc[TCQ_N_STATES];
+    tcq_store_nodes(&s, prev_dc);
+    tcq_dc_position_impl(p, tcq_ctx, prev_dc, dc_nodes, /*update_states=*/0);
+  } else {
+    tcq_dc_position_impl(p, tcq_ctx, &trellis[TCQ_N_STATES], trellis,
+                         /*update_states=*/1);
+  }
+}
+
+static AVM_FORCE_INLINE void tcq_trellis_loop(const tcq_param_t *p, int scan_hi,
+                                              tcq_ctx_t *tcq_ctx,
+                                              tcq_node_t *trellis) {
+  tcq_trellis_loop_impl(p, scan_hi, tcq_ctx, /*compact=*/0, NULL, NULL, NULL,
+                        trellis);
+}
+
+// Compact 32-byte/row trellis loop + early skip + pure-GPR backtrack.
+static AVM_FORCE_INLINE int tcq_quant_compact_st8_impl(
+    const tcq_param_t *p, int first_scan_pos, tcq_ctx_t *tcq_ctx,
+    const tcq_node_t *first_nodes, int non_skip_cost, int64_t rd_cost_skip,
+    tran_low_t *qcoeff, tran_low_t *dqcoeff, int *min_rate, int64_t *min_cost) {
+  const int16_t *const scan = p->scan;
+  const int32_t *const dequant = p->dequant;
+  const qm_val_t *const iqmatrix = p->iqmatrix;
+  const tran_low_t *const tcoeff = p->tcoeff;
+  const int log_scale = p->log_scale;
+
+  DECLARE_ALIGNED(32, uint32_t, bt[MAX_TRELLIS][TCQ_N_STATES]);
+  tcq_node_t dc_nodes_buf[TCQ_N_STATES];
+  const tcq_node_t *dc_nodes;
+
+  if (first_scan_pos > 0) {
+    // Pack first_nodes[0..7] into lane order {0,1,4,5,6,7,2,3} for bt[].
+    for (int lane = 0; lane < TCQ_N_STATES; ++lane) {
+      const int st = kLaneState[lane];
+      uint32_t word;
+      memcpy(&word, (const uint8_t *)&first_nodes[st] + 12, sizeof(word));
+      bt[first_scan_pos][lane] = word;
+    }
+    tcq_trellis_loop_impl(p, first_scan_pos - 1, tcq_ctx, /*compact=*/1,
+                          first_nodes, dc_nodes_buf, bt, NULL);
+    dc_nodes = dc_nodes_buf;
+  } else {
+    dc_nodes = first_nodes;
+  }
+
+  int64_t min_path_cost = INT64_MAX;
+  int trel_min_rate = INT32_MAX;
+  int prev_id = -2;
+  for (int state = 0; state < TCQ_N_STATES; state++) {
+    const tcq_node_t *decision = &dc_nodes[state];
+    if (decision->rdCost < min_path_cost) {
+      prev_id = state;
+      min_path_cost = decision->rdCost;
+      trel_min_rate = decision->rate;
+    }
+  }
+
+  // Since tx_type_cost >= 0 always, if min_path_cost + RDCOST(rdmult,
+  // non_skip_cost, 0) > rd_cost_skip when sharpness == 0, the block is
+  // guaranteed to be skipped: zero coefficients directly without backtracking.
+  if (p->sharpness == 0 &&
+      min_path_cost + (int64_t)RDCOST(p->rdmult, non_skip_cost, 0) >
+          rd_cost_skip) {
+    for (int sp = 0; sp <= first_scan_pos; ++sp) {
+      const int bp = scan[sp];
+      qcoeff[bp] = 0;
+      dqcoeff[bp] = 0;
+    }
+    *min_rate = trel_min_rate;
+    *min_cost = min_path_cost;
+    return 0;
+  }
+
+  const uint64_t round = (uint64_t)1 << (QUANT_TABLE_BITS - 1);
+  const int shift = QUANT_TABLE_BITS + log_scale;
+  int scan_pos = 0;
+  if (!iqmatrix) {
+    // Step 0 (DC): read from dc_nodes[prev_id].
+    if (prev_id >= 0) {
+      const tcq_node_t *dec = &dc_nodes[prev_id];
+      const int abs_level = dec->absLevel;
+      prev_id = dec->prevId;
+      const int blk_pos = scan[0];
+      const int dq = prev_id >= 0 ? tcq_quant(prev_id) : 0;
+      const int nz = -(abs_level != 0);
+      const int qc = (2 * abs_level - dq) & nz;
+      const int dqc =
+          (int)(((uint64_t)(uint32_t)qc * (uint32_t)dequant[0] + round) >>
+                shift);
+      const int sgn = tcoeff[blk_pos] >> 31;
+      qcoeff[blk_pos] = (abs_level ^ sgn) - sgn;
+      dqcoeff[blk_pos] = (dqc ^ sgn) - sgn;
+      scan_pos = 1;
+    }
+    const uint32_t dqv_ac = (uint32_t)dequant[1];
+    for (; prev_id >= 0; ++scan_pos) {
+      const uint32_t info = bt[scan_pos][kStateLane[prev_id]];
+      prev_id = (int32_t)info >> 24;
+      const int abs_level = (int)(info & 0xFFFFFFu);
+      const int blk_pos = scan[scan_pos];
+      const int dq = prev_id >= 0 ? tcq_quant(prev_id) : 0;
+      const int nz = -(abs_level != 0);
+      const int qc = (2 * abs_level - dq) & nz;
+      const int dqc = (int)(((uint64_t)(uint32_t)qc * dqv_ac + round) >> shift);
+      const int sgn = tcoeff[blk_pos] >> 31;
+      qcoeff[blk_pos] = (abs_level ^ sgn) - sgn;
+      dqcoeff[blk_pos] = (dqc ^ sgn) - sgn;
+    }
+  } else {
+    if (prev_id >= 0) {
+      const tcq_node_t *dec = &dc_nodes[prev_id];
+      const int abs_level = dec->absLevel;
+      prev_id = dec->prevId;
+      const int blk_pos = scan[0];
+      const int sign = tcoeff[blk_pos] < 0;
+      qcoeff[blk_pos] = sign ? -abs_level : abs_level;
+      const int dqv = get_dqv(dequant, blk_pos, iqmatrix);
+      const int dq = prev_id >= 0 ? tcq_quant(prev_id) : 0;
+      const int qc = (abs_level == 0) ? 0 : (2 * abs_level - dq);
+      const int dqc = (tran_low_t)ROUND_POWER_OF_TWO_64((tran_high_t)qc * dqv,
+                                                        QUANT_TABLE_BITS) >>
+                      log_scale;
+      dqcoeff[blk_pos] = sign ? -dqc : dqc;
+      scan_pos = 1;
+    }
+    for (; prev_id >= 0; ++scan_pos) {
+      const uint32_t info = bt[scan_pos][kStateLane[prev_id]];
+      prev_id = (int32_t)info >> 24;
+      const int abs_level = (int)(info & 0xFFFFFFu);
+      const int blk_pos = scan[scan_pos];
+      const int sign = tcoeff[blk_pos] < 0;
+      qcoeff[blk_pos] = sign ? -abs_level : abs_level;
+      const int dqv = get_dqv(dequant, blk_pos, iqmatrix);
+      const int dq = prev_id >= 0 ? tcq_quant(prev_id) : 0;
+      const int qc = (abs_level == 0) ? 0 : (2 * abs_level - dq);
+      const int dqc = (tran_low_t)ROUND_POWER_OF_TWO_64((tran_high_t)qc * dqv,
+                                                        QUANT_TABLE_BITS) >>
+                      log_scale;
+      dqcoeff[blk_pos] = sign ? -dqc : dqc;
+    }
+  }
+  const int eob = scan_pos;
+  for (; scan_pos <= first_scan_pos; ++scan_pos) {
+    const int blk_pos = scan[scan_pos];
+    qcoeff[blk_pos] = 0;
+    dqcoeff[blk_pos] = 0;
+  }
+
+  *min_rate = trel_min_rate;
+  *min_cost = min_path_cost;
+  return eob;
 }
 
 #endif  // AVM_AV2_ENCODER_X86_TRELLIS_QUANT_AVX2_H_

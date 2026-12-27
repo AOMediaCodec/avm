@@ -1445,6 +1445,191 @@ class TcqLoopDiagonalSt8Test
 TEST_P(TcqLoopDiagonalSt8Test, RandomValues) { RunEquivalenceTest(); }
 TEST_P(TcqLoopDiagonalSt8Test, DISABLED_Speed) { RunSpeedTest(); }
 
+typedef int (*TcqQuantCompactSt8Func)(const struct tcq_param_t *p,
+                                      int first_scan_pos,
+                                      struct tcq_ctx_t *tcq_ctx,
+                                      const struct tcq_node_t *first_nodes,
+                                      int non_skip_cost, int64_t rd_cost_skip,
+                                      tran_low_t *qcoeff, tran_low_t *dqcoeff,
+                                      int *min_rate, int64_t *min_cost);
+
+typedef libavm_test::FuncParam<TcqQuantCompactSt8Func>
+    TcqQuantCompactSt8TestFuncs;
+
+class TcqQuantCompactSt8Test
+    : public FunctionEquivalenceTest<TcqQuantCompactSt8Func> {
+ protected:
+  static const int kIterations = 2000;
+
+  void RunEquivalenceTest() {
+    static const TX_SIZE kTxSizes[] = { TX_4X4,   TX_8X8,   TX_16X16, TX_32X32,
+                                        TX_4X8,   TX_8X4,   TX_8X16,  TX_16X8,
+                                        TX_16X32, TX_32X16, TX_4X16,  TX_16X4,
+                                        TX_8X32,  TX_32X8 };
+    const int kNumTxSizes = sizeof(kTxSizes) / sizeof(kTxSizes[0]);
+
+    for (int iter = 0; iter < kIterations && !HasFatalFailure(); ++iter) {
+      const TX_SIZE tx_size = kTxSizes[iter % kNumTxSizes];
+      const int bwl = get_txb_bwl(tx_size);
+      const int height = get_txb_high(tx_size);
+      const int width = 1 << bwl;
+      const int num_coeffs = width * height;
+      const int log_scale = av2_get_tx_scale(tx_size) + 1;
+      const int shift = 16 - log_scale + QUANT_FP_BITS;
+
+      tcq_param_t param;
+      LV_MAP_COEFF_COST txb_costs;
+      tran_low_t tcoeff[MAX_TRELLIS];
+      int32_t tmp_sign[MAX_TRELLIS];
+      int32_t quant[8];
+      int32_t dequant[8];
+      uint16_t block_eob_rate[MAX_TRELLIS];
+      qm_val_t iqmatrix[MAX_TRELLIS];
+
+      const SCAN_ORDER *scan_order = get_scan(tx_size, DCT_DCT);
+      param.plane = 0;
+      param.bwl = bwl;
+      param.txb_height = height;
+      param.tx_size = tx_size;
+      param.tx_class = TX_CLASS_2D;
+      param.sharpness = rng_.Rand8() & 1;
+      param.rdmult = rng_(1 << 16) + 100;
+      param.log_scale = log_scale;
+      param.dc_sign_ctx = rng_.Rand8() % DC_SIGN_CONTEXTS;
+      param.scan = scan_order->scan;
+      param.tmp_sign = tmp_sign;
+      param.qcoeff = NULL;
+      param.tcoeff = tcoeff;
+      param.quant = quant;
+      param.dequant = dequant;
+      param.block_eob_rate = block_eob_rate;
+      param.txb_costs = &txb_costs;
+
+      quant[0] = 1 << shift;
+      quant[1] = 1 << shift;
+      dequant[0] = (1 << QUANT_TABLE_BITS) << (log_scale - 1);
+      dequant[1] = (1 << QUANT_TABLE_BITS) << (log_scale - 1);
+      FillQuantRow8(quant, dequant);
+
+      if (rng_.Rand8() & 1) {
+        for (int i = 0; i < num_coeffs; i++) {
+          iqmatrix[i] = (qm_val_t)(1 + rng_(1 << AVM_QM_BITS));
+        }
+        param.iqmatrix = iqmatrix;
+      } else {
+        param.iqmatrix = NULL;
+      }
+
+      generate_random_cost_tables(&rng_, &txb_costs);
+
+      for (int i = 0; i < num_coeffs; i++) {
+        tcoeff[i] = (tran_low_t)((rng_.Rand16() % 2048) - 1024);
+        tmp_sign[i] = rng_.Rand8() & 1;
+      }
+      for (int i = 0; i < MAX_TRELLIS; i++) {
+        block_eob_rate[i] = rng_(512 * 4);
+      }
+
+      // Exercise first_scan_pos == 0, arbitrary mid-block positions, and full
+      // block.
+      int first_scan_pos;
+      if (iter % 14 == 0) {
+        first_scan_pos = 0;
+      } else if (iter % 3 == 0) {
+        first_scan_pos = num_coeffs - 1;
+      } else {
+        first_scan_pos = 1 + (rng_.Rand16() % (num_coeffs - 1));
+      }
+
+      const int blk_pos = param.scan[first_scan_pos];
+      const int row = blk_pos >> bwl;
+      const int col = blk_pos - (row << bwl);
+
+      tcq_ctx_t tcq_ctx_ref, tcq_ctx_tst;
+      InitTcqCtxDiagonal(&tcq_ctx_ref, blk_pos, bwl);
+
+      tcq_node_t first_nodes[TCQ_N_STATES];
+      static const tcq_node_t def = { INT64_MAX >> 10, 0, -1, -2 };
+      for (int i = 0; i < TCQ_N_STATES; i++) first_nodes[i] = def;
+      first_nodes[0].rdCost = rng_(1 << 20);
+      first_nodes[0].rate = rng_(1 << 16);
+      first_nodes[0].absLevel = rng_.Rand8() % 16;
+      first_nodes[0].prevId = -1;
+      first_nodes[4].rdCost = rng_(1 << 20);
+      first_nodes[4].rate = rng_(1 << 16);
+      first_nodes[4].absLevel = rng_.Rand8() % 16;
+      first_nodes[4].prevId = -1;
+
+      for (int i = 0; i < TCQ_MAX_STATES; i++) {
+        tcq_ctx_ref.orig_st[i] = i;
+        tcq_ctx_ref.prev_st[col][i] = -1;
+        tcq_ctx_ref.lev_new[col][i] = 0;
+      }
+      tcq_ctx_ref.lev_new[col][0] =
+          AVMMIN(AVMMAX(0, first_nodes[0].absLevel), MAX_VAL_BR_CTX);
+      tcq_ctx_ref.lev_new[col][4] =
+          AVMMIN(AVMMAX(0, first_nodes[4].absLevel), MAX_VAL_BR_CTX);
+      if ((col == 0 && row != 0) || row == height - 1) {
+        av2_update_nbr_diagonal_c(&tcq_ctx_ref, row, col, bwl);
+      }
+      tcq_ctx_tst = tcq_ctx_ref;
+
+      // Exercise both early-skip (tight rd_cost_skip) and full backtrack
+      // (loose rd_cost_skip).
+      const int non_skip_cost = rng_(1 << 11);
+      int64_t rd_cost_skip;
+      if (iter % 4 == 0) {
+        rd_cost_skip = 0;
+      } else if (iter % 4 == 1) {
+        rd_cost_skip = -(INT64_C(1) << 40);
+      } else {
+        rd_cost_skip = INT64_MAX >> 2;
+      }
+
+      DECLARE_ALIGNED(32, tran_low_t, qcoeff_ref[MAX_TRELLIS]);
+      DECLARE_ALIGNED(32, tran_low_t, dqcoeff_ref[MAX_TRELLIS]);
+      DECLARE_ALIGNED(32, tran_low_t, qcoeff_tst[MAX_TRELLIS]);
+      DECLARE_ALIGNED(32, tran_low_t, dqcoeff_tst[MAX_TRELLIS]);
+      for (int i = 0; i < MAX_TRELLIS; ++i) {
+        qcoeff_ref[i] = qcoeff_tst[i] = 0x5555;
+        dqcoeff_ref[i] = dqcoeff_tst[i] = -0x3333;
+      }
+
+      int min_rate_ref = -1, min_rate_tst = -2;
+      int64_t min_cost_ref = -1, min_cost_tst = -2;
+
+      const int eob_ref = params_.ref_func(
+          &param, first_scan_pos, &tcq_ctx_ref, first_nodes, non_skip_cost,
+          rd_cost_skip, qcoeff_ref, dqcoeff_ref, &min_rate_ref, &min_cost_ref);
+      int eob_tst = -1;
+      ASM_REGISTER_STATE_CHECK(
+          eob_tst = params_.tst_func(&param, first_scan_pos, &tcq_ctx_tst,
+                                     first_nodes, non_skip_cost, rd_cost_skip,
+                                     qcoeff_tst, dqcoeff_tst, &min_rate_tst,
+                                     &min_cost_tst));
+
+      ASSERT_EQ(eob_ref, eob_tst)
+          << "eob mismatch iter=" << iter << " tx_size=" << tx_size
+          << " first_scan_pos=" << first_scan_pos;
+      ASSERT_EQ(min_rate_ref, min_rate_tst)
+          << "min_rate mismatch iter=" << iter << " tx_size=" << tx_size;
+      ASSERT_EQ(min_cost_ref, min_cost_tst)
+          << "min_cost mismatch iter=" << iter << " tx_size=" << tx_size;
+      for (int sp = 0; sp <= first_scan_pos; ++sp) {
+        const int bp = param.scan[sp];
+        ASSERT_EQ(qcoeff_ref[bp], qcoeff_tst[bp])
+            << "qcoeff mismatch at sp=" << sp << " bp=" << bp
+            << " iter=" << iter << " tx_size=" << tx_size;
+        ASSERT_EQ(dqcoeff_ref[bp], dqcoeff_tst[bp])
+            << "dqcoeff mismatch at sp=" << sp << " bp=" << bp
+            << " iter=" << iter << " tx_size=" << tx_size;
+      }
+    }
+  }
+};
+
+TEST_P(TcqQuantCompactSt8Test, RandomValues) { RunEquivalenceTest(); }
+
 // ref func, test func, tx size, bit depth, strict (also compare dead nodes).
 typedef std::tuple<TcqLoopDiagonalSt8Func, TcqLoopDiagonalSt8Func, TX_SIZE, int,
                    bool>
@@ -2733,6 +2918,11 @@ INSTANTIATE_TEST_SUITE_P(AVX2, TcqLoopDiagonalSt8Test,
                          ::testing::Values(TcqLoopDiagonalSt8TestFuncs(
                              av2_trellis_loop_diagonal_st8_c,
                              av2_trellis_loop_diagonal_st8_avx2)));
+
+INSTANTIATE_TEST_SUITE_P(AVX2, TcqQuantCompactSt8Test,
+                         ::testing::Values(TcqQuantCompactSt8TestFuncs(
+                             av2_trellis_quant_compact_st8_c,
+                             av2_trellis_quant_compact_st8_avx2)));
 #endif  // HAVE_AVX2
 
 #if HAVE_AVX512
@@ -2740,6 +2930,11 @@ INSTANTIATE_TEST_SUITE_P(AVX512, TcqLoopDiagonalSt8Test,
                          ::testing::Values(TcqLoopDiagonalSt8TestFuncs(
                              av2_trellis_loop_diagonal_st8_c,
                              av2_trellis_loop_diagonal_st8_avx512)));
+
+INSTANTIATE_TEST_SUITE_P(AVX512, TcqQuantCompactSt8Test,
+                         ::testing::Values(TcqQuantCompactSt8TestFuncs(
+                             av2_trellis_quant_compact_st8_c,
+                             av2_trellis_quant_compact_st8_avx512)));
 #endif  // HAVE_AVX512
 
 #if HAVE_NEON
@@ -2890,5 +3085,7 @@ GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(TcqRateLfLumaQ1Test);
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(TcqUpdateNbrDiagonalTest);
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(TcqLoopDiagonalSt8Test);
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(TcqQuantCompactSt8Test);
 
 }  // namespace
