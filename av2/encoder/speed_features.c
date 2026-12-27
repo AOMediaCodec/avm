@@ -506,6 +506,10 @@ static void set_good_speed_features_framesize_independent(
 
   sf->rd_sf.perform_coeff_opt = 1;
 
+  if (cpi->oxcf.mode == GOOD && speed == 0) {
+    sf->lpf_sf.wienerns_fast_frame_filter_opt = 1;
+  }
+
   if (speed >= 1) {
     sf->hl_sf.early_term_tip_direct_output_search = true;
     sf->hl_sf.tip_direct_output_rank_band_period = 8;
@@ -3003,8 +3007,8 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
   const int qindex_offset = MAXQ_OFFSET * (cm->seq_params.bit_depth - 8);
   const int qindex_thresh3 = 195 + qindex_offset;
 
-  // Good quality from speed 1 up.
-  sf->tx_sf.use_tx_result_cache = cpi->oxcf.mode == GOOD && speed >= 1;
+  // Good quality from speed 0 up.
+  sf->tx_sf.use_tx_result_cache = cpi->oxcf.mode == GOOD && speed >= 0;
 
   if (cpi->oxcf.mode == GOOD && speed >= 4) {
     sf->part_sf.disable_ext_partitions =

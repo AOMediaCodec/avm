@@ -90,6 +90,11 @@ AVM_NO_UNSIGNED_OVERFLOW_CHECK uint64_t av2_tx_cache_mix(
   return h ? h : 1;
 }
 
+AVM_NO_UNSIGNED_OVERFLOW_CHECK uint64_t av2_tx_cache_fold(uint64_t h,
+                                                          uint64_t v) {
+  return tx_cache_fold(h, v);
+}
+
 #undef AVM_NO_UNSIGNED_OVERFLOW_CHECK
 
 void av2_tx_cache_new_scope(TxCache *cache) {
@@ -125,6 +130,7 @@ void av2_tx_cache_store(TxCache *cache, uint64_t key, uint16_t winner) {
     if (e->tag != tag || e->key == key) {
       e->key = key;
       e->winner = winner;
+      e->has_full = 0;
       e->tag = tag;
       return;
     }
@@ -134,5 +140,44 @@ void av2_tx_cache_store(TxCache *cache, uint64_t key, uint16_t winner) {
   TxCacheEntry *e = &cache->entries[idx];
   e->key = key;
   e->winner = winner;
+  e->has_full = 0;
   e->tag = tag;
+}
+
+const TxCacheEntry *av2_tx_cache_lookup_entry(const TxCache *cache,
+                                              uint64_t key) {
+  const uint32_t tag = cache->scope + 1;
+  const uint32_t idx = (uint32_t)key & TX_CACHE_MASK;
+  for (int p = 0; p < TX_CACHE_PROBE; ++p) {
+    const TxCacheEntry *e = &cache->entries[(idx + p) & TX_CACHE_MASK];
+    if (e->tag == 0) return NULL;
+    if (e->tag == tag && e->key == key) return e;
+  }
+  return NULL;
+}
+
+void av2_tx_cache_store_full(TxCache *cache, uint64_t key, uint16_t winner,
+                             int32_t rate, int64_t dist, int64_t sse,
+                             uint16_t eob, uint8_t txb_ctx,
+                             uint8_t skip_trellis) {
+  const uint32_t tag = cache->scope + 1;
+  const uint32_t idx = (uint32_t)key & TX_CACHE_MASK;
+  TxCacheEntry *slot = &cache->entries[idx];
+  for (int p = 0; p < TX_CACHE_PROBE; ++p) {
+    TxCacheEntry *e = &cache->entries[(idx + p) & TX_CACHE_MASK];
+    if (e->tag != tag || e->key == key) {
+      slot = e;
+      break;
+    }
+  }
+  slot->key = key;
+  slot->winner = winner;
+  slot->eob = eob;
+  slot->txb_ctx = txb_ctx;
+  slot->skip_trellis = skip_trellis;
+  slot->has_full = 1;
+  slot->rate = rate;
+  slot->dist = dist;
+  slot->sse = sse;
+  slot->tag = tag;
 }

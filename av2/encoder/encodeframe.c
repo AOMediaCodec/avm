@@ -1699,6 +1699,10 @@ static AVM_INLINE void encode_sb_row(AV2_COMP *cpi, ThreadData *td,
   // Code each SB in the row
   for (int mi_col = tile_info->mi_col_start, sb_col_in_tile = 0;
        mi_col < tile_info->mi_col_end; mi_col += mib_size, sb_col_in_tile++) {
+    if (cpi->oxcf.mode == GOOD && cpi->oxcf.speed == 0 &&
+        x->txfm_search_info.tx_result_cache != NULL) {
+      av2_tx_cache_new_scope(x->txfm_search_info.tx_result_cache);
+    }
     (*(enc_row_mt->sync_read_ptr))(row_mt_sync, sb_row, sb_col_in_tile);
 
 #if CONFIG_MULTITHREAD
