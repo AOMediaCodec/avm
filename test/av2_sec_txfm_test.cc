@@ -59,6 +59,11 @@ class AV2FwdSecTxfmTest : public FunctionEquivalenceTest<FwdSTxfmFunc> {
           DECLARE_ALIGNED(32, tran_low_t, ref_output[IST_8x8_HEIGHT]) = { 0 };
           const int coeff_range = (1 << (bd + 7)) - 1;
           for (int cnt = 0; cnt < 3; ++cnt) {
+            // Fill outputs with non-zero sentinels to verify kernels overwrite
+            // dst rather than assuming zero-initialized output buffers.
+            for (int r = 0; r < IST_8x8_HEIGHT; ++r) {
+              output[r] = ref_output[r] = (r & 1) ? 0x5a5a5a5a : -0x3c3c3c3c;
+            }
             if (cnt == 0) {
               for (int r = 0; r < IST_8x8_WIDTH; ++r) {
                 input[r] = coeff_range;
@@ -178,10 +183,12 @@ class AV2InvSecTxfmTest : public FunctionEquivalenceTest<InvSTxfmFunc> {
           DECLARE_ALIGNED(32, tran_low_t, output[IST_8x8_WIDTH]) = { 0 };
           DECLARE_ALIGNED(32, tran_low_t, ref_output[IST_8x8_WIDTH]) = { 0 };
           const int coeff_range = ((1 << (bd + 7)) - 1);
-          for (int cnt = 0; cnt < 3; ++cnt) {
-            // inv_stxfm_sse4_1 accumulates into dst, so clear both outputs.
-            memset(output, 0, sizeof(output));
-            memset(ref_output, 0, sizeof(ref_output));
+          for (int cnt = 0; cnt < 4; ++cnt) {
+            // Fill outputs with non-zero sentinels to verify kernels overwrite
+            // dst rather than accumulating into a pre-zeroed output buffer.
+            for (int r = 0; r < IST_8x8_WIDTH; ++r) {
+              output[r] = ref_output[r] = (r & 1) ? 0x5a5a5a5a : -0x3c3c3c3c;
+            }
             if (cnt == 0) {
               for (int r = 0; r < IST_8x8_HEIGHT; ++r) {
                 input[r] = coeff_range;
@@ -190,9 +197,16 @@ class AV2InvSecTxfmTest : public FunctionEquivalenceTest<InvSTxfmFunc> {
               for (int r = 0; r < IST_8x8_HEIGHT; ++r) {
                 input[r] = -coeff_range;
               }
-            } else {
+            } else if (cnt == 2) {
               for (int r = 0; r < IST_8x8_HEIGHT; ++r) {
                 input[r] = rng_(2) ? rng_(coeff_range) : -rng_(coeff_range);
+              }
+            } else {
+              // Sparse input with zeros to exercise zero-input skip paths.
+              for (int r = 0; r < IST_8x8_HEIGHT; ++r) {
+                input[r] = (rng_(4) == 0) ? (rng_(2) ? rng_(coeff_range)
+                                                     : -rng_(coeff_range))
+                                          : 0;
               }
             }
             params_.ref_func(input, ref_output, set_id, stx, sb_size, bd);

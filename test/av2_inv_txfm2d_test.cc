@@ -148,6 +148,103 @@ class AV2InvTxfm2dTest : public ::testing::TestWithParam<InvTxfm2dParam> {
     }
   }
 
+  void AV2InvTxfm2dSecTxMatchTest() {
+    ACMRandom rnd(ACMRandom::DeterministicSeed());
+    const int cur_bd = bd_;
+    for (int tx_size = 0; tx_size < TX_SIZES_ALL; ++tx_size) {
+      const int cols = tx_size_wide[tx_size];
+      const int rows = tx_size_high[tx_size];
+      const int w = AVMMIN(32, cols);
+      const int h = AVMMIN(32, rows);
+      const int sb_size = (w >= 8 && h >= 8) ? 8 : 4;
+      const int nz_rows = AVMMIN(h, sb_size);
+      const int nz_cols = AVMMIN(w, sb_size);
+      for (int tx_type = 0; tx_type < PRIMARY_TX_TYPES; ++tx_type) {
+        if (!IsValidCombo((TX_SIZE)tx_size, (PRIMARY_TX_TYPE)tx_type)) continue;
+        for (int use_ddt = 0; use_ddt < 2; ++use_ddt) {
+          for (int rep = 0; rep < 5; ++rep) {
+            DECLARE_ALIGNED(64, tran_low_t, input[MAX_TX_SQUARE]);
+            DECLARE_ALIGNED(64, uint16_t, dst_ref[MAX_TX_SQUARE]);
+            DECLARE_ALIGNED(64, uint16_t, dst_tst[MAX_TX_SQUARE]);
+            const int stride = cols;
+            const int coeff_range = (1 << (cur_bd + 7)) - 1;
+            const int clamp_hi = 1 << (cur_bd + 7);
+            memset(input, 0, sizeof(input));
+            int eob = nz_rows * nz_cols;
+            if (rep == 0) {
+              // Dense active IST top-left region.
+              for (int r = 0; r < nz_rows; ++r) {
+                for (int c = 0; c < nz_cols; ++c) {
+                  input[r * w + c] =
+                      rnd(2) ? rnd(coeff_range) : -rnd(coeff_range);
+                }
+              }
+            } else if (rep == 1) {
+              // Sparse low-amplitude active IST region.
+              const int range = 1 + (coeff_range >> 4);
+              for (int r = 0; r < nz_rows; ++r) {
+                for (int c = 0; c < nz_cols; ++c) {
+                  if (rnd(3) == 0) {
+                    input[r * w + c] = rnd(2) ? rnd(range) : -rnd(range);
+                  }
+                }
+              }
+            } else if (rep == 2) {
+              // Clamp endpoints inside the IST top-left region.
+              const int edge[4] = { -clamp_hi, -(clamp_hi - 1), clamp_hi - 2,
+                                    clamp_hi - 1 };
+              for (int r = 0; r < nz_rows; ++r) {
+                for (int c = 0; c < nz_cols; ++c) {
+                  input[r * w + c] = edge[rnd(4)];
+                }
+              }
+            } else if (rep == 3) {
+              // Beyond clamp range inside the IST top-left region.
+              for (int r = 0; r < nz_rows; ++r) {
+                for (int c = 0; c < nz_cols; ++c) {
+                  input[r * w + c] =
+                      rnd(2) ? rnd(4 * clamp_hi) : -rnd(4 * clamp_hi);
+                }
+              }
+            } else {
+              // eob == 1 with sec_tx_type != 0 (must not take non-IST DC
+              // shortcut).
+              eob = 1;
+              input[0] = rnd(2) ? coeff_range : -coeff_range;
+            }
+
+            const int pix_max = (1 << cur_bd) - 1;
+            for (int i = 0; i < rows * cols; ++i) {
+              const uint16_t p = static_cast<uint16_t>(rnd(pix_max + 1));
+              dst_ref[i] = p;
+              dst_tst[i] = p;
+            }
+            TxfmParam param;
+            memset(&param, 0, sizeof(param));
+            param.primary_tx_type = (PRIMARY_TX_TYPE)tx_type;
+            param.sec_tx_type = (SEC_TX_TYPE)1;
+            param.tx_size = (TX_SIZE)tx_size;
+            param.bd = cur_bd;
+            param.lossless = 0;
+            param.use_ddt = use_ddt;
+            param.eob = eob;
+
+            inv_txfm_c(input, dst_ref, stride, &param);
+            test_func_(input, dst_tst, stride, &param);
+
+            for (int i = 0; i < rows * cols; ++i) {
+              ASSERT_EQ(dst_ref[i], dst_tst[i])
+                  << "sec_tx tx_size=" << tx_size << " tx_type=" << tx_type
+                  << " bd=" << cur_bd << " use_ddt=" << use_ddt
+                  << " rep=" << rep << " pos=" << i << " ref=" << dst_ref[i]
+                  << " simd=" << dst_tst[i];
+            }
+          }
+        }
+      }
+    }
+  }
+
   // One config per 1D kernel family, so that optimizing any single kernel
   // shows up somewhere in the speed output. DDTX/FDDT replace DST7/DCT8 only
   // when use_ddt is set, hence the repeated tx_types.
@@ -227,6 +324,7 @@ class AV2InvTxfm2dTest : public ::testing::TestWithParam<InvTxfm2dParam> {
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(AV2InvTxfm2dTest);
 
 TEST_P(AV2InvTxfm2dTest, match) { AV2InvTxfm2dMatchTest(); }
+TEST_P(AV2InvTxfm2dTest, match_sec_tx) { AV2InvTxfm2dSecTxMatchTest(); }
 TEST_P(AV2InvTxfm2dTest, DISABLED_Speed) { AV2InvTxfm2dSpeedTest(); }
 
 #if HAVE_AVX2

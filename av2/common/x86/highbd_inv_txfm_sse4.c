@@ -30,51 +30,56 @@ static INLINE __m128i round_power_of_two_signed_epi32(__m128i val, int bits) {
   return _mm_srai_epi32(v_tmp_d, bits);
 }
 
-// Inverse secondary transform
+// Inverse secondary transform: keeps accumulators in registers (overwriting
+// dst directly without requiring zero-init) and skips zero inputs.
 void inv_stxfm_sse4_1(tran_low_t *src, tran_low_t *dst,
                       const PREDICTION_MODE mode, const uint8_t stx_idx,
                       const int size, const int bd) {
-  // Secondary transform kernels are stored as 32-bit integers to match SIMD
-  // processing needs. This avoids on-the-fly conversion from int16_t to int32_t
-  // during execution by letting SIMD variants directly load the pre-converted
-  // filter weights.
   assert(stx_idx < STX_TYPES - 1);
-  const int32_t *kernel = (size == 0) ? ist_4x4_kernel_int32[mode][stx_idx][0]
-                                      : ist_8x8_kernel_int32[mode][stx_idx][0];
-
-  int reduced_width, reduced_height;
-  if (size == 0) {
-    reduced_height = IST_4x4_HEIGHT;
-    reduced_width = IST_4x4_WIDTH;
-  } else {
-    reduced_height = (size == 1)
-                         ? IST_8x8_HEIGHT_RED
-                         : ((size == 3) ? IST_ADST_NZ_CNT : IST_8x8_HEIGHT);
-    reduced_width = IST_8x8_WIDTH;
-  }
-  for (int j = 0; j < reduced_height; j++) {
-    const int32_t *kernel_tmp = kernel;
-    int *srcPtr = src;
-    int *out = dst;
-    __m128i tmpCoeff = _mm_set1_epi32(srcPtr[j]);
-    __m128i *tmpBlock = (__m128i *)out;
-    for (int i = 0; i < reduced_width; i += 4, tmpBlock++) {
-      __m128i tmp = _mm_loadu_si128((__m128i *)(kernel_tmp + i));
-      __m128i sum = _mm_loadu_si128(tmpBlock);
-      tmp = _mm_mullo_epi32(tmpCoeff, tmp);
-      tmp = _mm_add_epi32(tmp, sum);
-      _mm_storeu_si128(tmpBlock, tmp);
-    }
-    kernel += reduced_width;
-  }
-  int *out = dst;
-  __m128i *tmpBlock = (__m128i *)out;
   const __m128i max_value = _mm_set1_epi32((1 << (7 + bd)) - 1);
   const __m128i min_value = _mm_set1_epi32(-(1 << (7 + bd)));
-  for (int j = 0; j < reduced_width; j += 4, tmpBlock++) {
-    __m128i tmp = _mm_loadu_si128(tmpBlock);
-    tmp = round_power_of_two_signed_epi32(tmp, 7);
-    tmp = _mm_min_epi32(_mm_max_epi32(tmp, min_value), max_value);
-    _mm_storeu_si128(tmpBlock, tmp);
+  if (size == 0) {
+    const int32_t *kernel = ist_4x4_kernel_int32[mode][stx_idx][0];
+    __m128i acc[4] = { _mm_setzero_si128(), _mm_setzero_si128(),
+                       _mm_setzero_si128(), _mm_setzero_si128() };
+    for (int j = 0; j < IST_4x4_HEIGHT; j++, kernel += IST_4x4_WIDTH) {
+      const int32_t s = src[j];
+      if (s == 0) continue;
+      const __m128i vc = _mm_set1_epi32(s);
+      for (int k = 0; k < 4; ++k) {
+        acc[k] = _mm_add_epi32(
+            acc[k],
+            _mm_mullo_epi32(
+                vc, _mm_loadu_si128((const __m128i *)(kernel + k * 4))));
+      }
+    }
+    for (int k = 0; k < 4; ++k) {
+      __m128i tmp = round_power_of_two_signed_epi32(acc[k], 7);
+      tmp = _mm_min_epi32(_mm_max_epi32(tmp, min_value), max_value);
+      _mm_storeu_si128((__m128i *)(dst + k * 4), tmp);
+    }
+  } else {
+    const int32_t *kernel = ist_8x8_kernel_int32[mode][stx_idx][0];
+    const int reduced_height =
+        (size == 1) ? IST_8x8_HEIGHT_RED
+                    : ((size == 3) ? IST_ADST_NZ_CNT : IST_8x8_HEIGHT);
+    __m128i acc[12];
+    for (int k = 0; k < 12; ++k) acc[k] = _mm_setzero_si128();
+    for (int j = 0; j < reduced_height; j++, kernel += IST_8x8_WIDTH) {
+      const int32_t s = src[j];
+      if (s == 0) continue;
+      const __m128i vc = _mm_set1_epi32(s);
+      for (int k = 0; k < 12; ++k) {
+        acc[k] = _mm_add_epi32(
+            acc[k],
+            _mm_mullo_epi32(
+                vc, _mm_loadu_si128((const __m128i *)(kernel + k * 4))));
+      }
+    }
+    for (int k = 0; k < 12; ++k) {
+      __m128i tmp = round_power_of_two_signed_epi32(acc[k], 7);
+      tmp = _mm_min_epi32(_mm_max_epi32(tmp, min_value), max_value);
+      _mm_storeu_si128((__m128i *)(dst + k * 4), tmp);
+    }
   }
 }
