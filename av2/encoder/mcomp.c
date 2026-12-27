@@ -2088,14 +2088,105 @@ static int is_intrabc_chunk_wholly_invalid(const AV2_COMMON *cm,
   return !local_possible && !global_possible;
 }
 
+// Returns a guaranteed lower bound on mvsad_err_cost({start_mv.row + r,
+// start_mv.col + c}, mv_cost_params) over all c in [col_lo, col_hi].
+static INLINE unsigned int compute_min_row_mv_cost(
+    FULLPEL_MV start_mv, int r, int col_lo, int col_hi,
+    const MV_COST_PARAMS *mv_cost_params) {
+  const MV_COST_TYPE mv_cost_type = mv_cost_params->mv_cost_type;
+  if (mv_cost_type == MV_COST_NONE) return 0;
+
+  const MvSubpelPrecision pb_mv_precision = mv_cost_params->pb_mv_precision;
+  MV ref_mv = { GET_MV_SUBPEL(mv_cost_params->full_ref_mv.row),
+                GET_MV_SUBPEL(mv_cost_params->full_ref_mv.col) };
+  if (!mv_cost_params->is_adaptive_mvd &&
+      pb_mv_precision < MV_PRECISION_ONE_PEL) {
+    lower_mv_precision(&ref_mv, pb_mv_precision);
+  }
+
+  const int diff_row = GET_MV_SUBPEL(start_mv.row + r) - ref_mv.row;
+  const int diff_col_lo = GET_MV_SUBPEL(start_mv.col + col_lo) - ref_mv.col;
+  const int diff_col_hi = GET_MV_SUBPEL(start_mv.col + col_hi) - ref_mv.col;
+  const int abs_dr = abs(diff_row);
+  int min_abs_dc, max_abs_dc;
+  if (diff_col_lo > 0) {
+    min_abs_dc = diff_col_lo;
+    max_abs_dc = diff_col_hi;
+  } else if (diff_col_hi < 0) {
+    min_abs_dc = -diff_col_hi;
+    max_abs_dc = -diff_col_lo;
+  } else {
+    min_abs_dc = 0;
+    max_abs_dc = AVMMAX(-diff_col_lo, diff_col_hi);
+  }
+
+  switch (mv_cost_type) {
+    case MV_COST_ENTROPY: {
+      if (mv_cost_params->is_adaptive_mvd) return 0;
+      const MvCosts *const mv_costs = mv_cost_params->mv_costs;
+      const int sad_per_bit = mv_costs->sadperbit;
+      if (sad_per_bit <= 0) return 0;
+      const int is_ibc_cost = mv_cost_params->is_ibc_cost;
+      const int start_lsb = MV_PRECISION_ONE_EIGHTH_PEL - pb_mv_precision;
+      const int scaled_row = abs_dr >> start_lsb;
+      const int max_shell = (2 * MV_MAX) >> start_lsb;
+      const int s_lo =
+          AVMMIN(scaled_row + (min_abs_dc >> start_lsb), max_shell);
+      const int s_hi =
+          AVMMIN(scaled_row + (max_abs_dc >> start_lsb), max_shell);
+      // For >= 1-pel precision, both this_mv and ref_mv are multiples of 8,
+      // so reachable shells step by (8 >> start_lsb).
+      const int step_s = (start_lsb < 3) ? (8 >> start_lsb) : 1;
+      const int *const shell_cost =
+          is_ibc_cost ? mv_costs->dv_joint_shell_cost[pb_mv_precision]
+                      : mv_costs->nmv_joint_shell_cost[pb_mv_precision];
+      int min_shell = shell_cost[s_lo];
+      for (int s = s_lo + step_s; s <= s_hi; s += step_s) {
+        if (shell_cost[s] < min_shell) min_shell = shell_cost[s];
+      }
+      int min_sign = 0;
+      if (diff_row != 0) {
+        min_sign +=
+            is_ibc_cost
+                ? mv_costs->dv_sign_cost[pb_mv_precision][0][diff_row < 0]
+                : mv_costs->nmv_sign_cost[0][diff_row < 0];
+      }
+      if (diff_col_lo > 0) {
+        min_sign += is_ibc_cost ? mv_costs->dv_sign_cost[pb_mv_precision][1][0]
+                                : mv_costs->nmv_sign_cost[1][0];
+      } else if (diff_col_hi < 0) {
+        min_sign += is_ibc_cost ? mv_costs->dv_sign_cost[pb_mv_precision][1][1]
+                                : mv_costs->nmv_sign_cost[1][1];
+      }
+      const unsigned int min_bits = (unsigned int)(min_shell + min_sign);
+      return (unsigned int)ROUND_POWER_OF_TWO(
+          (uint64_t)min_bits * (unsigned int)sad_per_bit, AV2_PROB_COST_SHIFT);
+    }
+    case MV_COST_L1_LOWRES:
+      return (unsigned int)((SAD_LAMBDA_LOWRES * (abs_dr + min_abs_dc)) >> 3);
+    case MV_COST_L1_MIDRES:
+      return (unsigned int)((SAD_LAMBDA_MIDRES * (abs_dr + min_abs_dc)) >> 3);
+    case MV_COST_L1_HDRES:
+      return (unsigned int)((SAD_LAMBDA_HDRES * (abs_dr + min_abs_dc)) >> 3);
+    default: return 0;
+  }
+}
+
 // Searches one row of step-1 candidates using batched horizontal SADs.
 static INLINE void exhaustive_mesh_search_row_horiz(
     const FULLPEL_MOTION_SEARCH_PARAMS *ms_params, const struct buf_2d *src,
     const struct buf_2d *ref, int eff_src_stride, int eff_ref_stride, int bw,
     int eff_height, int is_skip_sad, int bd_shift, FULLPEL_MV start_mv, int r,
     int col_lo, int col_hi, const MV_COST_PARAMS *mv_cost_params,
-    unsigned int *best_sad, uint32_t *raw_thresh, FULLPEL_MV *best_mv,
-    FULLPEL_MV *second_best_mv) {
+    unsigned int *best_sad, FULLPEL_MV *best_mv, FULLPEL_MV *second_best_mv) {
+  if (col_lo > col_hi) return;
+  const unsigned int min_row_mv_cost =
+      compute_min_row_mv_cost(start_mv, r, col_lo, col_hi, mv_cost_params);
+  if (min_row_mv_cost >= *best_sad) return;
+  unsigned int row_sad_limit = *best_sad - min_row_mv_cost;
+  uint32_t row_raw_thresh =
+      compute_raw_sad_thresh(row_sad_limit, is_skip_sad, bd_shift);
+
   const FULLPEL_MV row_mv = { start_mv.row + r, start_mv.col };
   const uint16_t *const ref_row = get_buf_from_fullmv(ref, &row_mv);
   int c = col_lo;
@@ -2103,20 +2194,22 @@ static INLINE void exhaustive_mesh_search_row_horiz(
 
   for (; c + 7 <= col_hi; c += 8) {
     uint32_t sads[8];
-    const uint32_t min_raw =
-        avm_highbd_sad_horiz_x8(src->buf, eff_src_stride, ref_row + c,
-                                eff_ref_stride, bw, eff_height, sads);
-    if (min_raw < *raw_thresh) {
+    const uint32_t min_raw = avm_highbd_sad_horiz_x8_thresh(
+        src->buf, eff_src_stride, ref_row + c, eff_ref_stride, bw, eff_height,
+        row_raw_thresh, sads);
+    if (min_raw < row_raw_thresh) {
       for (i = 0; i < 8; ++i) {
         const unsigned int sad =
             is_skip_sad ? ((sads[i] << 1) >> bd_shift) : (sads[i] >> bd_shift);
-        if (sad < *best_sad) {
+        if (sad < row_sad_limit) {
           const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
           if (update_mvs_and_sad(sad, &mv, mv_cost_params, best_sad,
                                  /*raw_best_sad=*/NULL, best_mv,
                                  second_best_mv)) {
-            *raw_thresh =
-                compute_raw_sad_thresh(*best_sad, is_skip_sad, bd_shift);
+            if (min_row_mv_cost >= *best_sad) return;
+            row_sad_limit = *best_sad - min_row_mv_cost;
+            row_raw_thresh =
+                compute_raw_sad_thresh(row_sad_limit, is_skip_sad, bd_shift);
           }
         }
       }
@@ -2125,20 +2218,20 @@ static INLINE void exhaustive_mesh_search_row_horiz(
 
   if (c + 3 <= col_hi) {
     uint32_t sads[4];
-    const uint32_t min_raw =
-        avm_highbd_sad_horiz_x4(src->buf, eff_src_stride, ref_row + c,
-                                eff_ref_stride, bw, eff_height, sads);
-    if (min_raw < *raw_thresh) {
+    const uint32_t min_raw = avm_highbd_sad_horiz_x4_thresh(
+        src->buf, eff_src_stride, ref_row + c, eff_ref_stride, bw, eff_height,
+        row_raw_thresh, sads);
+    if (min_raw < row_raw_thresh) {
       for (i = 0; i < 4; ++i) {
         const unsigned int sad =
             is_skip_sad ? ((sads[i] << 1) >> bd_shift) : (sads[i] >> bd_shift);
-        if (sad < *best_sad) {
+        if (sad < row_sad_limit) {
           const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
           if (update_mvs_and_sad(sad, &mv, mv_cost_params, best_sad,
                                  /*raw_best_sad=*/NULL, best_mv,
                                  second_best_mv)) {
-            *raw_thresh =
-                compute_raw_sad_thresh(*best_sad, is_skip_sad, bd_shift);
+            if (min_row_mv_cost >= *best_sad) return;
+            row_sad_limit = *best_sad - min_row_mv_cost;
           }
         }
       }
@@ -2151,22 +2244,26 @@ static INLINE void exhaustive_mesh_search_row_horiz(
       const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
       unsigned int sad = get_mvpred_sad(
           ms_params, src, get_buf_from_fullmv(ref, &mv), ref->stride);
-      if (update_mvs_and_sad(sad, &mv, mv_cost_params, best_sad,
+      if (sad < row_sad_limit &&
+          update_mvs_and_sad(sad, &mv, mv_cost_params, best_sad,
                              /*raw_best_sad=*/NULL, best_mv, second_best_mv)) {
-        *raw_thresh = compute_raw_sad_thresh(*best_sad, is_skip_sad, bd_shift);
+        if (min_row_mv_cost >= *best_sad) return;
+        row_sad_limit = *best_sad - min_row_mv_cost;
       }
     }
   }
 }
 
-typedef uint32_t (*sad_horiz_fn_t)(const uint16_t *, int, const uint16_t *, int,
-                                   int, int, uint32_t *);
+typedef uint32_t (*sad_horiz_thresh_fn_t)(const uint16_t *, int,
+                                          const uint16_t *, int, int, int,
+                                          uint32_t, uint32_t *);
 
 // Returns 1 if a SIMD specialization is active for horizontal SAD.
 static INLINE int has_horiz_sad_simd(void) {
-  const sad_horiz_fn_t fn8 = avm_highbd_sad_horiz_x8;
-  const sad_horiz_fn_t fn4 = avm_highbd_sad_horiz_x4;
-  return fn8 != avm_highbd_sad_horiz_x8_c && fn4 != avm_highbd_sad_horiz_x4_c;
+  const sad_horiz_thresh_fn_t fn8 = avm_highbd_sad_horiz_x8_thresh;
+  const sad_horiz_thresh_fn_t fn4 = avm_highbd_sad_horiz_x4_thresh;
+  return fn8 != avm_highbd_sad_horiz_x8_thresh_c &&
+         fn4 != avm_highbd_sad_horiz_x4_thresh_c;
 }
 
 // Exhaustive motion search around a given centre position with a given
@@ -2247,14 +2344,12 @@ static int exhaustive_mesh_search(FULLPEL_MV start_mv,
                 start_mv.col + part_start_col, start_mv.col + part_end_col)) {
           continue;
         }
-        uint32_t raw_thresh =
-            compute_raw_sad_thresh(best_sad, is_skip_sad, bd_shift);
         for (r = part_start_row; r <= part_end_row; r += step) {
           if (use_horiz_sad) {
             exhaustive_mesh_search_row_horiz(
                 ms_params, src, ref, eff_src_stride, eff_ref_stride, bw,
                 eff_height, is_skip_sad, bd_shift, start_mv, r, part_start_col,
-                part_end_col, mv_cost_params, &best_sad, &raw_thresh, best_mv,
+                part_end_col, mv_cost_params, &best_sad, best_mv,
                 second_best_mv);
             continue;
           }
@@ -2325,13 +2420,12 @@ static int exhaustive_mesh_search(FULLPEL_MV start_mv,
     return best_sad;
   }
 
-  uint32_t raw_thresh = compute_raw_sad_thresh(best_sad, is_skip_sad, bd_shift);
   for (r = start_row; r <= end_row; r += step) {
     if (use_horiz_sad) {
       exhaustive_mesh_search_row_horiz(
           ms_params, src, ref, eff_src_stride, eff_ref_stride, bw, eff_height,
           is_skip_sad, bd_shift, start_mv, r, start_col, end_col,
-          mv_cost_params, &best_sad, &raw_thresh, best_mv, second_best_mv);
+          mv_cost_params, &best_sad, best_mv, second_best_mv);
       continue;
     }
     for (c = start_col; c <= end_col; c += col_step) {
@@ -5188,46 +5282,55 @@ static INLINE unsigned int compute_motion_cost(
 static const warp_search_config warp_search_info[WARP_SEARCH_METHODS] = {
   // WARP_SEARCH_DIAMOND
   {
-    .num_neighbors = 4,
-    .neighbors = { { 0, -1 }, { 1, 0 }, { 0, 1 },   { -1, 0 } },
-    .neighbor_mask = {
-      // If we stepped left last time, consider all points except right
-      NEIGHBOR_MASK4(1, 1, 0, 1),
-      // If we stepped down last time, consider all points except up
-      NEIGHBOR_MASK4(1, 1, 1, 0),
-      // Stepped right last time
-      NEIGHBOR_MASK4(0, 1, 1, 1),
-      // Stepped up last time
-      NEIGHBOR_MASK4(1, 0, 1, 1),
-    },
+      .num_neighbors = 4,
+      .neighbors = { { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 } },
+      .neighbor_mask = {
+          // If we stepped left last time, consider all points except right
+          NEIGHBOR_MASK4(1, 1, 0, 1),
+          // If we stepped down last time, consider all points except up
+          NEIGHBOR_MASK4(1, 1, 1, 0),
+          // Stepped right last time
+          NEIGHBOR_MASK4(0, 1, 1, 1),
+          // Stepped up last time
+          NEIGHBOR_MASK4(1, 0, 1, 1),
+      },
   },
   // WARP_SEARCH_SQUARE
   {
-    .num_neighbors = 8,
-    .neighbors = { { 0, -1 }, { 1, 0 }, { 0, 1 },   { -1, 0 },
-               { 1, -1 }, { 1, 1 }, { -1, -1 }, { -1, 1 } },
-    .neighbor_mask = {
-      // If we stepped left last time, then we only need to consider 3 points:
-      // left, up+left, down+left
-      NEIGHBOR_MASK8(1, 0, 0, 0, 1, 0, 1, 0),
-      // If we stepped down last time, then we only need to consider 3 points:
-      // down, down+left, down+right
-      NEIGHBOR_MASK8(0, 1, 0, 0, 1, 1, 0, 0),
-      // Stepped right last time
-      NEIGHBOR_MASK8(0, 0, 1, 0, 0, 1, 0, 1),
-      // Stepped up last time
-      NEIGHBOR_MASK8(0, 0, 0, 1, 0, 0, 1, 1),
+      .num_neighbors = 8,
+      .neighbors = { { 0, -1 },
+                     { 1, 0 },
+                     { 0, 1 },
+                     { -1, 0 },
+                     { 1, -1 },
+                     { 1, 1 },
+                     { -1, -1 },
+                     { -1, 1 } },
+      .neighbor_mask = {
+          // If we stepped left last time, then we only need to consider 3
+          // points:
+          // left, up+left, down+left
+          NEIGHBOR_MASK8(1, 0, 0, 0, 1, 0, 1, 0),
+          // If we stepped down last time, then we only need to consider 3
+          // points:
+          // down, down+left, down+right
+          NEIGHBOR_MASK8(0, 1, 0, 0, 1, 1, 0, 0),
+          // Stepped right last time
+          NEIGHBOR_MASK8(0, 0, 1, 0, 0, 1, 0, 1),
+          // Stepped up last time
+          NEIGHBOR_MASK8(0, 0, 0, 1, 0, 0, 1, 1),
 
-      // If we stepped down+left last time, then we need to consider 5 points:
-      // down+left, left, up+left, down, down+right
-      NEIGHBOR_MASK8(1, 1, 0, 0, 1, 1, 1, 0),
-      // Stepped down+right last time
-      NEIGHBOR_MASK8(0, 1, 1, 0, 1, 1, 0, 1),
-      // Stepped up+left last time
-      NEIGHBOR_MASK8(1, 0, 0, 1, 1, 0, 1, 1),
-      // Stepped up+right last time
-      NEIGHBOR_MASK8(0, 0, 1, 1, 0, 1, 1, 1),
-    },
+          // If we stepped down+left last time, then we need to consider 5
+          // points:
+          // down+left, left, up+left, down, down+right
+          NEIGHBOR_MASK8(1, 1, 0, 0, 1, 1, 1, 0),
+          // Stepped down+right last time
+          NEIGHBOR_MASK8(0, 1, 1, 0, 1, 1, 0, 1),
+          // Stepped up+left last time
+          NEIGHBOR_MASK8(1, 0, 0, 1, 1, 0, 1, 1),
+          // Stepped up+right last time
+          NEIGHBOR_MASK8(0, 0, 1, 1, 0, 1, 1, 1),
+      },
   },
 };
 

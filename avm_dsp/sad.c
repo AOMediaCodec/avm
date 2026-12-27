@@ -177,4 +177,26 @@ uint32_t avm_highbd_sad_horiz_x4_c(const uint16_t *src_ptr, int src_stride,
   }
   return min_sad;
 }
+
+uint32_t avm_highbd_sad_horiz_x8_thresh_c(const uint16_t *src_ptr,
+                                          int src_stride,
+                                          const uint16_t *ref_ptr,
+                                          int ref_stride, int width, int height,
+                                          uint32_t thresh,
+                                          uint32_t *sad_array) {
+  if (thresh == 0) return 0;
+  return avm_highbd_sad_horiz_x8_c(src_ptr, src_stride, ref_ptr, ref_stride,
+                                   width, height, sad_array);
+}
+
+uint32_t avm_highbd_sad_horiz_x4_thresh_c(const uint16_t *src_ptr,
+                                          int src_stride,
+                                          const uint16_t *ref_ptr,
+                                          int ref_stride, int width, int height,
+                                          uint32_t thresh,
+                                          uint32_t *sad_array) {
+  if (thresh == 0) return 0;
+  return avm_highbd_sad_horiz_x4_c(src_ptr, src_stride, ref_ptr, ref_stride,
+                                   width, height, sad_array);
+}
 #endif  // CONFIG_AV2_ENCODER

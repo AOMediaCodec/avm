@@ -1523,17 +1523,38 @@ static AVM_FORCE_INLINE void flush_4_sum16_to_sads_avx2(const __m256i sum16[4],
   *total = _mm_add_epi32(*total, s03);
 }
 
+static AVM_FORCE_INLINE int all_ge_thresh_x8_avx2(__m128i total_lo,
+                                                  __m128i total_hi,
+                                                  __m128i vthresh,
+                                                  __m128i all_ones) {
+  const __m128i vmin = _mm_min_epu32(total_lo, total_hi);
+  return _mm_testc_si128(_mm_cmpeq_epi32(_mm_min_epu32(vmin, vthresh), vthresh),
+                         all_ones);
+}
+
+static AVM_FORCE_INLINE int all_ge_thresh_x4_avx2(__m128i total,
+                                                  __m128i vthresh,
+                                                  __m128i all_ones) {
+  return _mm_testc_si128(
+      _mm_cmpeq_epi32(_mm_min_epu32(total, vthresh), vthresh), all_ones);
+}
+
 // AVX2 SAD for 8 consecutive 1-pel horizontal offsets; returns the min.
-uint32_t avm_highbd_sad_horiz_x8_avx2(const uint16_t *src_ptr, int src_stride,
-                                      const uint16_t *ref_ptr, int ref_stride,
-                                      int width, int height,
-                                      uint32_t *sad_array) {
+// When check_thresh is non-zero, aborts early and returns thresh as soon as
+// all 8 running partial SADs are >= thresh (leaving sad_array unmodified).
+static AVM_FORCE_INLINE uint32_t highbd_sad_horiz_x8_avx2_impl(
+    const uint16_t *src_ptr, int src_stride, const uint16_t *ref_ptr,
+    int ref_stride, int width, int height, int check_thresh, uint32_t thresh,
+    uint32_t *sad_array) {
+  if (check_thresh && thresh == 0) return 0;
   if (height < 2 || (height & 1) != 0) {
     return avm_highbd_sad_horiz_x8_c(src_ptr, src_stride, ref_ptr, ref_stride,
                                      width, height, sad_array);
   }
 
   const __m256i ones = _mm256_set1_epi16(1);
+  const __m128i vthresh = _mm_set1_epi32((int)thresh);
+  const __m128i all_ones = _mm_set1_epi32(-1);
   __m128i total_lo = _mm_setzero_si128();
   __m128i total_hi = _mm_setzero_si128();
 
@@ -1579,12 +1600,17 @@ uint32_t avm_highbd_sad_horiz_x8_avx2(const uint16_t *src_ptr, int src_stride,
         const __m128i q1 = _mm_shuffle_epi32(p1, _MM_SHUFFLE(3, 1, 2, 0));
         total_lo = _mm_add_epi32(total_lo, _mm_unpacklo_epi64(q0, q1));
         total_hi = _mm_add_epi32(total_hi, _mm_unpackhi_epi64(q0, q1));
+        if (check_thresh && y_end < height &&
+            all_ge_thresh_x8_avx2(total_lo, total_hi, vthresh, all_ones)) {
+          return thresh;
+        }
       }
       break;
     }
     case 8: {
-      for (int y = 0; y < height; y += 16) {
-        const int y_end = (y + 16 < height) ? (y + 16) : height;
+      const int step_y = check_thresh ? 8 : 16;
+      for (int y = 0; y < height; y += step_y) {
+        const int y_end = (y + step_y < height) ? (y + step_y) : height;
         __m256i sum16[8] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
                              _mm256_setzero_si256(), _mm256_setzero_si256(),
                              _mm256_setzero_si256(), _mm256_setzero_si256(),
@@ -1631,12 +1657,17 @@ uint32_t avm_highbd_sad_horiz_x8_avx2(const uint16_t *src_ptr, int src_stride,
               sum16[7], _mm256_abs_epi16(_mm256_sub_epi16(v_src, r_hi)));
         }
         flush_8_sum16_to_sads_avx2(sum16, ones, &total_lo, &total_hi);
+        if (check_thresh && y_end < height &&
+            all_ge_thresh_x8_avx2(total_lo, total_hi, vthresh, all_ones)) {
+          return thresh;
+        }
       }
       break;
     }
     case 16: {
-      for (int y = 0; y < height; y += 8) {
-        const int y_end = (y + 8 < height) ? (y + 8) : height;
+      const int step_y = check_thresh ? 4 : 8;
+      for (int y = 0; y < height; y += step_y) {
+        const int y_end = (y + step_y < height) ? (y + step_y) : height;
         __m256i sum16[8] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
                              _mm256_setzero_si256(), _mm256_setzero_si256(),
                              _mm256_setzero_si256(), _mm256_setzero_si256(),
@@ -1657,12 +1688,17 @@ uint32_t avm_highbd_sad_horiz_x8_avx2(const uint16_t *src_ptr, int src_stride,
           }
         }
         flush_8_sum16_to_sads_avx2(sum16, ones, &total_lo, &total_hi);
+        if (check_thresh && y_end < height &&
+            all_ge_thresh_x8_avx2(total_lo, total_hi, vthresh, all_ones)) {
+          return thresh;
+        }
       }
       break;
     }
     case 32: {
-      for (int y = 0; y < height; y += 4) {
-        const int y_end = (y + 4 < height) ? (y + 4) : height;
+      const int step_y = check_thresh ? 2 : 4;
+      for (int y = 0; y < height; y += step_y) {
+        const int y_end = (y + step_y < height) ? (y + step_y) : height;
         __m256i sum16[8] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
                              _mm256_setzero_si256(), _mm256_setzero_si256(),
                              _mm256_setzero_si256(), _mm256_setzero_si256(),
@@ -1681,16 +1717,22 @@ uint32_t avm_highbd_sad_horiz_x8_avx2(const uint16_t *src_ptr, int src_stride,
           }
         }
         flush_8_sum16_to_sads_avx2(sum16, ones, &total_lo, &total_hi);
+        if (check_thresh && y_end < height &&
+            all_ge_thresh_x8_avx2(total_lo, total_hi, vthresh, all_ones)) {
+          return thresh;
+        }
       }
       break;
     }
     case 64: {
-      for (int y = 0; y < height; y += 2) {
+      const int step_y = check_thresh ? 1 : 2;
+      for (int y = 0; y < height; y += step_y) {
+        const int y_end = y + step_y;
         __m256i sum16[8] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
                              _mm256_setzero_si256(), _mm256_setzero_si256(),
                              _mm256_setzero_si256(), _mm256_setzero_si256(),
                              _mm256_setzero_si256(), _mm256_setzero_si256() };
-        for (int yy = y; yy < y + 2; ++yy) {
+        for (int yy = y; yy < y_end; ++yy) {
           const uint16_t *s0 = src_ptr + yy * src_stride;
           const uint16_t *r0 = ref_ptr + yy * ref_stride;
           for (int x = 0; x < 64; x += 16) {
@@ -1704,6 +1746,10 @@ uint32_t avm_highbd_sad_horiz_x8_avx2(const uint16_t *src_ptr, int src_stride,
           }
         }
         flush_8_sum16_to_sads_avx2(sum16, ones, &total_lo, &total_hi);
+        if (check_thresh && y_end < height &&
+            all_ge_thresh_x8_avx2(total_lo, total_hi, vthresh, all_ones)) {
+          return thresh;
+        }
       }
       break;
     }
@@ -1727,6 +1773,10 @@ uint32_t avm_highbd_sad_horiz_x8_avx2(const uint16_t *src_ptr, int src_stride,
             }
           }
           flush_8_sum16_to_sads_avx2(sum16, ones, &total_lo, &total_hi);
+          if (check_thresh && (y + 1 < height || x0 + 128 < width) &&
+              all_ge_thresh_x8_avx2(total_lo, total_hi, vthresh, all_ones)) {
+            return thresh;
+          }
         }
       }
       break;
@@ -1744,17 +1794,40 @@ uint32_t avm_highbd_sad_horiz_x8_avx2(const uint16_t *src_ptr, int src_stride,
   return (uint32_t)_mm_cvtsi128_si32(vmin);
 }
 
-// AVX2 SAD for 4 consecutive 1-pel horizontal offsets; returns the min.
-uint32_t avm_highbd_sad_horiz_x4_avx2(const uint16_t *src_ptr, int src_stride,
+uint32_t avm_highbd_sad_horiz_x8_avx2(const uint16_t *src_ptr, int src_stride,
                                       const uint16_t *ref_ptr, int ref_stride,
                                       int width, int height,
                                       uint32_t *sad_array) {
+  return highbd_sad_horiz_x8_avx2_impl(src_ptr, src_stride, ref_ptr, ref_stride,
+                                       width, height, /*check_thresh=*/0,
+                                       UINT32_MAX, sad_array);
+}
+
+uint32_t avm_highbd_sad_horiz_x8_thresh_avx2(const uint16_t *src_ptr,
+                                             int src_stride,
+                                             const uint16_t *ref_ptr,
+                                             int ref_stride, int width,
+                                             int height, uint32_t thresh,
+                                             uint32_t *sad_array) {
+  return highbd_sad_horiz_x8_avx2_impl(src_ptr, src_stride, ref_ptr, ref_stride,
+                                       width, height, /*check_thresh=*/1,
+                                       thresh, sad_array);
+}
+
+// AVX2 SAD for 4 consecutive 1-pel horizontal offsets; returns the min.
+static AVM_FORCE_INLINE uint32_t highbd_sad_horiz_x4_avx2_impl(
+    const uint16_t *src_ptr, int src_stride, const uint16_t *ref_ptr,
+    int ref_stride, int width, int height, int check_thresh, uint32_t thresh,
+    uint32_t *sad_array) {
+  if (check_thresh && thresh == 0) return 0;
   if (height < 2 || (height & 1) != 0) {
     return avm_highbd_sad_horiz_x4_c(src_ptr, src_stride, ref_ptr, ref_stride,
                                      width, height, sad_array);
   }
 
   const __m256i ones = _mm256_set1_epi16(1);
+  const __m128i vthresh = _mm_set1_epi32((int)thresh);
+  const __m128i all_ones = _mm_set1_epi32(-1);
   __m128i total = _mm_setzero_si128();
 
   switch (width) {
@@ -1781,12 +1854,17 @@ uint32_t avm_highbd_sad_horiz_x4_avx2(const uint16_t *src_ptr, int src_stride,
           }
         }
         flush_4_sum16_to_sads_avx2(sum16, ones, &total);
+        if (check_thresh && y_end < height &&
+            all_ge_thresh_x4_avx2(total, vthresh, all_ones)) {
+          return thresh;
+        }
       }
       break;
     }
     case 8: {
-      for (int y = 0; y < height; y += 16) {
-        const int y_end = (y + 16 < height) ? (y + 16) : height;
+      const int step_y = check_thresh ? 8 : 16;
+      for (int y = 0; y < height; y += step_y) {
+        const int y_end = (y + step_y < height) ? (y + step_y) : height;
         __m256i sum16[4] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
                              _mm256_setzero_si256(), _mm256_setzero_si256() };
         for (int yy = y; yy < y_end; yy += 2) {
@@ -1807,12 +1885,17 @@ uint32_t avm_highbd_sad_horiz_x4_avx2(const uint16_t *src_ptr, int src_stride,
           }
         }
         flush_4_sum16_to_sads_avx2(sum16, ones, &total);
+        if (check_thresh && y_end < height &&
+            all_ge_thresh_x4_avx2(total, vthresh, all_ones)) {
+          return thresh;
+        }
       }
       break;
     }
     case 16: {
-      for (int y = 0; y < height; y += 8) {
-        const int y_end = (y + 8 < height) ? (y + 8) : height;
+      const int step_y = check_thresh ? 4 : 8;
+      for (int y = 0; y < height; y += step_y) {
+        const int y_end = (y + step_y < height) ? (y + step_y) : height;
         __m256i sum16[4] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
                              _mm256_setzero_si256(), _mm256_setzero_si256() };
         for (int yy = y; yy < y_end; yy += 2) {
@@ -1831,12 +1914,17 @@ uint32_t avm_highbd_sad_horiz_x4_avx2(const uint16_t *src_ptr, int src_stride,
           }
         }
         flush_4_sum16_to_sads_avx2(sum16, ones, &total);
+        if (check_thresh && y_end < height &&
+            all_ge_thresh_x4_avx2(total, vthresh, all_ones)) {
+          return thresh;
+        }
       }
       break;
     }
     case 32: {
-      for (int y = 0; y < height; y += 4) {
-        const int y_end = (y + 4 < height) ? (y + 4) : height;
+      const int step_y = check_thresh ? 2 : 4;
+      for (int y = 0; y < height; y += step_y) {
+        const int y_end = (y + step_y < height) ? (y + step_y) : height;
         __m256i sum16[4] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
                              _mm256_setzero_si256(), _mm256_setzero_si256() };
         for (int yy = y; yy < y_end; ++yy) {
@@ -1853,14 +1941,20 @@ uint32_t avm_highbd_sad_horiz_x4_avx2(const uint16_t *src_ptr, int src_stride,
           }
         }
         flush_4_sum16_to_sads_avx2(sum16, ones, &total);
+        if (check_thresh && y_end < height &&
+            all_ge_thresh_x4_avx2(total, vthresh, all_ones)) {
+          return thresh;
+        }
       }
       break;
     }
     case 64: {
-      for (int y = 0; y < height; y += 2) {
+      const int step_y = check_thresh ? 1 : 2;
+      for (int y = 0; y < height; y += step_y) {
+        const int y_end = y + step_y;
         __m256i sum16[4] = { _mm256_setzero_si256(), _mm256_setzero_si256(),
                              _mm256_setzero_si256(), _mm256_setzero_si256() };
-        for (int yy = y; yy < y + 2; ++yy) {
+        for (int yy = y; yy < y_end; ++yy) {
           const uint16_t *s0 = src_ptr + yy * src_stride;
           const uint16_t *r0 = ref_ptr + yy * ref_stride;
           for (int x = 0; x < 64; x += 16) {
@@ -1874,6 +1968,10 @@ uint32_t avm_highbd_sad_horiz_x4_avx2(const uint16_t *src_ptr, int src_stride,
           }
         }
         flush_4_sum16_to_sads_avx2(sum16, ones, &total);
+        if (check_thresh && y_end < height &&
+            all_ge_thresh_x4_avx2(total, vthresh, all_ones)) {
+          return thresh;
+        }
       }
       break;
     }
@@ -1895,6 +1993,10 @@ uint32_t avm_highbd_sad_horiz_x4_avx2(const uint16_t *src_ptr, int src_stride,
             }
           }
           flush_4_sum16_to_sads_avx2(sum16, ones, &total);
+          if (check_thresh && (y + 1 < height || x0 + 128 < width) &&
+              all_ge_thresh_x4_avx2(total, vthresh, all_ones)) {
+            return thresh;
+          }
         }
       }
       break;
@@ -1908,4 +2010,24 @@ uint32_t avm_highbd_sad_horiz_x4_avx2(const uint16_t *src_ptr, int src_stride,
   __m128i vmin = _mm_min_epu32(total, _mm_srli_si128(total, 8));
   vmin = _mm_min_epu32(vmin, _mm_srli_si128(vmin, 4));
   return (uint32_t)_mm_cvtsi128_si32(vmin);
+}
+
+uint32_t avm_highbd_sad_horiz_x4_avx2(const uint16_t *src_ptr, int src_stride,
+                                      const uint16_t *ref_ptr, int ref_stride,
+                                      int width, int height,
+                                      uint32_t *sad_array) {
+  return highbd_sad_horiz_x4_avx2_impl(src_ptr, src_stride, ref_ptr, ref_stride,
+                                       width, height, /*check_thresh=*/0,
+                                       UINT32_MAX, sad_array);
+}
+
+uint32_t avm_highbd_sad_horiz_x4_thresh_avx2(const uint16_t *src_ptr,
+                                             int src_stride,
+                                             const uint16_t *ref_ptr,
+                                             int ref_stride, int width,
+                                             int height, uint32_t thresh,
+                                             uint32_t *sad_array) {
+  return highbd_sad_horiz_x4_avx2_impl(src_ptr, src_stride, ref_ptr, ref_stride,
+                                       width, height, /*check_thresh=*/1,
+                                       thresh, sad_array);
 }
