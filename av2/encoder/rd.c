@@ -1372,6 +1372,9 @@ void fill_dv_costs(IntraBCMvCosts *dv_costs, const FRAME_CONTEXT *fc,
             dv_costs->dv_sign_cost[pb_mv_precision][i][j];
       }
     }
+    memcpy(mv_costs->dv_min_shell_from_class[pb_mv_precision],
+           dv_costs->dv_min_shell_from_class[pb_mv_precision],
+           sizeof(mv_costs->dv_min_shell_from_class[pb_mv_precision]));
   }
 }
 

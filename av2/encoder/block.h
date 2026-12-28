@@ -1209,6 +1209,14 @@ typedef struct {
   /*! Costs for coding the sign of each component. */
   int dv_sign_cost[NUM_MV_PRECISIONS][2][2];
 
+  /*! Minimum shell cost across shell class k and all larger classes.
+   * Taking this suffix minimum makes the lower bound non-decreasing with
+   * MV distance (even if adaptive probabilities make a larger shell class
+   * cheaper), enabling bit-exact chunk/row pruning and binary clipping in
+   * exhaustive mesh search. */
+  int nmv_min_shell_from_class[NUM_MV_PRECISIONS][MAX_NUM_SHELL_CLASS];
+  int dv_min_shell_from_class[NUM_MV_PRECISIONS][MAX_NUM_SHELL_CLASS];
+
   /**@}*/
 } MvCosts;
 
@@ -1229,6 +1237,11 @@ typedef struct {
 
   /*! Costs for coding the sign components. */
   int dv_sign_cost[NUM_MV_PRECISIONS][2][2];
+
+  /*! Minimum DV shell cost across shell class k and all larger classes;
+   * provides a monotonic lower bound for bit-exact pruning in exhaustive
+   * mesh search. */
+  int dv_min_shell_from_class[NUM_MV_PRECISIONS][MAX_NUM_SHELL_CLASS];
 
 } IntraBCMvCosts;
 
