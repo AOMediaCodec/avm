@@ -804,6 +804,8 @@ struct avm_codec_alg_priv {
   // Number of stats buffers required for look ahead
   int num_lap_buffers;
   STATS_BUFFER_CTX stats_buf_context;
+  // First failed post-init configuration change, or AVM_CODEC_OK.
+  avm_codec_err_t config_err;
 };
 
 static INLINE int gcd(int64_t a, int b) {
@@ -825,12 +827,10 @@ static INLINE void reduce_ratio(avm_rational64_t *ratio) {
 
 static avm_codec_err_t update_error_state(
     avm_codec_alg_priv_t *ctx, const struct avm_internal_error_info *error) {
-  const avm_codec_err_t res = error->error_code;
-
-  if (res != AVM_CODEC_OK)
+  if (error->error_code != AVM_CODEC_OK)
     ctx->base.err_detail = error->has_detail ? error->detail : NULL;
 
-  return res;
+  return error->error_code;
 }
 
 // This function deep copies a string src to *dst. For default string we will
@@ -2161,17 +2161,23 @@ static avm_codec_err_t set_encoder_config(AV2EncoderConfig *oxcf,
 static avm_codec_err_t apply_encoder_config(avm_codec_alg_priv_t *ctx) {
   AV2_COMP *const cpi = ctx->cpi;
   AV2_COMP *const cpi_lap = ctx->cpi_lap;
+  // A failed av2_change_config() can leave the encoder partially
+  // reconfigured, with buffers freed but not reallocated. Refuse further
+  // configuration changes until the instance is destroyed and recreated.
+  if (ctx->config_err != AVM_CODEC_OK) return ctx->config_err;
   if (setjmp(cpi->common.error.jmp)) {
     cpi->common.error.setjmp = 0;
     if (cpi_lap != NULL) cpi_lap->common.error.setjmp = 0;
-    return update_error_state(ctx, &cpi->common.error);
+    ctx->config_err = update_error_state(ctx, &cpi->common.error);
+    return ctx->config_err;
   }
   cpi->common.error.setjmp = 1;
   if (cpi_lap != NULL) {
     if (setjmp(cpi_lap->common.error.jmp)) {
       cpi_lap->common.error.setjmp = 0;
       cpi->common.error.setjmp = 0;
-      return update_error_state(ctx, &cpi_lap->common.error);
+      ctx->config_err = update_error_state(ctx, &cpi_lap->common.error);
+      return ctx->config_err;
     }
     cpi_lap->common.error.setjmp = 1;
   }
@@ -2213,12 +2219,19 @@ static avm_codec_err_t encoder_set_config(avm_codec_alg_priv_t *ctx,
   res = validate_config(ctx, cfg, &ctx->extra_cfg);
 
   if (res == AVM_CODEC_OK) {
+    const avm_codec_enc_cfg_t prev_cfg = ctx->cfg;
     ctx->cfg = *cfg;
     set_encoder_config(&ctx->oxcf, &ctx->cfg, &ctx->extra_cfg, 0);
     // On profile change, request a key frame
     force_key |=
         ctx->cpi->common.seq_params.seq_profile_idc != ctx->oxcf.profile;
     res = apply_encoder_config(ctx);
+    if (res != AVM_CODEC_OK) {
+      // Do not keep a configuration that was never applied.
+      ctx->cfg = prev_cfg;
+      set_encoder_config(&ctx->oxcf, &ctx->cfg, &ctx->extra_cfg, 0);
+      return res;
+    }
   }
 
   if (force_key) ctx->next_frame_flags |= AVM_EFLAG_FORCE_KF;
@@ -2361,14 +2374,21 @@ static avm_codec_err_t update_extra_cfg(avm_codec_alg_priv_t *ctx,
       ctx->cpi->vmaf_info.vmaf_model = NULL;
     }
 #endif
-    if (ctx->extra_cfg.vmaf_model_path != extra_cfg->vmaf_model_path) {
-      check_and_free_string(default_extra_cfg.vmaf_model_path,
-                            &ctx->extra_cfg.vmaf_model_path);
-    }
+    // Take ownership of extra_cfg->vmaf_model_path only after the change
+    // succeeds; on failure the caller still owns and frees it.
+    const struct av2_extracfg prev_extra_cfg = ctx->extra_cfg;
     ctx->extra_cfg = *extra_cfg;
     set_encoder_config(&ctx->oxcf, &ctx->cfg, &ctx->extra_cfg, 1);
     const avm_codec_err_t config_res = apply_encoder_config(ctx);
-    if (config_res != AVM_CODEC_OK) return config_res;
+    if (config_res != AVM_CODEC_OK) {
+      ctx->extra_cfg = prev_extra_cfg;
+      set_encoder_config(&ctx->oxcf, &ctx->cfg, &ctx->extra_cfg, 1);
+      return config_res;
+    }
+    if (prev_extra_cfg.vmaf_model_path != ctx->extra_cfg.vmaf_model_path) {
+      const char *old_vmaf_path = prev_extra_cfg.vmaf_model_path;
+      check_and_free_string(default_extra_cfg.vmaf_model_path, &old_vmaf_path);
+    }
   }
   return res;
 }
@@ -3679,6 +3699,13 @@ static avm_codec_err_t encoder_encode(avm_codec_alg_priv_t *ctx,
   AV2_COMP *cpi_lap = ctx->cpi_lap;
 
   if (cpi == NULL) return AVM_CODEC_INVALID_PARAM;
+
+  if (ctx->config_err != AVM_CODEC_OK) {
+    ctx->base.err_detail =
+        "Encoder configuration failed, the encoder must be destroyed and "
+        "recreated";
+    return ctx->config_err;
+  }
 
   if (cpi->lap_enabled && cpi_lap == NULL && cpi->oxcf.pass == 0)
     return AVM_CODEC_INVALID_PARAM;

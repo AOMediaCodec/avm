@@ -91,11 +91,19 @@ void av2_alloc_txb_buf(AV2_COMP *cpi) {
   const size_t ctx_elems = (size_t)MAX_MB_PLANE * sb_blocks;
   const size_t sb_bytes = tcoeff_elems * sizeof(tran_low_t) +
                           ctx_elems * (2 * sizeof(uint16_t) + sizeof(uint8_t));
+  assert(sb_bytes % 32 == 0);
 
   av2_free_txb_buf(cpi);
+  // Reject sizes whose size_t multiplications would overflow.
+  if (size <= 0 || (size_t)size > SIZE_MAX / sb_bytes ||
+      (size_t)size > SIZE_MAX / sizeof(CB_COEFF_BUFFER)) {
+    avm_internal_error(&cm->error, AVM_CODEC_MEM_ERROR,
+                       "Failed to allocate coefficient buffers");
+    return;
+  }
   CB_COEFF_BUFFER *const base =
-      (CB_COEFF_BUFFER *)avm_memalign(32, sizeof(*base) * size);
-  uint8_t *const blob = (uint8_t *)avm_memalign(32, sb_bytes * size);
+      (CB_COEFF_BUFFER *)avm_memalign(32, sizeof(*base) * (size_t)size);
+  uint8_t *const blob = (uint8_t *)avm_memalign(32, sb_bytes * (size_t)size);
   if (base == NULL || blob == NULL) {
     avm_free(base);
     avm_free(blob);
@@ -4674,6 +4682,6 @@ CB_COEFF_BUFFER *av2_get_cb_coeff_buffer(const struct AV2_COMP *cpi, int mi_row,
   const int stride = (cm->mi_params.mi_cols >> mib_size_log2) + 1;
   const int offset =
       (mi_row >> mib_size_log2) * stride + (mi_col >> mib_size_log2);
-  assert(offset < cpi->coeff_buffer_count);
+  assert(offset >= 0 && offset < cpi->coeff_buffer_count);
   return cpi->coeff_buffer_base + offset;
 }
