@@ -491,9 +491,168 @@ static INLINE int64_t av2_compute_rdmult_for_plane(int64_t base_rdmult,
   return rdmult;
 }
 
-int get_tx_type_cost(const MACROBLOCK *x, const MACROBLOCKD *xd, int plane,
-                     TX_SIZE tx_size, TX_TYPE tx_type, int reduced_tx_set_used,
-                     int eob, int bob_code, int is_fsc);
+// This function gets the estimated bit cost for a 'secondary tx set'
+static AVM_INLINE int get_sec_tx_set_cost(const MACROBLOCK *x,
+                                          const MACROBLOCKD *xd,
+                                          const MB_MODE_INFO *mbmi,
+                                          TX_SIZE tx_size, TX_TYPE tx_type) {
+  assert(av2_tx_type_in_range(tx_type.primary_tx, tx_type.sec_tx,
+                              tx_type.sec_set, tx_size_wide[tx_size],
+                              tx_size_high[tx_size]));
+  uint8_t stx_set_flag = tx_type.sec_set;
+  if (tx_type.primary_tx == ADST_ADST) stx_set_flag -= IST_SET_SIZE;
+  uint8_t intra_mode = get_intra_mode(mbmi, PLANE_TYPE_Y);
+  if (!is_inter_block(mbmi, xd->tree_type) && tx_size_wide[tx_size] >= 8 &&
+      tx_size_high[tx_size] >= 8 && tx_type.primary_tx == ADST_ADST) {
+    return x->mode_costs.most_probable_stx_set_flag_cost_ADST_ADST
+        [most_probable_stx_mapping_ADST_ADST[intra_mode][stx_set_flag]];
+  } else {
+    return x->mode_costs.most_probable_stx_set_flag_cost
+        [most_probable_stx_mapping[intra_mode][stx_set_flag]];
+  }
+}
+
+static AVM_INLINE int get_tx_type_cost(const MACROBLOCK *x,
+                                       const MACROBLOCKD *xd, int plane,
+                                       TX_SIZE tx_size, TX_TYPE tx_type,
+                                       int reduced_tx_set_used, int eob,
+                                       int bob_code, int is_fsc) {
+  if (plane > 0) return 0;
+
+  const TX_SIZE square_tx_size = txsize_sqr_map[tx_size];
+  const MB_MODE_INFO *mbmi = xd->mi[0];
+  const int is_inter = is_inter_block(mbmi, xd->tree_type);
+  if (UNLIKELY(!is_inter && mbmi->fsc_mode[xd->tree_type == CHROMA_PART])) {
+    return 0;
+  }
+  if (UNLIKELY(xd->lossless[mbmi->segment_id])) {
+    if (is_inter && tx_size == TX_4X4) {
+      int lossless_inter_tx_type = tx_type.primary_tx == IDTX;
+      return x->mode_costs.lossless_inter_tx_type_cost[lossless_inter_tx_type];
+    }
+    return 0;
+  }
+  const TX_SIZE tx_size_sqr_up = txsize_sqr_up_map[tx_size];
+  if (get_ext_tx_types(tx_size, is_inter, reduced_tx_set_used) > 1) {
+    const int ext_tx_set =
+        get_ext_tx_set(tx_size, is_inter, reduced_tx_set_used);
+    if (is_inter) {
+      if (ext_tx_set > 0) {
+        const int esc_eob = is_fsc ? bob_code : eob;
+        const int eob_tx_ctx =
+            get_lp2tx_ctx(tx_size, get_txb_bwl(tx_size), esc_eob);
+        const TxSetType tx_set_type =
+            av2_get_ext_tx_set_type(tx_size, is_inter, reduced_tx_set_used);
+        int tx_type_cost = 0;
+        if (tx_set_type != EXT_TX_SET_LONG_SIDE_64 &&
+            tx_set_type != EXT_TX_SET_LONG_SIDE_32) {
+          int tx_type_idx = av2_ext_tx_ind[tx_set_type][tx_type.primary_tx];
+          if (ext_tx_set == 1 || ext_tx_set == 2) {
+            int tx_set = tx_type_idx < INTER_TX_TYPE_INDEX_COUNT ? 0 : 1;
+            tx_type_cost +=
+                x->mode_costs.inter_tx_type_set_cost[ext_tx_set - 1][eob_tx_ctx]
+                                                    [square_tx_size][tx_set];
+            if (tx_set == 0) {
+              tx_type_cost +=
+                  x->mode_costs.inter_tx_type_idx_cost[ext_tx_set - 1]
+                                                      [eob_tx_ctx][tx_type_idx];
+            } else {
+              tx_type_cost +=
+                  ((ext_tx_set == 1)
+                       ? x->mode_costs.inter_tx_type_offset_1_cost
+                             [eob_tx_ctx]
+                             [tx_type_idx - INTER_TX_TYPE_INDEX_COUNT]
+                       : x->mode_costs.inter_tx_type_offset_2_cost
+                             [eob_tx_ctx]
+                             [tx_type_idx - INTER_TX_TYPE_INDEX_COUNT]);
+            }
+          } else {
+            tx_type_cost =
+                x->mode_costs
+                    .inter_tx_type_costs[ext_tx_set][eob_tx_ctx][square_tx_size]
+                                        [tx_type.primary_tx];
+          }
+        } else {
+          bool is_long_side_dct = is_dct_type(tx_size, tx_type.primary_tx);
+          if (tx_size_sqr_up == TX_32X32) {
+            tx_type_cost +=
+                x->mode_costs.tx_ext_32_costs[is_inter][is_long_side_dct];
+          }
+          int tx_idx_for_large_txfm = get_idx_from_txtype_for_large_txfm(
+              tx_set_type, tx_type.primary_tx, is_long_side_dct);
+          tx_type_cost +=
+              x->mode_costs
+                  .inter_ext_tx_short_side_costs[eob_tx_ctx][square_tx_size]
+                                                [tx_idx_for_large_txfm];
+        }
+
+        if (xd->enable_ist &&
+            block_signals_sec_tx_type(xd, tx_size, tx_type.primary_tx, eob)) {
+          tx_type_cost +=
+              x->mode_costs
+                  .stx_flag_cost[is_inter][square_tx_size][tx_type.sec_tx];
+        }
+        return tx_type_cost;
+      }
+    } else {
+      if (reduced_tx_set_used == 2) {
+        return 0;
+      }
+      if (ext_tx_set > 0) {
+        PREDICTION_MODE intra_dir = get_intra_mode(mbmi, AVM_PLANE_Y);
+        int tx_type_cost = 0;
+        if (eob != 1) {
+          const TxSetType tx_set_type =
+              av2_get_ext_tx_set_type(tx_size, is_inter, reduced_tx_set_used);
+          const int size_info = av2_size_class[tx_size];
+          const int tx_type_idx = av2_tx_type_to_idx(
+              tx_type.primary_tx, tx_set_type, intra_dir, size_info);
+          if (tx_set_type != EXT_TX_SET_LONG_SIDE_64 &&
+              tx_set_type != EXT_TX_SET_LONG_SIDE_32) {
+            tx_type_cost +=
+                x->mode_costs.intra_tx_type_costs[ext_tx_set +
+                                                  (reduced_tx_set_used ? 1 : 0)]
+                                                 [square_tx_size][tx_type_idx];
+          } else {
+            bool is_long_side_dct = is_dct_type(tx_size, tx_type.primary_tx);
+            if (tx_size_sqr_up == TX_32X32) {
+              tx_type_cost +=
+                  x->mode_costs.tx_ext_32_costs[is_inter][is_long_side_dct];
+            }
+            int tx_idx_for_large_txfm = get_idx_from_txtype_for_large_txfm(
+                tx_set_type, tx_type.primary_tx, is_long_side_dct);
+            tx_type_cost +=
+                x->mode_costs
+                    .intra_ext_tx_short_side_costs[square_tx_size]
+                                                  [tx_idx_for_large_txfm];
+          }
+        } else {
+          return tx_type_cost;
+        }
+
+        if (xd->enable_ist &&
+            block_signals_sec_tx_type(xd, tx_size, tx_type.primary_tx, eob)) {
+          tx_type_cost +=
+              x->mode_costs
+                  .stx_flag_cost[is_inter][square_tx_size][tx_type.sec_tx];
+          if (tx_type.sec_tx > 0)
+            tx_type_cost += get_sec_tx_set_cost(x, xd, mbmi, tx_size, tx_type);
+        }
+        return tx_type_cost;
+      }
+    }
+  } else {
+    if (xd->enable_ist &&
+        block_signals_sec_tx_type(xd, tx_size, tx_type.primary_tx, eob)) {
+      int tx_type_cost =
+          x->mode_costs.stx_flag_cost[is_inter][square_tx_size][tx_type.sec_tx];
+      if (tx_type.sec_tx > 0 && !is_inter)
+        tx_type_cost += get_sec_tx_set_cost(x, xd, mbmi, tx_size, tx_type);
+      return tx_type_cost;
+    }
+  }
+  return 0;
+}
 
 #ifdef __cplusplus
 }

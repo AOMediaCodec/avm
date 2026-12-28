@@ -40,6 +40,12 @@ extern int32_t ist_4x4_kernel_int32[IST_4x4_SET_SIZE][STX_TYPES - 1][16]
 extern int32_t ist_8x8_kernel_int32[IST_8x8_SET_SIZE][STX_TYPES - 1]
                                    [IST_8x8_HEIGHT_MAX][IST_8x8_WIDTH];
 
+extern const int16_t (*const av2_ist_4x4_kernel_int16)[STX_TYPES - 1][16]
+                                                      [IST_4x4_WIDTH];
+extern const int16_t (*const av2_ist_8x8_kernel_int16)[STX_TYPES - 1]
+                                                      [IST_8x8_HEIGHT_MAX]
+                                                      [IST_8x8_WIDTH];
+
 #define REPLACE_ADST4 0
 #define REPLACE_ADST8 1
 #define REPLACE_ADST16 1

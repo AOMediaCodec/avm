@@ -480,14 +480,22 @@ static void inv_txfm_2d_avx512(const tran_low_t *input, uint16_t *dest,
 
   assert(width * height > 0);
 
+  const int sb_size = (width >= 8 && height >= 8) ? 8 : 4;
+  const int nz_rows =
+      txfm_param->sec_tx_type ? AVMMIN(height, sb_size) : height;
+  const int nz_cols = txfm_param->sec_tx_type ? AVMMIN(width, sb_size) : width;
+  const int skipHeight = height - nz_rows;
+  const int zeroCols = width - nz_cols;
+
   const __m512i vcoefmin512 = _mm512_set1_epi32(-(1 << (txfm_param->bd + 7)));
   const __m512i vcoefmax512 =
       _mm512_set1_epi32((1 << (txfm_param->bd + 7)) - 1);
+  const int n_in = AVMMIN(1024, width * nz_rows);
   if (sqrt2) {
     const __m512i v_scale = _mm512_set1_epi64((int64_t)NewInvSqrt2);
     const __m512i v_round = _mm512_set1_epi64(1LL << (NewSqrt2Bits - 1));
     const __m128i v_shift = _mm_set1_epi64x(NewSqrt2Bits);
-    for (int i = 0; i < AVMMIN(1024, width * height); i += 16) {
+    for (int i = 0; i < n_in; i += 16) {
       __m512i data = _mm512_loadu_si512((const void *)(input + i));
       __m512i lo = _mm512_mul_epi32(data, v_scale);
       __m512i hi = _mm512_mul_epi32(_mm512_srli_epi64(data, 32), v_scale);
@@ -499,7 +507,7 @@ static void inv_txfm_2d_avx512(const tran_low_t *input, uint16_t *dest,
       _mm512_storeu_si512((void *)(block + i), data);
     }
   } else {
-    for (int i = 0; i < AVMMIN(1024, width * height); i += 16) {
+    for (int i = 0; i < n_in; i += 16) {
       __m512i data = _mm512_loadu_si512((const void *)(input + i));
       data = _mm512_min_epi32(_mm512_max_epi32(data, vcoefmin512), vcoefmax512);
       _mm512_storeu_si512((void *)(block + i), data);
@@ -518,10 +526,17 @@ static void inv_txfm_2d_avx512(const tran_low_t *input, uint16_t *dest,
       (txfm_param->bd == 8) ? inv_transform_1d_lowbd_avx512
                             : inv_transform_1d_avx512;
 
-  inv_transform_1d(block, temp, shift_1st, height, 0, 0, rng_min, rng_max,
-                   tx_type_row, tx_wide_index);
+  inv_transform_1d(block, temp, shift_1st, height, skipHeight, zeroCols,
+                   rng_min, rng_max, tx_type_row, tx_wide_index);
 
-  inv_transform_1d(temp, block, shift_2nd, width, 0, 0, col_rng_min,
+  if (skipHeight > 0) {
+    for (int k = 0; k < width; ++k) {
+      memset(temp + k * height + nz_rows, 0,
+             (size_t)skipHeight * sizeof(*temp));
+    }
+  }
+
+  inv_transform_1d(temp, block, shift_2nd, width, 0, skipHeight, col_rng_min,
                    col_rng_max, tx_type_col, tx_high_index);
 
   if (width < tx_size_wide[tx_size]) {
