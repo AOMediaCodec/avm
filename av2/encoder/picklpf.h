@@ -35,8 +35,6 @@ struct AV2_COMP;
  * \par
  * method includes:
  * \arg \c LPF_PICK_FROM_FULL_IMAGE:  Try the full image with different values.
- * \arg \c LPF_PICK_FROM_FULL_IMAGE_NON_DUAL: Try the full image filter search
- * with non-dual filter only.
  * \arg \c LPF_PICK_FROM_SUBIMAGE: Try a small portion of the image with
  * different values.
  * \arg \c LPF_PICK_FROM_Q: Estimate the level based on quantizer and frame type
@@ -87,8 +85,6 @@ struct AV2_COMP;
  * method. \n
  * By default, "LPF_PICK_FROM_FULL_IMAGE" is used, which should provide
  * the most appropriate filter levels. \n
- * For video on demand (VOD) mode, if speed setting is larger than 4,
- * "LPF_PICK_FROM_FULL_IMAGE_NON_DUAL" is used. \n
  * For real-time mode, if speed setting is larger than 6, "LPF_PICK_FROM_Q" is
  * used.
  *
@@ -132,12 +128,6 @@ struct AV2_COMP;
  * frames and leanding to a suboptimal performance overall. \n
  * Function "try_filter_frame" is the reference for applying deblock filtering
  * with a given filter level and computatition of SSE.
- *
- * \par
- * "LPF_PICK_FROM_FULL_IMAGE_NON_DUAL" method: almost the same as
- * "LPF_PICK_FROM_FULL_IMAGE", \n
- * just without separately searching for appropriate filter levels for vertical
- * and horizontal filters.
  *
  * \par
  * "LPF_PICK_FROM_Q" method: filter levels are determined by the
