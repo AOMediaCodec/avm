@@ -1587,10 +1587,13 @@ static void set_rt_speed_features_framesize_dependent(AV2_COMP *const cpi,
     } else if (!is_screen_content) {
       sf->mv_sf.use_downsampled_sad = 1;
     }
+    const bool is_scr =
+        is_screen_content || cm->features.allow_screen_content_tools;
+    const bool is_cam = !is_scr;
+    if (speed == 7) {
+      sf->rt_sf.motion_part_refine_rd = is_cam && !frame_is_intra_only(cm);
+    }
     if (speed >= 8) {
-      const bool is_scr =
-          is_screen_content || cm->features.allow_screen_content_tools;
-      const bool is_cam = !is_scr;
       if (!frame_is_intra_only(cm)) {
         sf->mv_sf.subpel_force_stop = is_cam ? EIGHTH_PEL : QUARTER_PEL;
       }
@@ -2019,6 +2022,7 @@ static AVM_INLINE void init_rt_sf(REALTIME_SPEED_FEATURES *rt_sf) {
   rt_sf->skip_newmv_flat_blocks_screen_nonrd = 0;
   rt_sf->split_for_chroma_detail = false;
   rt_sf->motion_part_refine_nonrd = false;
+  rt_sf->motion_part_refine_rd = false;
   rt_sf->nonrd_winner_inter_tx_search = 0;
   rt_sf->nonrd_reduced_inter_tx_set = 0;
   rt_sf->nonrd_prune_inter_ac_var = 0;
