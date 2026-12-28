@@ -1320,4 +1320,81 @@ TEST(EncodeAPI, ZeroFrameFlushMultiThread) {
   EXPECT_EQ(AVM_CODEC_OK, avm_codec_destroy(&enc));
 }
 
+#if CONFIG_12BIT_PROFILE
+// A configuration change that fails inside av2_change_config() must be
+// reported to the caller, and the encoder must refuse further calls instead of
+// running with a partially applied configuration.
+TEST(EncodeAPI, PostInitConfigFailureIsReported) {
+  constexpr unsigned int kWidth = 64;
+  constexpr unsigned int kHeight = 64;
+  std::vector<uint8_t> buf(kWidth * kHeight * 3 / 2, 0);
+  avm_image_t img;
+  ASSERT_EQ(&img, avm_img_wrap(&img, AVM_IMG_FMT_I420, kWidth, kHeight, 1,
+                               buf.data()));
+
+  avm_codec_iface_t *iface = avm_codec_av2_cx();
+  avm_codec_enc_cfg_t cfg;
+  ASSERT_EQ(AVM_CODEC_OK,
+            avm_codec_enc_config_default(iface, &cfg, AVM_USAGE_GOOD_QUALITY));
+  cfg.g_profile = 0;
+  cfg.g_bit_depth = AVM_BITS_8;
+  cfg.g_input_bit_depth = AVM_BITS_8;
+  cfg.g_w = kWidth;
+  cfg.g_h = kHeight;
+  cfg.g_lag_in_frames = 0;
+  cfg.g_threads = 1;
+
+  avm_codec_ctx_t enc;
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_enc_init(&enc, iface, &cfg, 0));
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_encode(&enc, &img, 0, 1, 0));
+
+  // 12-bit content requires the 12-bit profile, so this fails in
+  // av2_change_config().
+  cfg.g_bit_depth = AVM_BITS_12;
+  EXPECT_EQ(AVM_CODEC_INVALID_PARAM, avm_codec_enc_config_set(&enc, &cfg));
+
+  // The partially reconfigured encoder must not be used any further.
+  EXPECT_EQ(AVM_CODEC_INVALID_PARAM, avm_codec_encode(&enc, &img, 1, 1, 0));
+  EXPECT_EQ(AVM_CODEC_INVALID_PARAM, avm_codec_enc_config_set(&enc, &cfg));
+
+  // A rejected change must not take ownership of the new path, or the caller
+  // and avm_codec_destroy() would both free it.
+  EXPECT_EQ(AVM_CODEC_INVALID_PARAM,
+            avm_codec_control(&enc, AV2E_SET_VMAF_MODEL_PATH,
+                              "/tmp/rejected_vmaf_model.json"));
+  EXPECT_EQ(AVM_CODEC_INVALID_PARAM,
+            avm_codec_set_option(&enc, "vmaf-model-path",
+                                 "/tmp/rejected_vmaf_model.json"));
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_destroy(&enc));
+}
+#endif  // CONFIG_12BIT_PROFILE
+
+// A rejected option must leave the encoder usable.
+TEST(EncodeAPI, RejectedOptionKeepsEncoderUsable) {
+  constexpr unsigned int kWidth = 64;
+  constexpr unsigned int kHeight = 64;
+  std::vector<uint8_t> buf(kWidth * kHeight * 3 / 2, 0);
+  avm_image_t img;
+  ASSERT_EQ(&img, avm_img_wrap(&img, AVM_IMG_FMT_I420, kWidth, kHeight, 1,
+                               buf.data()));
+
+  avm_codec_iface_t *iface = avm_codec_av2_cx();
+  avm_codec_enc_cfg_t cfg;
+  ASSERT_EQ(AVM_CODEC_OK,
+            avm_codec_enc_config_default(iface, &cfg, AVM_USAGE_GOOD_QUALITY));
+  cfg.g_w = kWidth;
+  cfg.g_h = kHeight;
+  cfg.g_lag_in_frames = 0;
+  cfg.g_threads = 1;
+
+  avm_codec_ctx_t enc;
+  ASSERT_EQ(AVM_CODEC_OK, avm_codec_enc_init(&enc, iface, &cfg, 0));
+  EXPECT_EQ(AVM_CODEC_INVALID_PARAM,
+            avm_codec_control(&enc, AVME_SET_TUNING, 3));
+
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_encode(&enc, &img, 0, 1, 0));
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_control(&enc, AVME_SET_CPUUSED, 3));
+  EXPECT_EQ(AVM_CODEC_OK, avm_codec_destroy(&enc));
+}
+
 }  // namespace
