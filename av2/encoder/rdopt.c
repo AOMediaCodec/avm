@@ -8299,13 +8299,14 @@ static AVM_INLINE void set_params_rd_pick_inter_mode(
     setup_buffer_ref_mvs_inter(cpi, x, TIP_FRAME, bsize, yv12_mb);
   }
 
-  if (is_comp_ref_allowed(bsize) &&
-      cm->current_frame.reference_mode != SINGLE_REFERENCE) {
-    const bool use_comp_ref_rd = cpi->sf.rt_sf.use_comp_ref_rd != 0;
-    const bool skip_comp_rd_setup =
-        use_comp_ref_rd && skip_rt_rd_comp_block(bsize, x);
+  if (is_comp_ref_allowed(bsize)) {
+    const bool use_rt_comp_ref_rd = cpi->sf.rt_sf.use_comp_ref_rd != 0;
+    const bool skip_rt_comp_rd_setup =
+        use_rt_comp_ref_rd &&
+        (cm->current_frame.reference_mode == SINGLE_REFERENCE ||
+         skip_rt_rd_comp_block(bsize, x));
     // No second reference on RT ref set, so no need to initialize
-    for (; !skip_comp_rd_setup && ref_frame < MODE_CTX_REF_FRAMES - 1;
+    for (; !skip_rt_comp_rd_setup && ref_frame < MODE_CTX_REF_FRAMES - 1;
          ++ref_frame) {
       x->mbmi_ext->mode_context[ref_frame] = 0;
       mbmi_ext->ref_mv_count[ref_frame] = UINT8_MAX;
@@ -8318,7 +8319,7 @@ static AVM_INLINE void set_params_rd_pick_inter_mode(
             (cm->ref_frame_flags & (1 << rf[1])))) {
         continue;
       }
-      if (use_comp_ref_rd && (rf[0] == rf[1] || rf[0] > 0)) continue;
+      if (use_rt_comp_ref_rd && (rf[0] == rf[1] || rf[0] > 0)) continue;
       // In the partition search dry pass, compound modes are capped to
       // dry_pass_cfg->ref_rank_cap, so populating the reference MV stack for
       // higher-ranked compound pairs is wasted work.
@@ -8335,7 +8336,7 @@ static AVM_INLINE void set_params_rd_pick_inter_mode(
           (skip_ref_frame_mask & ((uint64_t)1 << ref_frame))) {
         continue;
       }
-      if (use_comp_ref_rd) {
+      if (use_rt_comp_ref_rd) {
         // Lightweight RT RD compound only evaluates NEAR_NEARMV, which uses
         // the per-reference single MV stacks (has_second_drl == 1) and only
         // requires the compound mode context.

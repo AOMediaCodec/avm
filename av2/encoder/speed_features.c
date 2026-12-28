@@ -2406,17 +2406,21 @@ void av2_set_speed_features_framesize_independent(AV2_COMP *cpi, int speed) {
     cpi->common.seq_params.enable_uneven_4way_partitions &=
         !sf->part_sf.disable_uneven_4way_partitions;
 
-    const int default_same_ref_compound =
-        cpi->common.seq_params.single_picture_header_flag
-            ? 0
-            : NUM_SAME_REF_COMPOUND;
-    if (oxcf->mode == REALTIME && speed == 7 && !is_scc) {
-      cpi->common.seq_params.num_same_ref_compound = 0;
+    if (oxcf->mode == REALTIME) {
+      const int default_same_ref_compound =
+          cpi->common.seq_params.single_picture_header_flag
+              ? 0
+              : NUM_SAME_REF_COMPOUND;
+      if (speed == 7 && !is_scc) {
+        cpi->common.seq_params.num_same_ref_compound = 0;
+      } else {
+        cpi->common.seq_params.num_same_ref_compound =
+            sf->inter_sf.reduce_comp_refs ? AVMMIN(default_same_ref_compound, 1)
+                                          : default_same_ref_compound;
+      }
     } else if (sf->inter_sf.reduce_comp_refs) {
       cpi->common.seq_params.num_same_ref_compound =
-          AVMMIN(default_same_ref_compound, 1);
-    } else {
-      cpi->common.seq_params.num_same_ref_compound = default_same_ref_compound;
+          AVMMIN(cpi->common.seq_params.num_same_ref_compound, 1);
     }
 
     if (sf->intra_sf.skip_intra_dip_search) {
