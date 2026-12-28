@@ -100,6 +100,8 @@ const KeyValParam enc_valid_params[] = {
   std::make_tuple("min-gf-interval", "10"),    // uint
   std::make_tuple("min-partition-size", "4"),  // int
   std::make_tuple("tune", "psnr"),             // enum
+  std::make_tuple("coeff-cost-upd-freq", "3"),
+  std::make_tuple("mode-cost-upd-freq", "3"),
 };
 
 const KeyValParam enc_invalid_params[] = {
@@ -116,6 +118,8 @@ const KeyValParam enc_invalid_params[] = {
   std::make_tuple("tune", "PsnR1"),
   // out of range
   std::make_tuple("cq-level", "1000"),
+  std::make_tuple("coeff-cost-upd-freq", "4"),
+  std::make_tuple("mode-cost-upd-freq", "4"),
 };
 
 INSTANTIATE_TEST_SUITE_P(KeyValAPI, EncValidTest,

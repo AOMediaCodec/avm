@@ -637,10 +637,10 @@ const av2_codec_arg_definitions_t g_av2_codec_arg_defs = {
   .quant_b_adapt = ARG_DEF(NULL, "quant-b-adapt", 1, "Use adaptive quantize_b"),
   .coeff_cost_upd_freq = ARG_DEF(NULL, "coeff-cost-upd-freq", 1,
                                  "Update freq for coeff costs "
-                                 "0: SB, 1: SB Row per Tile, 2: Tile"),
+                                 "0: SB, 1: SB Row per Tile, 2: Tile, 3: Off"),
   .mode_cost_upd_freq = ARG_DEF(NULL, "mode-cost-upd-freq", 1,
                                 "Update freq for mode costs "
-                                "0: SB, 1: SB Row per Tile, 2: Tile"),
+                                "0: SB, 1: SB Row per Tile, 2: Tile, 3: Off"),
   .mv_cost_upd_freq = ARG_DEF(NULL, "mv-cost-upd-freq", 1,
                               "Update freq for mv costs "
                               "0: SB, 1: SB Row per Tile, 2: Tile, 3: Off"),

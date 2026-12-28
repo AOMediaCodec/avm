@@ -741,9 +741,9 @@ static struct av2_extracfg default_extra_cfg_rt = {
   },
   .tier_mask = 0,
   .min_cr = 0,
-  .coeff_cost_upd_freq = (COST_UPDATE_TYPE)2,
-  .mode_cost_upd_freq = (COST_UPDATE_TYPE)2,
-  .mv_cost_upd_freq = (COST_UPDATE_TYPE)3,
+  .coeff_cost_upd_freq = COST_UPD_OFF,
+  .mode_cost_upd_freq = COST_UPD_OFF,
+  .mv_cost_upd_freq = COST_UPD_OFF,
   .sb_multipass_unit_test = 0,
   .enable_subgop_stats = 0,
   .max_drl_refmvs = 0,
@@ -1166,8 +1166,8 @@ static avm_codec_err_t validate_config(avm_codec_alg_priv_t *ctx,
   RANGE_CHECK_HI(extra_cfg, frame_multi_qmatrix_unit_test, 4);
   RANGE_CHECK_HI(extra_cfg, sef_with_order_hint_test, 2);
   RANGE_CHECK_HI(extra_cfg, multi_seq_header_test, 2);
-  RANGE_CHECK(extra_cfg, coeff_cost_upd_freq, 0, 2);
-  RANGE_CHECK(extra_cfg, mode_cost_upd_freq, 0, 2);
+  RANGE_CHECK(extra_cfg, coeff_cost_upd_freq, 0, 3);
+  RANGE_CHECK(extra_cfg, mode_cost_upd_freq, 0, 3);
   RANGE_CHECK(extra_cfg, mv_cost_upd_freq, 0, 3);
 
   RANGE_CHECK(extra_cfg, min_partition_size, 4, 256);

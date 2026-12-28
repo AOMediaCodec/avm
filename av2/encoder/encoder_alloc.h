@@ -340,6 +340,8 @@ static AVM_INLINE void dealloc_compressor_data(AV2_COMP *cpi) {
   cpi->td.dv_joint_shell_cost = NULL;
   cpi->td.mb.dv_costs.dv_joint_shell_cost = NULL;
   av2_zero(cpi->td.mb.mv_costs.dv_joint_shell_cost);
+  cpi->rd.cost_init_mask = 0;
+  cpi->rd.mv_prec_init_mask = 0;
   avm_free(cpi->td.tx_result_cache);
   cpi->td.tx_result_cache = NULL;
   cpi->td.mb.txfm_search_info.tx_result_cache = NULL;
