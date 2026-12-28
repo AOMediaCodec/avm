@@ -77,6 +77,9 @@ extern "C" {
 // Number of frames required to test for scene cut detection
 #define SCENE_CUT_KEY_TEST_INTERVAL 16
 
+// Default number of reference frames allowed for same-reference compound mode.
+#define NUM_SAME_REF_COMPOUND 2
+
 // Rational number with an int64 numerator
 // This structure holds a fractional value
 typedef struct avm_rational64 {

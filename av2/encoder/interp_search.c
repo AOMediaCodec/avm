@@ -522,9 +522,11 @@ int64_t av2_interpolation_filter_search(
   *rd = RDCOST(x->rdmult, *switchable_rate + rd_stats.rate, rd_stats.dist);
   x->pred_sse[ref_frame] = (unsigned int)(rd_stats_luma.sse >> 4);
 
-  // Dry pass: keep the default interpolation filter instead of searching for
-  // one. The prediction above was already built with it.
-  if (x->two_pass.apply_dry_pass_shortcuts) {
+  // Dry pass or lightweight RT RD compound: keep the default interpolation
+  // filter instead of searching for one. The prediction above was already
+  // built with it.
+  if (x->two_pass.apply_dry_pass_shortcuts ||
+      (has_second_ref(mbmi) && cpi->sf.rt_sf.use_comp_ref_rd)) {
     return 0;
   }
 

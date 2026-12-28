@@ -1780,6 +1780,13 @@ typedef struct REALTIME_SPEED_FEATURES {
   // 0: Disabled (single-reference only)
   // 1: Enabled
   int use_comp_ref_nonrd;
+
+  // Enable lightweight one-sided compound averaging prediction (NEAR_NEARMV
+  // with COMPOUND_AVERAGE / CWP_EQUAL, no motion search) in RD inter mode
+  // search on realtime non-screen content:
+  // 0: Disabled (single-reference only when frame_parameter_update == 0)
+  // 1: Enabled
+  int use_comp_ref_rd;
 } REALTIME_SPEED_FEATURES;
 
 typedef struct LC_DEC_SPEED_FEATURES {
