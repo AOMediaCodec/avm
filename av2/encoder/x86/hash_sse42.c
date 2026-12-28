@@ -19,7 +19,9 @@
 #include "config/av2_rtcd.h"
 
 #include "avm/avm_integer.h"
+#ifdef __x86_64__
 #include "avm_ports/avm_once.h"
+#endif
 
 // Byte-boundary alignment issues
 #define ALIGN_SIZE 8

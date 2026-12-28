@@ -394,7 +394,8 @@ static void set_good_speed_features_lowdelay_framesize_independent(
     AV2_COMP *const cpi, SPEED_FEATURES *const sf, int speed) {
   // TODO: implement low-delay speed features
   const AV2_COMMON *const cm = &cpi->common;
-
+  const int eff_min = get_sf_min_side(cpi);
+  const int is_270p_or_lesser = eff_min <= 270;
   // These two-pass speedups do not pay off in low delay.
   sf->part_sf.wet_pass_reuse_dry_refs_on_skip = 0;
   sf->part_sf.dry_pass_lite_below_trust = 0;
@@ -410,9 +411,10 @@ static void set_good_speed_features_lowdelay_framesize_independent(
     sf->inter_sf.disable_bawp = 1;
     sf->tx_sf.enable_trellis_deadzone_boost = true;
     sf->rd_sf.enable_tcq_coeff_opt_threshold = true;
-    // The dry pass ranks the partitions without IntraBC.
-    sf->inter_sf.dry_pass_skip_intrabc = 1;
-    if (!av2_is_strong_scc(cpi)) {
+
+    // Low delay: a lighter dry pass of the fast two-pass partition search. Not
+    // at 270p and below, nor for screen content.
+    if (!is_270p_or_lesser && !av2_is_strong_scc(cpi)) {
       // Pyramid levels >= 4: where the dry pass searches NEWMV on the other
       // references, the full-pel search stays within 4 pels of its start
       // vector.
@@ -420,6 +422,8 @@ static void set_good_speed_features_lowdelay_framesize_independent(
         sf->mv_sf.dry_pass_other_ref_search_range = 4;
       // The dry pass limits the chroma search of every intra candidate.
       sf->intra_sf.dry_pass_limit_intra_chroma_search = 1;
+      // The dry pass ranks the partitions without IntraBC.
+      sf->inter_sf.dry_pass_skip_intrabc = 1;
     }
   }
 }
@@ -2976,10 +2980,11 @@ static void set_low_delay_qindex_features(AV2_COMP *cpi, int speed) {
   const int qindex = get_qindex_8bit_equiv(cm->quant_params.base_qindex,
                                            cm->seq_params.bit_depth);
 
-  // Pyramid levels >= 4, without strong screen content: the blocks keep the
-  // default interpolation filter, so that the frame does not signal filters.
+  // Pyramid levels >= 4, above 270p, without screen content: the blocks keep
+  // the default interpolation filter, so that the frame does not signal
+  // filters.
   if (qindex >= 120 && cm->current_frame.pyramid_level >= 4 &&
-      !av2_is_strong_scc(cpi))
+      get_sf_min_side(cpi) > 270 && !av2_is_strong_scc(cpi))
     sf->interp_sf.skip_interp_filter_search = 1;
 }
 
