@@ -90,6 +90,13 @@ avm_image_t *avm_img_alloc_with_cb(avm_image_t *img, avm_img_fmt_t fmt,
                                    avm_alloc_img_data_cb_fn_t alloc_cb,
                                    void *cb_priv);
 
+typedef void (*avm_img_upshift_plane_fn_t)(uint8_t *dst, ptrdiff_t dst_stride,
+                                           const uint8_t *src,
+                                           ptrdiff_t src_stride, int width,
+                                           int height, int input_shift);
+
+avm_img_upshift_plane_fn_t avm_select_upshift_plane_fn(int is_highbd);
+
 void avm_img_upshift(avm_image_t *dst, const avm_image_t *src, int input_shift);
 
 static AVM_INLINE void avm_img_zero_plane_u16(uint8_t *dst,
