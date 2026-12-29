@@ -214,6 +214,80 @@ TEST_P(AqSegmentTest, TestNoMisMatchExtDeltaQ) {
   ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
 }
 
+// A small textured clip that pans at a constant speed, so that many frames are
+// coded as TIP direct output.
+class PanningVideoSource : public ::libavm_test::DummyVideoSource {
+ public:
+  PanningVideoSource(unsigned int size, unsigned int limit) {
+    SetSize(size, size);
+    set_limit(limit);
+  }
+
+ protected:
+  static int Triangle(int x, int period) {
+    const int phase = x % (2 * period);
+    return phase < period ? phase : 2 * period - phase;
+  }
+
+  virtual void FillFrame() {
+    for (int plane = 0; plane < 3; ++plane) {
+      const int w = plane ? (img_->d_w + 1) >> 1 : img_->d_w;
+      const int h = plane ? (img_->d_h + 1) >> 1 : img_->d_h;
+      for (int y = 0; y < h; ++y) {
+        uint8_t *const row = img_->planes[plane] + y * img_->stride[plane];
+        for (int x = 0; x < w; ++x) {
+          const int tx = x + 2 * frame_;
+          const int ty = y + frame_;
+          row[x] = plane ? 128
+                         : 40 + 7 * Triangle(tx, 13) + 5 * Triangle(ty, 11) +
+                               ((tx * 37 + ty * 101 + tx * ty * 13) & 15);
+        }
+      }
+    }
+  }
+};
+
+// Segmentation information is not coded for TIP direct output frames. Validate
+// that such frames do not cause a mismatch in the frames that follow them.
+class AqSegmentTipOutputTest
+    : public ::libavm_test::CodecTestWith3Params<int, int, int>,
+      public ::libavm_test::EncoderTest {
+ protected:
+  AqSegmentTipOutputTest()
+      : EncoderTest(GET_PARAM(0)), aq_mode_(GET_PARAM(1)), size_(GET_PARAM(2)),
+        qp_(GET_PARAM(3)) {}
+  virtual ~AqSegmentTipOutputTest() {}
+
+  virtual void SetUp() {
+    InitializeConfig();
+    SetMode(::libavm_test::kOnePassGood);
+    cfg_.rc_end_usage = AVM_Q;
+    cfg_.g_lag_in_frames = aq_mode_ == 3 ? 0 : 19;
+  }
+
+  virtual void PreEncodeFrameHook(::libavm_test::VideoSource *video,
+                                  ::libavm_test::Encoder *encoder) {
+    if (video->frame() == 0) {
+      encoder->Control(AVME_SET_CPUUSED, 6);
+      encoder->Control(AVME_SET_QP, qp_);
+      encoder->Control(AV2E_SET_AQ_MODE, aq_mode_);
+    }
+  }
+
+  int aq_mode_;
+  int size_;
+  int qp_;
+};
+
+TEST_P(AqSegmentTipOutputTest, TestNoMisMatch) {
+  PanningVideoSource video(size_, 20);
+  ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
+}
+
+AV2_INSTANTIATE_TEST_SUITE(AqSegmentTipOutputTest, ::testing::Values(1, 3),
+                           ::testing::Values(16, 32),
+                           ::testing::Values(120, 161, 220));
+
 AV2_INSTANTIATE_TEST_SUITE(AqSegmentTest,
                            ::testing::Values(::libavm_test::kOnePassGood),
                            ::testing::Values(6), ::testing::Range(0, 4));
