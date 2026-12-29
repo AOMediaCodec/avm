@@ -54,6 +54,7 @@ list(
   "${AVM_ROOT}/test/decode_api_test.cc"
   "${AVM_ROOT}/test/external_frame_buffer_test.cc"
   "${AVM_ROOT}/test/invalid_file_test.cc"
+  "${AVM_ROOT}/test/ivfdec_test.cc"
   "${AVM_ROOT}/test/test_vector_test.cc"
   "${AVM_ROOT}/test/ivf_video_source.h")
 
