@@ -278,6 +278,16 @@ void av2_single_motion_search(const AV2_COMP *const cpi, MACROBLOCK *x,
     }
   }
 
+  // Dry pass: a short search on the references other than the best ranked
+  // one. The search range is part of the memo key, so the wet pass does not
+  // replay a search that this limit shortened.
+  if (cpi->sf.mv_sf.dry_pass_other_ref_search_range > 0 &&
+      x->two_pass.apply_dry_pass_shortcuts && ref_idx == 0 && ref >= 1 &&
+      !is_tip_ref_frame(ref) && mbmi->mode != WARPMV &&
+      mbmi->motion_mode == SIMPLE_TRANSLATION) {
+    search_range =
+        AVMMIN(search_range, cpi->sf.mv_sf.dry_pass_other_ref_search_range);
+  }
   // Further reduce the search range.
   if (search_range < INT_MAX) {
     const search_site_config *search_site_cfg =

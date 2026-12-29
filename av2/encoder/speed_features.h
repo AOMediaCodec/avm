@@ -758,6 +758,12 @@ typedef struct MV_SPEED_FEATURES {
   // fast search algorithms if they are called through
   // av2_single_motion_search() function
   int fast_mv_search;
+
+  // Dry pass of the fast two-pass partition search: the full-pel NEWMV search
+  // on a reference other than the best ranked one covers at most this many
+  // pels around its start vector. The wet pass searches the normal range.
+  // 0: off.
+  int dry_pass_other_ref_search_range;
 } MV_SPEED_FEATURES;
 
 /*!\cond */
@@ -1265,6 +1271,10 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   int inter_cand_gate_level;
   // Staged inter candidate funnel, see INTER_CAND_FUNNEL. Off by default.
   INTER_CAND_FUNNEL inter_cand_funnel;
+
+  // Dry pass of the fast two-pass partition search: do not search IntraBC on
+  // inter frames. The wet pass still searches it.
+  int dry_pass_skip_intrabc;
 } INTER_MODE_SPEED_FEATURES;
 
 typedef struct INTERP_FILTER_SPEED_FEATURES {
@@ -1276,6 +1286,10 @@ typedef struct INTERP_FILTER_SPEED_FEATURES {
   // Skip model RD evaluation of chroma planes during interpolation filter
   // search. Enabled for speed >= 1.
   int skip_model_rd_uv;
+
+  // Do not search the interpolation filter on the current frame: every block
+  // keeps the default filter.
+  int skip_interp_filter_search;
 } INTERP_FILTER_SPEED_FEATURES;
 
 typedef struct INTRA_MODE_SPEED_FEATURES {
@@ -1392,6 +1406,11 @@ typedef struct INTRA_MODE_SPEED_FEATURES {
   // False: Full intra search on revisited blocks.
   // True: Restricted intra search on revisited blocks.
   bool reuse_intra_mode_cache_on_revisit;
+
+  // Dry pass of the fast two-pass partition search: the chroma search of
+  // every intra candidate of an inter frame only tries UV_SMOOTH_PRED,
+  // UV_DC_PRED and CfL with derived alpha. The wet pass does not change.
+  int dry_pass_limit_intra_chroma_search;
 } INTRA_MODE_SPEED_FEATURES;
 
 typedef struct TX_SPEED_FEATURES {

@@ -19,6 +19,9 @@
 #include "config/av2_rtcd.h"
 
 #include "avm/avm_integer.h"
+#ifdef __x86_64__
+#include "avm_ports/avm_once.h"
+#endif
 
 // Byte-boundary alignment issues
 #define ALIGN_SIZE 8
@@ -30,6 +33,72 @@
     (len) -= sizeof(type);                \
     buf += sizeof(type);                  \
   }
+
+#ifdef __x86_64__
+// Bytes per stream of the two three-stream loops below.
+#define CRC32C_LONG 8192
+#define CRC32C_SHORT 256
+
+// crc32c_long[k][b] and crc32c_short[k][b]: the CRC register that the register
+// (b << 8 * k) becomes after CRC32C_LONG or CRC32C_SHORT zero bytes.
+static uint32_t crc32c_long[4][256];
+static uint32_t crc32c_short[4][256];
+
+// The register update is linear over GF(2): find what len zero bytes do to
+// each of the 32 register bits, and combine these per register byte.
+static void crc32c_fill_shift_table(uint32_t zeros[4][256], size_t len) {
+  uint32_t basis[32];
+  for (int bit = 0; bit < 32; ++bit) {
+    uint64_t crc = (uint64_t)1 << bit;
+    for (size_t i = 0; i < len; i += 8) crc = _mm_crc32_u64(crc, 0);
+    basis[bit] = (uint32_t)crc;
+  }
+  for (int k = 0; k < 4; ++k) {
+    for (int b = 0; b < 256; ++b) {
+      uint32_t crc = 0;
+      for (int bit = 0; bit < 8; ++bit) {
+        if (b & (1 << bit)) crc ^= basis[8 * k + bit];
+      }
+      zeros[k][b] = crc;
+    }
+  }
+}
+
+static void crc32c_init_shift_tables(void) {
+  crc32c_fill_shift_table(crc32c_long, CRC32C_LONG);
+  crc32c_fill_shift_table(crc32c_short, CRC32C_SHORT);
+}
+
+// The CRC register after the zero bytes that the table stands for.
+static AVM_INLINE uint64_t crc32c_shift(const uint32_t zeros[4][256],
+                                        uint64_t crc) {
+  return zeros[0][crc & 0xff] ^ zeros[1][(crc >> 8) & 0xff] ^
+         zeros[2][(crc >> 16) & 0xff] ^ zeros[3][(crc >> 24) & 0xff];
+}
+
+// CRC of three consecutive streams of stream_len bytes at buf, continuing from
+// crc. The CRC instruction has a latency of three cycles and a throughput of
+// one per cycle, so three independent streams run three times as fast as one.
+// The register after a stream that starts from crc is the register after the
+// same number of zero bytes that start from crc, XOR the register after the
+// stream that starts from zero.
+static AVM_INLINE uint64_t crc32c_three_streams(const uint32_t zeros[4][256],
+                                                uint64_t crc,
+                                                const uint8_t *buf,
+                                                size_t stream_len) {
+  uint64_t crc1 = 0;
+  uint64_t crc2 = 0;
+  const uint8_t *const end = buf + stream_len;
+  do {
+    crc = _mm_crc32_u64(crc, *(const uint64_t *)buf);
+    crc1 = _mm_crc32_u64(crc1, *(const uint64_t *)(buf + stream_len));
+    crc2 = _mm_crc32_u64(crc2, *(const uint64_t *)(buf + 2 * stream_len));
+    buf += 8;
+  } while (buf < end);
+  crc = crc32c_shift(zeros, crc) ^ crc1;
+  return crc32c_shift(zeros, crc) ^ crc2;
+}
+#endif  // __x86_64__
 
 /**
  * Calculates 32-bit CRC for the input buffer
@@ -49,6 +118,19 @@ uint32_t av2_get_crc32c_value_sse4_2(void *crc_calculator, uint8_t *p,
 
 #ifdef __x86_64__
   uint64_t crc64 = crc;
+  if (len >= 3 * CRC32C_SHORT) {
+    avm_once(crc32c_init_shift_tables);
+    while (len >= 3 * CRC32C_LONG) {
+      crc64 = crc32c_three_streams(crc32c_long, crc64, buf, CRC32C_LONG);
+      buf += 3 * CRC32C_LONG;
+      len -= 3 * CRC32C_LONG;
+    }
+    while (len >= 3 * CRC32C_SHORT) {
+      crc64 = crc32c_three_streams(crc32c_short, crc64, buf, CRC32C_SHORT);
+      buf += 3 * CRC32C_SHORT;
+      len -= 3 * CRC32C_SHORT;
+    }
+  }
   CALC_CRC(_mm_crc32_u64, crc64, uint64_t, buf, len);
   crc = (uint32_t)crc64;
 #endif

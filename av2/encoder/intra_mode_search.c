@@ -748,6 +748,14 @@ int64_t av2_rd_pick_intra_sbuv_mode(const AV2_COMP *const cpi, MACROBLOCK *x,
       if (dpcm_uv_index > 0 && ((mode != V_PRED && mode != H_PRED))) {
         continue;
       }
+      // Dry pass of an inter frame: the chroma search of every intra
+      // candidate only tries the smooth and DC modes and CfL with derived
+      // alpha.
+      if (cpi->sf.intra_sf.dry_pass_limit_intra_chroma_search &&
+          x->two_pass.apply_dry_pass_shortcuts && !frame_is_intra_only(cm) &&
+          mode != UV_SMOOTH_PRED && mode != UV_DC_PRED &&
+          mbmi->cfl_idx != CFL_DERIVED_ALPHA)
+        continue;
       int mode_cost = 0;
       if (xd->lossless[mbmi->segment_id]) {
         int dpcm_uv_cost = x->mode_costs.dpcm_uv_cost[dpcm_uv_index];

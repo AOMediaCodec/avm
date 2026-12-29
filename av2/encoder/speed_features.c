@@ -393,8 +393,9 @@ static void set_good_speed_feature_framesize_dependent(
 static void set_good_speed_features_lowdelay_framesize_independent(
     AV2_COMP *const cpi, SPEED_FEATURES *const sf, int speed) {
   // TODO: implement low-delay speed features
-  (void)cpi;
-
+  const AV2_COMMON *const cm = &cpi->common;
+  const int eff_min = get_sf_min_side(cpi);
+  const int is_270p_or_lesser = eff_min <= 270;
   // These two-pass speedups do not pay off in low delay.
   sf->part_sf.wet_pass_reuse_dry_refs_on_skip = 0;
   sf->part_sf.dry_pass_lite_below_trust = 0;
@@ -410,6 +411,20 @@ static void set_good_speed_features_lowdelay_framesize_independent(
     sf->inter_sf.disable_bawp = 1;
     sf->tx_sf.enable_trellis_deadzone_boost = true;
     sf->rd_sf.enable_tcq_coeff_opt_threshold = true;
+
+    // Low delay: a lighter dry pass of the fast two-pass partition search. Not
+    // at 270p and below, nor for screen content.
+    if (!is_270p_or_lesser && !av2_is_strong_scc(cpi)) {
+      // Pyramid levels >= 4: where the dry pass searches NEWMV on the other
+      // references, the full-pel search stays within 4 pels of its start
+      // vector.
+      if (cm->current_frame.pyramid_level >= 4)
+        sf->mv_sf.dry_pass_other_ref_search_range = 4;
+      // The dry pass limits the chroma search of every intra candidate.
+      sf->intra_sf.dry_pass_limit_intra_chroma_search = 1;
+      // The dry pass ranks the partitions without IntraBC.
+      sf->inter_sf.dry_pass_skip_intrabc = 1;
+    }
   }
 }
 
@@ -1726,6 +1741,7 @@ static AVM_INLINE void init_mv_sf(MV_SPEED_FEATURES *mv_sf) {
   mv_sf->warp_mv_refine_early_term = false;
   mv_sf->fast_motion_estimation_on_block_256 = 0;
   mv_sf->fast_mv_search = 0;
+  mv_sf->dry_pass_other_ref_search_range = 0;
 }
 
 static AVM_INLINE void init_flexmv_sf(
@@ -1836,11 +1852,13 @@ static AVM_INLINE void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
   inter_sf->reuse_mv_for_warp_newmv = 0;
   inter_sf->skip_amvd_search_in_dry_pass = false;
   inter_sf->inter_cand_gate_level = 0;
+  inter_sf->dry_pass_skip_intrabc = 0;
 }
 
 static AVM_INLINE void init_interp_sf(INTERP_FILTER_SPEED_FEATURES *interp_sf) {
   interp_sf->use_interp_filter = 0;
   interp_sf->skip_model_rd_uv = 0;
+  interp_sf->skip_interp_filter_search = 0;
 }
 
 static AVM_INLINE void init_intra_sf(INTRA_MODE_SPEED_FEATURES *intra_sf) {
@@ -1863,6 +1881,7 @@ static AVM_INLINE void init_intra_sf(INTRA_MODE_SPEED_FEATURES *intra_sf) {
   intra_sf->intrabc_max_rd_cands = -1;
   intra_sf->intrabc_skip_int_qtr_rd = false;
   intra_sf->reuse_intra_mode_cache_on_revisit = false;
+  intra_sf->dry_pass_limit_intra_chroma_search = 0;
 
   intra_sf->disable_smooth_intra = 0;
 }
@@ -2950,6 +2969,25 @@ static void set_faster_speed_features(AV2_COMP *cpi, int speed) {
   set_speed_feature_params(cpi);
 }
 
+// Low delay, cpu-used >= 7: speed features of the inter frames that depend on
+// the base qindex of the frame. The thresholds are in the 8-bit qindex scale.
+static void set_low_delay_qindex_features(AV2_COMP *cpi, int speed) {
+  const AV2_COMMON *const cm = &cpi->common;
+  SPEED_FEATURES *const sf = &cpi->sf;
+  if (cpi->oxcf.mode != GOOD || speed < 7 ||
+      cpi->oxcf.gf_cfg.lag_in_frames != 0 || frame_is_intra_only(cm))
+    return;
+  const int qindex = get_qindex_8bit_equiv(cm->quant_params.base_qindex,
+                                           cm->seq_params.bit_depth);
+
+  // Pyramid levels >= 4, above 270p, without screen content: the blocks keep
+  // the default interpolation filter, so that the frame does not signal
+  // filters.
+  if (qindex >= 120 && cm->current_frame.pyramid_level >= 4 &&
+      get_sf_min_side(cpi) > 270 && !av2_is_strong_scc(cpi))
+    sf->interp_sf.skip_interp_filter_search = 1;
+}
+
 // Override some speed features based on qindex
 void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
   AV2_COMMON *const cm = &cpi->common;
@@ -3199,6 +3237,7 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
 
   set_inter_frame_speed_features(cpi, speed);
   set_faster_speed_features(cpi, speed);
+  set_low_delay_qindex_features(cpi, speed);
 
   if (cpi->oxcf.mode == GOOD && speed >= 8 && !frame_is_intra_only(cm)) {
     const int is_leaf =

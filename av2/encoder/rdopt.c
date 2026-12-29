@@ -10178,6 +10178,10 @@ static AVM_NOINLINE void try_intrabc_after_inter_search(
                           !skip_intrabc && av2_allow_intrabc(cm, xd, bsize) &&
                           (xd->tree_type != CHROMA_PART);
   if (!(try_intrabc && is_intra_mode_allowed)) return;
+  // Dry pass: rank the partitions without IntraBC (dry_pass_skip_intrabc).
+  if (cpi->sf.inter_sf.dry_pass_skip_intrabc &&
+      x->two_pass.apply_dry_pass_shortcuts)
+    return;
 
   RD_STATS this_rd_cost;
   this_rd_cost.rdcost = INT64_MAX;
