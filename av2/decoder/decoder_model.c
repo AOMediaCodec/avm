@@ -3652,13 +3652,12 @@ static void emit_rap_coverage_warning(Av2DecoderModelVerifier *verifier,
       stderr,
       "AV2_DECODER_MODEL_COVERAGE_WARNING status=INDETERMINATE "
       "code=RAP_START_CHECKS_DISABLED xlayer=%d ops=%d op=%d scope=%s "
-      "event=%" PRIu64 " cvs=%" PRIu64
-      " source_rap_starts=%zu "
-      "scope_applicable_rap_starts=%" PRIu64 " scope_rap_runs_started=%" PRIu64
+      "event=%" PRIu64 " cvs=%" PRIu64 " source_rap_starts=%" PRIu64
+      " scope_applicable_rap_starts=%" PRIu64 " scope_rap_runs_started=%" PRIu64
       " scope_rap_runs_skipped=%" PRIu64 " reason=rap_start_checks_disabled\n",
       context->key.xlayer_id, context->key.ops_id, context->key.operating_point,
       context->key.whole_xlayer ? "whole_xlayer" : "operating_point",
-      event->event_index, cvs->number, verifier->rap_start_count,
+      event->event_index, cvs->number, (uint64_t)verifier->rap_start_count,
       context->applicable_rap_starts, context->rap_runs_started,
       context->rap_runs_skipped);
   verifier->rap_coverage_warning_emitted = true;
@@ -3998,12 +3997,12 @@ static void emit_bitstream_result(Av2DecoderModelVerifier *verifier,
                                 : AV2_DM_REASON_RAP_START_CHECKS_DISABLED;
     }
     fprintf(stderr,
-            " coverage_complete=0 source_rap_starts=%zu "
-            "applicable_rap_starts=%" PRIu64 " rap_runs_started=%" PRIu64
+            " coverage_complete=0 source_rap_starts=%" PRIu64
+            " applicable_rap_starts=%" PRIu64 " rap_runs_started=%" PRIu64
             " rap_runs_skipped=%" PRIu64 " reason=%s",
-            verifier->rap_start_count, verifier->applicable_rap_starts,
-            verifier->rap_runs_started, verifier->rap_runs_skipped,
-            indeterminate_reason_name(reason));
+            (uint64_t)verifier->rap_start_count,
+            verifier->applicable_rap_starts, verifier->rap_runs_started,
+            verifier->rap_runs_skipped, indeterminate_reason_name(reason));
   }
   fprintf(stderr, "\n");
   verifier->bitstream_result_emitted = true;

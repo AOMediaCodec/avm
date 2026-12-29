@@ -11,6 +11,7 @@
  */
 
 #include <math.h>
+#include <string.h>
 
 #include "av2/common/common.h"
 #include "av2/common/entropymode.h"
@@ -380,37 +381,15 @@ void av2_build_vq_amvd_nmv_cost_table(MvCosts *mv_costs,
     mv_costs->amvd_index_sign_cost[i][1] = av2_cost_literal(1);
   }
 
-  for (int row_index = 0; row_index <= MAX_AMVD_INDEX; row_index++) {
-    for (int col_index = 0; col_index <= MAX_AMVD_INDEX; col_index++) {
-      mv_costs->amvd_index_mag_cost[row_index][col_index] = 0;
-
-      // In current AMVD encoder, one of the row_index or col_index has to be 0
-      if (row_index && col_index) continue;
-      const MV mv_diff_index = { row_index, col_index };
-      const MV_JOINT_TYPE j = av2_get_mv_joint(&mv_diff_index);
-      assert(j < MV_JOINTS);
-      mv_costs->amvd_index_mag_cost[row_index][col_index] +=
-          amvd_joints_costs[j];
-      int code_row = mv_joint_vertical(j);
-      int code_col = mv_joint_horizontal(j);
-
-      if (code_row) {
-        const int sign = mv_diff_index.row < 0;
-        const int mag = sign ? -mv_diff_index.row : mv_diff_index.row;
-        assert(mag <= MAX_AMVD_INDEX);
-        assert(mag > 0);
-        mv_costs->amvd_index_mag_cost[row_index][col_index] +=
-            amvd_indices_costs[0][mag - 1];
-      }
-      if (code_col) {
-        const int sign = mv_diff_index.col < 0;
-        const int mag = sign ? -mv_diff_index.col : mv_diff_index.col;
-        assert(mag <= MAX_AMVD_INDEX);
-        assert(mag > 0);
-        mv_costs->amvd_index_mag_cost[row_index][col_index] +=
-            amvd_indices_costs[1][mag - 1];
-      }
-    }
+  // In current AMVD encoder, one of the row_index or col_index has to be 0.
+  memset(mv_costs->amvd_index_mag_cost, 0,
+         sizeof(mv_costs->amvd_index_mag_cost));
+  mv_costs->amvd_index_mag_cost[0][0] = amvd_joints_costs[MV_JOINT_ZERO];
+  for (int i = 1; i <= MAX_AMVD_INDEX; ++i) {
+    mv_costs->amvd_index_mag_cost[i][0] =
+        amvd_joints_costs[MV_JOINT_HZVNZ] + amvd_indices_costs[0][i - 1];
+    mv_costs->amvd_index_mag_cost[0][i] =
+        amvd_joints_costs[MV_JOINT_HNZVZ] + amvd_indices_costs[1][i - 1];
   }
 }
 
