@@ -567,6 +567,38 @@ static int enc_worker_hook(void *arg1, void *arg2) {
   return 1;
 }
 
+// Allocates ThreadData and basic scratch buffers shared by firstpass and
+// encode/TPL workers for slot i > 0 if not already present. Filter-only
+// workers leave thread_data->td == NULL. Idempotent on OOM retry here (and in
+// fp_create_enc_workers()); the remaining encode-only allocations in
+// create_enc_workers() remain unguarded on retry (though free_thread_data()
+// still cleans them up on teardown).
+static AVM_INLINE void alloc_worker_thread_data(AV2_COMMON *cm,
+                                                EncWorkerData *thread_data) {
+  if (thread_data->td == NULL) {
+    CHECK_MEM_ERROR(cm, thread_data->td,
+                    avm_memalign(32, sizeof(*thread_data->td)));
+    av2_zero(*thread_data->td);
+  }
+  ThreadData *const td = thread_data->td;
+
+  // Set up shared coeff buffers (free any partial allocation from a prior OOM).
+  if (td->shared_coeff_buf.dqcoeff_buf[MAX_MB_PLANE - 1] == NULL) {
+    av2_free_shared_coeff_buffer(&td->shared_coeff_buf);
+    av2_setup_shared_coeff_buffer(cm, &td->shared_coeff_buf);
+  }
+  if (td->src_diff_buf == NULL) {
+    CHECK_MEM_ERROR(cm, td->src_diff_buf,
+                    avm_memalign(32, MAX_MB_PLANE * MAX_SB_SQUARE *
+                                         sizeof(*td->src_diff_buf)));
+  }
+  if (td->temp_coeff_buf == NULL) {
+    CHECK_MEM_ERROR(cm, td->temp_coeff_buf,
+                    avm_memalign(32, MAX_MB_PLANE * MAX_TX_SQUARE *
+                                         sizeof(*td->temp_coeff_buf)));
+  }
+}
+
 static AVM_INLINE void create_enc_workers(AV2_COMP *cpi, int num_workers) {
   AV2_COMMON *const cm = &cpi->common;
   const AVxWorkerInterface *const winterface = avm_get_worker_interface();
@@ -575,6 +607,9 @@ static AVM_INLINE void create_enc_workers(AV2_COMP *cpi, int num_workers) {
 
   assert(mt_info->workers != NULL);
   assert(mt_info->tile_thr_data != NULL);
+  assert(num_workers <= mt_info->num_workers);
+
+  if (num_workers <= mt_info->num_enc_workers) return;
 
 #if CONFIG_MULTITHREAD
   if (cpi->oxcf.row_mt == 1) {
@@ -587,16 +622,15 @@ static AVM_INLINE void create_enc_workers(AV2_COMP *cpi, int num_workers) {
   }
 #endif
 
-  for (int i = num_workers - 1; i >= 0; i--) {
+  for (int i = mt_info->num_enc_workers; i < num_workers; ++i) {
     AVxWorker *const worker = &mt_info->workers[i];
     EncWorkerData *const thread_data = &mt_info->tile_thr_data[i];
-
-    ++mt_info->num_enc_workers;
 
     thread_data->cpi = cpi;
     thread_data->thread_id = i;
 
     if (i > 0) {
+      alloc_worker_thread_data(cm, thread_data);
       thread_data->td->sb_size = cpi->td.sb_size;
       // Set up sms_tree.
       av2_setup_sms_tree(cpi, thread_data->td);
@@ -715,6 +749,7 @@ static AVM_INLINE void create_enc_workers(AV2_COMP *cpi, int num_workers) {
           cm, thread_data->td->tctx,
           (FRAME_CONTEXT *)avm_memalign(16, sizeof(*thread_data->td->tctx)));
     winterface->sync(worker);
+    mt_info->num_enc_workers = i + 1;
   }
 }
 
@@ -758,30 +793,14 @@ void av2_create_workers(AV2_COMP *cpi, int num_workers) {
   CHECK_MEM_ERROR(cm, mt_info->tile_thr_data,
                   avm_calloc(num_workers, sizeof(*mt_info->tile_thr_data)));
 
-  for (int i = num_workers - 1; i >= 0; i--) {
+  // Leave tile_thr_data[i].td NULL here; ThreadData and scratch buffers are
+  // allocated lazily by create_enc_workers() and fp_create_enc_workers() so
+  // filter-only workers do not hold encode-stage memory.
+  for (int i = 0; i < num_workers; ++i) {
     AVxWorker *const worker = &mt_info->workers[i];
-    EncWorkerData *const thread_data = &mt_info->tile_thr_data[i];
-
     winterface->init(worker);
     worker->thread_name = "avm enc worker";
-
-    if (i > 0) {
-      // Allocate thread data.
-      CHECK_MEM_ERROR(cm, thread_data->td,
-                      avm_memalign(32, sizeof(*thread_data->td)));
-      av2_zero(*thread_data->td);
-
-      // Set up shared coeff buffers.
-      av2_setup_shared_coeff_buffer(cm, &thread_data->td->shared_coeff_buf);
-      CHECK_MEM_ERROR(
-          cm, thread_data->td->src_diff_buf,
-          avm_memalign(32, MAX_MB_PLANE * MAX_SB_SQUARE *
-                               sizeof(*thread_data->td->src_diff_buf)));
-      CHECK_MEM_ERROR(
-          cm, thread_data->td->temp_coeff_buf,
-          avm_memalign(32, MAX_MB_PLANE * MAX_TX_SQUARE *
-                               sizeof(*thread_data->td->temp_coeff_buf)));
-    }
+    mt_info->tile_thr_data[i].thread_id = i;
     ++mt_info->num_workers;
   }
 
@@ -805,6 +824,9 @@ static AVM_INLINE void fp_create_enc_workers(AV2_COMP *cpi, int num_workers) {
 
   assert(mt_info->workers != NULL);
   assert(mt_info->tile_thr_data != NULL);
+  assert(num_workers <= mt_info->num_workers);
+
+  if (num_workers <= mt_info->num_fp_workers) return;
 
 #if CONFIG_MULTITHREAD
   AV2EncRowMultiThreadInfo *enc_row_mt = &mt_info->enc_row_mt;
@@ -815,21 +837,22 @@ static AVM_INLINE void fp_create_enc_workers(AV2_COMP *cpi, int num_workers) {
   }
 #endif
 
-  for (int i = num_workers - 1; i >= 0; i--) {
+  for (int i = mt_info->num_fp_workers; i < num_workers; ++i) {
     AVxWorker *const worker = &mt_info->workers[i];
     EncWorkerData *const thread_data = &mt_info->tile_thr_data[i];
-
-    ++mt_info->num_fp_workers;
 
     thread_data->cpi = cpi;
     thread_data->thread_id = i;
 
     if (i > 0) {
+      alloc_worker_thread_data(cm, thread_data);
       // Set up firstpass PICK_MODE_CONTEXT.
-      thread_data->td->firstpass_ctx = av2_alloc_pmc(
-          cm, SHARED_PART, 0, 0, BLOCK_16X16, NULL, PARTITION_NONE, 0,
-          cm->seq_params.subsampling_x, cm->seq_params.subsampling_y,
-          &thread_data->td->shared_coeff_buf);
+      if (thread_data->td->firstpass_ctx == NULL) {
+        thread_data->td->firstpass_ctx = av2_alloc_pmc(
+            cm, SHARED_PART, 0, 0, BLOCK_16X16, NULL, PARTITION_NONE, 0,
+            cm->seq_params.subsampling_x, cm->seq_params.subsampling_y,
+            &thread_data->td->shared_coeff_buf);
+      }
 
       // The thread was started in av2_create_workers().
 #if CONFIG_MULTITHREAD
@@ -840,6 +863,7 @@ static AVM_INLINE void fp_create_enc_workers(AV2_COMP *cpi, int num_workers) {
       thread_data->td = &cpi->td;
     }
     winterface->sync(worker);
+    mt_info->num_fp_workers = i + 1;
   }
 }
 
@@ -1259,11 +1283,10 @@ void av2_encode_tiles_mt(AV2_COMP *cpi) {
   if (cpi->allocated_tiles < tile_cols * tile_rows) av2_alloc_tile_data(cpi);
 
   av2_init_tile_data(cpi);
-  // Only run once to create threads and allocate thread data.
-  if (mt_info->num_enc_workers == 0) {
-    create_enc_workers(cpi, mt_info->num_workers);
+  // Lazily allocate encode worker data only for the workers used here.
+  if (num_workers > mt_info->num_enc_workers) {
+    create_enc_workers(cpi, num_workers);
   }
-  num_workers = AVMMIN(num_workers, mt_info->num_enc_workers);
   prepare_enc_workers(cpi, enc_worker_hook, num_workers);
   launch_enc_workers(&cpi->mt_info, num_workers);
   sync_enc_workers(&cpi->mt_info, cm, num_workers);
@@ -1399,11 +1422,10 @@ void av2_encode_tiles_row_mt(AV2_COMP *cpi) {
     }
   }
 
-  // Only run once to create threads and allocate thread data.
-  if (mt_info->num_enc_workers == 0) {
-    create_enc_workers(cpi, mt_info->num_workers);
+  // Lazily allocate encode worker data only for the workers used here.
+  if (num_workers > mt_info->num_enc_workers) {
+    create_enc_workers(cpi, num_workers);
   }
-  num_workers = AVMMIN(num_workers, mt_info->num_enc_workers);
   assign_tile_to_thread(thread_id_to_tile_id, tile_cols * tile_rows,
                         num_workers);
   prepare_enc_workers(cpi, enc_row_mt_worker_hook, num_workers);
@@ -1465,8 +1487,10 @@ void av2_fp_encode_tiles_row_mt(AV2_COMP *cpi) {
   }
 
   num_workers = AVMMIN(num_workers, mt_info->num_workers);
-  // Only run once to create threads and allocate thread data.
-  if (mt_info->num_fp_workers == 0) fp_create_enc_workers(cpi, num_workers);
+  // Lazily allocate firstpass worker data only for the workers used here.
+  if (num_workers > mt_info->num_fp_workers) {
+    fp_create_enc_workers(cpi, num_workers);
+  }
   assign_tile_to_thread(thread_id_to_tile_id, tile_cols * tile_rows,
                         num_workers);
   fp_prepare_enc_workers(cpi, fp_enc_row_mt_worker_hook, num_workers);
@@ -1680,10 +1704,8 @@ void av2_mc_flow_dispenser_mt(AV2_COMP *cpi) {
   int mb_rows = mi_params->mb_rows;
   int num_workers = compute_num_tpl_workers(cpi);
 
-  if (num_workers > 1) {
-    if (mt_info->num_enc_workers == 0)
-      create_enc_workers(cpi, mt_info->num_workers);
-    num_workers = AVMMIN(num_workers, mt_info->num_enc_workers);
+  if (num_workers > 1 && num_workers > mt_info->num_enc_workers) {
+    create_enc_workers(cpi, num_workers);
   }
 
   if (mb_rows != tpl_sync->rows) {

@@ -10,22 +10,30 @@
  * aomedia.org/license/patent-license/.
  */
 
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
 
 #include "config/avm_config.h"
 
+#include "av2/encoder/encoder.h"
+#include "av2/encoder/encoder_utils.h"
+#include "av2/encoder/ethread.h"
+#include "av2/encoder/firstpass.h"
+#include "av2/encoder/lookahead.h"
+#include "avm_mem/avm_mem.h"
+#include "avm_scale/yv12config.h"
+#include "avm_util/avm_thread.h"
 #include "test/codec_factory.h"
 #include "test/encode_test_driver.h"
 #include "test/md5_helper.h"
 #include "test/util.h"
 #include "test/y4m_video_source.h"
 #include "test/yuv_video_source.h"
-#include "av2/encoder/encoder.h"
-#include "av2/encoder/ethread.h"
-#include "av2/encoder/firstpass.h"
-#include "avm_util/avm_thread.h"
 
 namespace {
 const size_t kFirstPassStatsSz = sizeof(FIRSTPASS_STATS);
@@ -921,6 +929,329 @@ TEST(AV2RunWorkersTest, RunsEveryWorker) {
           << "num_workers " << num_workers << " worker " << i;
     }
     for (AVxWorker &worker : workers) winterface->end(&worker);
+  }
+}
+
+struct ScopedBufferPool {
+  BufferPool *pool = nullptr;
+  bool mutex_inited = false;
+  ScopedBufferPool() {
+    pool = static_cast<BufferPool *>(avm_calloc(1, sizeof(BufferPool)));
+    if (pool != nullptr) {
+      mutex_inited = (pthread_mutex_init(&pool->pool_mutex, nullptr) == 0);
+    }
+  }
+  ~ScopedBufferPool() {
+    if (pool == nullptr) return;
+    if (mutex_inited) pthread_mutex_destroy(&pool->pool_mutex);
+    avm_free(pool);
+  }
+};
+
+struct CompressorDeleter {
+  void operator()(AV2_COMP *cpi) const {
+    if (cpi != nullptr) av2_remove_compressor(cpi);
+  }
+};
+
+using ScopedCompressor = std::unique_ptr<AV2_COMP, CompressorDeleter>;
+
+AV2EncoderConfig MakeWorkerAllocConfig(int width, int height, int max_threads,
+                                       int row_mt, int tile_cols, int tile_rows,
+                                       bool is_lap = false) {
+  AV2EncoderConfig oxcf;
+  memset(&oxcf, 0, sizeof(oxcf));
+  oxcf.profile = MAIN_420_10_IP1;
+  oxcf.mode = is_lap ? GOOD : REALTIME;
+  oxcf.pass = AVM_RC_ONE_PASS;
+  oxcf.speed = is_lap ? 0 : 8;
+  oxcf.max_threads = max_threads;
+  oxcf.row_mt = row_mt;
+  oxcf.border_in_pixels = AVM_BORDER_IN_PIXELS;
+  oxcf.frm_dim_cfg.width = width;
+  oxcf.frm_dim_cfg.height = height;
+  oxcf.input_cfg.init_framerate = 30.0;
+  oxcf.input_cfg.input_bit_depth = 8;
+  oxcf.tool_cfg.bit_depth = AVM_BITS_10;
+  oxcf.tool_cfg.dpb_size = 3;
+  oxcf.tool_cfg.superblock_size = AVM_SUPERBLOCK_SIZE_64X64;
+  oxcf.tool_cfg.operating_points_count = 1;
+  oxcf.tool_cfg.enable_cdef = !is_lap;
+  oxcf.tool_cfg.enable_deblocking = !is_lap;
+  oxcf.rc_cfg.mode = is_lap ? AVM_Q : AVM_CBR;
+  oxcf.rc_cfg.target_bandwidth = 500000;
+  oxcf.rc_cfg.worst_allowed_q = 200;
+  oxcf.rc_cfg.best_allowed_q = 2;
+  oxcf.rc_cfg.starting_buffer_level_ms = 600;
+  oxcf.rc_cfg.optimal_buffer_level_ms = 600;
+  oxcf.rc_cfg.maximum_buffer_size_ms = 1000;
+  oxcf.rc_cfg.under_shoot_pct = 50;
+  oxcf.rc_cfg.over_shoot_pct = 50;
+  oxcf.kf_cfg.key_freq_max = 90000;
+  oxcf.kf_cfg.auto_key = 1;
+  oxcf.ref_frm_cfg.max_reference_frames = 3;
+  oxcf.gf_cfg.lag_in_frames = 0;
+  oxcf.gf_cfg.min_gf_interval = 4;
+  oxcf.gf_cfg.max_gf_interval = 16;
+  oxcf.q_cfg.qm_minlevel = 5;
+  oxcf.q_cfg.qm_maxlevel = 9;
+  oxcf.part_cfg.min_partition_size = 4;
+  oxcf.part_cfg.max_partition_size = 64;
+  oxcf.part_cfg.max_partition_aspect_ratio = 4;
+  oxcf.motion_mode_cfg.seq_enabled_motion_modes = (1 << SIMPLE_TRANSLATION);
+  oxcf.cost_upd_freq.coeff = COST_UPD_TILE;
+  oxcf.cost_upd_freq.mode = COST_UPD_TILE;
+  oxcf.cost_upd_freq.mv = COST_UPD_OFF;
+  oxcf.resize_cfg.resize_scale_denominator = SCALE_NUMERATOR;
+  oxcf.resize_cfg.resize_kf_scale_denominator = SCALE_NUMERATOR;
+  oxcf.algo_cfg.cdf_update_mode = 1;
+  oxcf.algo_cfg.cross_frame_cdf_init_mode = 1;
+  oxcf.tile_cfg.num_tile_groups = 1;
+  oxcf.tile_cfg.tile_columns = tile_cols;
+  oxcf.tile_cfg.tile_rows = tile_rows;
+  for (int i = 0; i < FIXED_QP_OFFSET_COUNT; ++i) {
+    oxcf.q_cfg.fixed_qp_offsets[i] = -1.0;
+  }
+  for (int i = 0; i < MAX_NUM_OPERATING_POINTS; ++i) {
+    oxcf.target_seq_level_idx[i] = SEQ_LEVEL_MAX;
+  }
+  return oxcf;
+}
+
+void EncodeBlankFrame(AV2_COMP *cpi, int width, int height, int64_t pts,
+                      bool expect_packet) {
+  YV12_BUFFER_CONFIG src;
+  memset(&src, 0, sizeof(src));
+  ASSERT_EQ(avm_alloc_frame_buffer(&src, width, height, 1, 1,
+                                   AVM_BORDER_IN_PIXELS, 0, false),
+            0);
+  src.bit_depth = 10;
+  for (int r = 0; r < src.y_crop_height; ++r) {
+    std::fill_n(src.y_buffer + r * src.y_stride, src.y_crop_width,
+                static_cast<uint16_t>(512 + (r & 15)));
+  }
+  for (int r = 0; r < src.uv_crop_height; ++r) {
+    std::fill_n(src.u_buffer + r * src.uv_stride, src.uv_crop_width, 512);
+    std::fill_n(src.v_buffer + r * src.uv_stride, src.uv_crop_width, 512);
+  }
+  const int receive_ret = av2_receive_raw_frame(cpi, 0, &src, pts, pts + 1);
+  avm_free_frame_buffer(&src);
+  ASSERT_EQ(receive_ret, 0);
+
+  std::vector<uint8_t> cx_buf(expect_packet ? (1 << 20) : 0);
+  const avm_rational64_t ts_ratio = { 1, 1 };
+  unsigned int frame_flags = 0;
+  size_t size = 0;
+  int64_t ts_start = pts;
+  int64_t ts_end = pts + 1;
+  ASSERT_EQ(av2_get_compressed_data(cpi, &frame_flags, &size,
+                                    expect_packet ? cx_buf.data() : nullptr,
+                                    &ts_start, &ts_end,
+                                    /*flush=*/expect_packet ? 0 : 1, &ts_ratio,
+                                    /*dm_starts_temporal_unit=*/false),
+            AVM_CODEC_OK);
+  if (expect_packet) {
+    EXPECT_GT(size, 0u);
+  }
+}
+
+// Filter-only workers in mt_info->workers must not allocate ThreadData or
+// encode-stage buffers, and tile-MT/row-MT must allocate (and lazily grow)
+// only up to the worker count actually needed by the encode stage.
+TEST(AV2WorkerThreadDataTest, AllocatesOnlyUsedEncodeWorkers) {
+  av2_initialize_enc();
+  constexpr int kWidth = 512;
+  constexpr int kHeight = 512;
+  constexpr int kPoolWorkers = 16;
+
+  // Tile-MT: 0 (1x1) -> 2 (2x1) -> 4 (2x2) within a 16-worker pool.
+  {
+    ScopedBufferPool pool_guard;
+    ASSERT_TRUE(pool_guard.mutex_inited);
+    std::vector<FIRSTPASS_STATS> stats_buf(
+        get_stats_buf_size(/*num_lap_buffer=*/0, MAX_LAG_BUFFERS));
+    STATS_BUFFER_CTX stats_ctx = {};
+    stats_ctx.stats_in_start = stats_buf.data();
+    stats_ctx.stats_in_end = stats_buf.data();
+    stats_ctx.stats_in_buf_end = stats_buf.data() + stats_buf.size();
+
+    AV2EncoderConfig oxcf =
+        MakeWorkerAllocConfig(kWidth, kHeight, kPoolWorkers, /*row_mt=*/0,
+                              /*tile_cols=*/0, /*tile_rows=*/0);
+    ScopedCompressor cpi_owner(
+        av2_create_compressor(&oxcf, pool_guard.pool, stats_buf.data(),
+                              ENCODE_STAGE, 0, -1, &stats_ctx));
+    AV2_COMP *const cpi = cpi_owner.get();
+    ASSERT_NE(cpi, nullptr);
+    cpi->lookahead = av2_lookahead_init(kWidth, kHeight, 1, 1, 0,
+                                        AVM_BORDER_IN_PIXELS, 0, 0, 0, 0);
+    ASSERT_NE(cpi->lookahead, nullptr);
+    av2_check_initial_width(cpi, 1, 1);
+    // Allow mid-stream tile count changes on the same compressor instance.
+    cpi->common.seq_params.tile_params.allow_tile_info_change = 1;
+
+    av2_create_workers(cpi, kPoolWorkers);
+    ASSERT_EQ(cpi->mt_info.num_workers, kPoolWorkers);
+    EXPECT_EQ(cpi->mt_info.num_enc_workers, 0);
+    for (int i = 0; i < kPoolWorkers; ++i) {
+      EXPECT_EQ(cpi->mt_info.tile_thr_data[i].td, nullptr) << "worker " << i;
+    }
+
+    // Single tile: CDEF/LPF run across the 16-worker pool, no encode workers.
+    ASSERT_NO_FATAL_FAILURE(EncodeBlankFrame(cpi, kWidth, kHeight, 0, true));
+    EXPECT_EQ(cpi->mt_info.num_enc_workers, 0);
+    for (int i = 0; i < kPoolWorkers; ++i) {
+      EXPECT_EQ(cpi->mt_info.tile_thr_data[i].td, nullptr) << "worker " << i;
+    }
+
+    // Grow to 2x1 tiles (2 encode workers).
+    oxcf.tile_cfg.tile_columns = 1;
+    av2_change_config(cpi, &oxcf);
+    cpi->common.seq_params.tile_params.allow_tile_info_change = 1;
+    ASSERT_NO_FATAL_FAILURE(EncodeBlankFrame(cpi, kWidth, kHeight, 1, true));
+    EXPECT_EQ(cpi->mt_info.num_enc_workers, 2);
+    EXPECT_EQ(cpi->mt_info.tile_thr_data[0].td, &cpi->td);
+    EXPECT_NE(cpi->mt_info.tile_thr_data[1].td, nullptr);
+    for (int i = 2; i < kPoolWorkers; ++i) {
+      EXPECT_EQ(cpi->mt_info.tile_thr_data[i].td, nullptr) << "worker " << i;
+    }
+
+    // Grow to 2x2 tiles (4 encode workers).
+    oxcf.tile_cfg.tile_rows = 1;
+    av2_change_config(cpi, &oxcf);
+    cpi->common.seq_params.tile_params.allow_tile_info_change = 1;
+    ASSERT_NO_FATAL_FAILURE(EncodeBlankFrame(cpi, kWidth, kHeight, 2, true));
+    EXPECT_EQ(cpi->mt_info.num_enc_workers, 4);
+    for (int i = 1; i < 4; ++i) {
+      EXPECT_NE(cpi->mt_info.tile_thr_data[i].td, nullptr) << "worker " << i;
+    }
+    for (int i = 4; i < kPoolWorkers; ++i) {
+      EXPECT_EQ(cpi->mt_info.tile_thr_data[i].td, nullptr) << "worker " << i;
+    }
+  }
+
+  // Row-MT: 512x512 with 64x64 SBs (8x8) and 1x1 tile uses 4 workers.
+  {
+    ScopedBufferPool pool_guard;
+    ASSERT_TRUE(pool_guard.mutex_inited);
+    std::vector<FIRSTPASS_STATS> stats_buf(
+        get_stats_buf_size(/*num_lap_buffer=*/0, MAX_LAG_BUFFERS));
+    STATS_BUFFER_CTX stats_ctx = {};
+    stats_ctx.stats_in_start = stats_buf.data();
+    stats_ctx.stats_in_end = stats_buf.data();
+    stats_ctx.stats_in_buf_end = stats_buf.data() + stats_buf.size();
+
+    AV2EncoderConfig oxcf =
+        MakeWorkerAllocConfig(kWidth, kHeight, kPoolWorkers, /*row_mt=*/1,
+                              /*tile_cols=*/0, /*tile_rows=*/0);
+    ScopedCompressor cpi_owner(
+        av2_create_compressor(&oxcf, pool_guard.pool, stats_buf.data(),
+                              ENCODE_STAGE, 0, -1, &stats_ctx));
+    AV2_COMP *const cpi = cpi_owner.get();
+    ASSERT_NE(cpi, nullptr);
+    cpi->lookahead = av2_lookahead_init(kWidth, kHeight, 1, 1, 0,
+                                        AVM_BORDER_IN_PIXELS, 0, 0, 0, 0);
+    ASSERT_NE(cpi->lookahead, nullptr);
+    av2_check_initial_width(cpi, 1, 1);
+
+    av2_create_workers(cpi, kPoolWorkers);
+    ASSERT_NO_FATAL_FAILURE(EncodeBlankFrame(cpi, kWidth, kHeight, 0, true));
+    EXPECT_EQ(cpi->mt_info.num_enc_workers, 4);
+    for (int i = 0; i < 4; ++i) {
+      ASSERT_NE(cpi->mt_info.tile_thr_data[i].td, nullptr) << "worker " << i;
+      EXPECT_NE(cpi->mt_info.tile_thr_data[i].td->tctx, nullptr)
+          << "worker " << i;
+    }
+    for (int i = 4; i < kPoolWorkers; ++i) {
+      EXPECT_EQ(cpi->mt_info.tile_thr_data[i].td, nullptr) << "worker " << i;
+    }
+  }
+}
+
+// Shared tile_thr_data between a LAP firstpass compressor and the main encoder
+// must preserve firstpass_ctx and encode buffers regardless of init order, and
+// leave unused trailing pool slots with td == nullptr.
+TEST(AV2WorkerThreadDataTest, FirstPassAndEncodeShareWorkersLazily) {
+  av2_initialize_enc();
+  constexpr int kWidth = 256;
+  constexpr int kHeight = 256;
+  constexpr int kPoolWorkers = 16;
+
+  // 256x256 -> 16x16 MBs -> 8 firstpass workers; 2x1 tiles -> 2 encode workers.
+  for (bool lap_first : { true, false }) {
+    ScopedBufferPool pool_enc;
+    ScopedBufferPool pool_lap;
+    ASSERT_TRUE(pool_enc.mutex_inited && pool_lap.mutex_inited);
+    std::vector<FIRSTPASS_STATS> stats_buf(
+        get_stats_buf_size(/*num_lap_buffer=*/1, MAX_LAG_BUFFERS));
+    STATS_BUFFER_CTX stats_ctx = {};
+    stats_ctx.stats_in_start = stats_buf.data();
+    stats_ctx.stats_in_end = stats_buf.data();
+    stats_ctx.stats_in_buf_end = stats_buf.data() + stats_buf.size();
+
+    AV2EncoderConfig oxcf_enc =
+        MakeWorkerAllocConfig(kWidth, kHeight, kPoolWorkers, /*row_mt=*/0,
+                              /*tile_cols=*/1, /*tile_rows=*/0);
+    AV2EncoderConfig oxcf_lap = MakeWorkerAllocConfig(
+        kWidth, kHeight, kPoolWorkers, /*row_mt=*/0,
+        /*tile_cols=*/0, /*tile_rows=*/0, /*is_lap=*/true);
+    // Declare lap_owner before enc_owner so cpi is destroyed before cpi_lap
+    // even on early assertion failure, matching encoder_destroy().
+    ScopedCompressor lap_owner(
+        av2_create_compressor(&oxcf_lap, pool_lap.pool, stats_buf.data(),
+                              LAP_STAGE, /*num_lap_buffers=*/1,
+                              /*lap_lag_in_frames=*/0, &stats_ctx));
+    ScopedCompressor enc_owner(
+        av2_create_compressor(&oxcf_enc, pool_enc.pool, stats_buf.data(),
+                              ENCODE_STAGE, 0, -1, &stats_ctx));
+    AV2_COMP *const cpi = enc_owner.get();
+    AV2_COMP *const cpi_lap = lap_owner.get();
+    ASSERT_NE(cpi, nullptr);
+    ASSERT_NE(cpi_lap, nullptr);
+
+    cpi->lookahead = av2_lookahead_init(kWidth, kHeight, 1, 1, 0,
+                                        AVM_BORDER_IN_PIXELS, 0, 0, 0, 0);
+    cpi_lap->lookahead = av2_lookahead_init(kWidth, kHeight, 1, 1, 1,
+                                            AVM_BORDER_IN_PIXELS, 0, 1, 0, 0);
+    ASSERT_NE(cpi->lookahead, nullptr);
+    ASSERT_NE(cpi_lap->lookahead, nullptr);
+    av2_check_initial_width(cpi, 1, 1);
+    av2_check_initial_width(cpi_lap, 1, 1);
+
+    av2_create_workers(cpi, kPoolWorkers);
+    cpi_lap->mt_info.workers = cpi->mt_info.workers;
+    cpi_lap->mt_info.tile_thr_data = cpi->mt_info.tile_thr_data;
+    cpi_lap->mt_info.num_workers = cpi->mt_info.num_workers;
+
+    if (lap_first) {
+      ASSERT_NO_FATAL_FAILURE(
+          EncodeBlankFrame(cpi_lap, kWidth, kHeight, 0, false));
+      ASSERT_NO_FATAL_FAILURE(EncodeBlankFrame(cpi, kWidth, kHeight, 0, true));
+    } else {
+      ASSERT_NO_FATAL_FAILURE(EncodeBlankFrame(cpi, kWidth, kHeight, 0, true));
+      ASSERT_NO_FATAL_FAILURE(
+          EncodeBlankFrame(cpi_lap, kWidth, kHeight, 0, false));
+    }
+
+    EXPECT_EQ(cpi->mt_info.num_enc_workers, 2) << "lap_first=" << lap_first;
+    EXPECT_EQ(cpi_lap->mt_info.num_fp_workers, 8) << "lap_first=" << lap_first;
+    ASSERT_NE(cpi->mt_info.tile_thr_data[1].td, nullptr);
+    EXPECT_NE(cpi->mt_info.tile_thr_data[1].td->firstpass_ctx, nullptr);
+    EXPECT_NE(cpi->mt_info.tile_thr_data[1].td->counts, nullptr);
+    for (int i = 2; i < 8; ++i) {
+      ASSERT_NE(cpi->mt_info.tile_thr_data[i].td, nullptr) << "worker " << i;
+      EXPECT_NE(cpi->mt_info.tile_thr_data[i].td->firstpass_ctx, nullptr)
+          << "worker " << i;
+      EXPECT_EQ(cpi->mt_info.tile_thr_data[i].td->counts, nullptr)
+          << "worker " << i;
+    }
+    for (int i = 8; i < kPoolWorkers; ++i) {
+      EXPECT_EQ(cpi->mt_info.tile_thr_data[i].td, nullptr) << "worker " << i;
+    }
+
+    // Destroy cpi before cpi_lap, matching encoder_destroy().
+    enc_owner.reset();
+    lap_owner.reset();
   }
 }
 }  // namespace
