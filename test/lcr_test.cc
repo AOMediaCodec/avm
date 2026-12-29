@@ -134,7 +134,7 @@ static void populate_local_lcr(LayerConfigurationRecord *lcr) {
   ml->lcr_mlayer_map = 0x3;
   for (int i = 0; i < 2; i++) {
     ml->lcr_tlayer_map[i] = 0x1;
-    ml->lcr_layer_type[i] = STEREO_LAYER;
+    ml->lcr_layer_type[i] = TEXTURE_LAYER;
     ml->lcr_view_type[i] = VIEW_EXPLICIT;
     ml->lcr_view_id[i] = i;
     ml->lcr_same_sh_max_resolution_flag[i] = 1;
@@ -318,7 +318,7 @@ TEST_F(LcrTest, EmbeddedLayerInfoRoundtrip) {
   ml->lcr_max_expected_height[1] = 540;
 
   ml->lcr_tlayer_map[2] = 0x1;
-  ml->lcr_layer_type[2] = STEREO_LAYER;
+  ml->lcr_layer_type[2] = TEXTURE_LAYER;
   ml->lcr_view_type[2] = VIEW_EXPLICIT;
   ml->lcr_view_id[2] = 1;
   ml->lcr_dependent_layer_map[2] = 0x1;
@@ -474,7 +474,7 @@ TEST_F(LcrTest, GlobalLcrWithEmbeddedLayerInfo) {
   ml->lcr_view_id[0] = 0;
   ml->lcr_same_sh_max_resolution_flag[0] = 1;
   ml->lcr_tlayer_map[1] = 0x1;
-  ml->lcr_layer_type[1] = STEREO_LAYER;
+  ml->lcr_layer_type[1] = TEXTURE_LAYER;
   ml->lcr_view_type[1] = VIEW_EXPLICIT;
   ml->lcr_view_id[1] = 1;
   ml->lcr_same_sh_max_resolution_flag[1] = 1;
@@ -512,7 +512,7 @@ TEST_F(LcrTest, GlobalLcrWithEmbeddedLayerInfo) {
   EXPECT_EQ(dml->lcr_mlayer_map, 0x3);
   EXPECT_EQ(dml->lcr_layer_type[0], TEXTURE_LAYER);
   EXPECT_EQ(dml->lcr_view_id[0], 0);
-  EXPECT_EQ(dml->lcr_layer_type[1], STEREO_LAYER);
+  EXPECT_EQ(dml->lcr_layer_type[1], TEXTURE_LAYER);
   EXPECT_EQ(dml->lcr_view_id[1], 1);
 }
 
@@ -587,7 +587,7 @@ TEST_F(LcrTest, ImplicitViewType) {
   EmbeddedLayerInfo *ml = &src.local_lcr.xlayer_info.mlayer_params;
   ml->lcr_mlayer_map = 0x1;
   ml->lcr_tlayer_map[0] = 0x1;
-  ml->lcr_layer_type[0] = STEREO_LAYER;
+  ml->lcr_layer_type[0] = TEXTURE_LAYER;
   ml->lcr_view_type[0] = VIEW_LEFT;
   ml->lcr_same_sh_max_resolution_flag[0] = 1;
 
@@ -1278,7 +1278,7 @@ TEST_F(LcrTest, ConformanceIntegrationOpsAndLcr) {
   ml->lcr_mlayer_map = 0x3;
   for (int i = 0; i < 2; i++) {
     ml->lcr_tlayer_map[i] = 0x1;
-    ml->lcr_layer_type[i] = STEREO_LAYER;
+    ml->lcr_layer_type[i] = TEXTURE_LAYER;
     ml->lcr_view_type[i] = VIEW_LEFT;
     ml->lcr_same_sh_max_resolution_flag[i] = 1;
   }
