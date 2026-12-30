@@ -1686,6 +1686,13 @@ typedef struct LOOP_FILTER_SPEED_FEATURES {
   // If set, the CCSO search computes the distortion of every filter unit from
   // the class statistics instead of filtering the plane.
   int ccso_dist_from_stats;
+
+  // On an inter frame with at least this percent of its area coded without a
+  // residual, turn CDEF off without searching it. 0: off.
+  int skip_cdef_min_skip_area_pct;
+
+  // The same for CCSO and loop restoration.
+  int skip_ccso_lr_min_skip_area_pct;
 } LOOP_FILTER_SPEED_FEATURES;
 
 typedef struct REALTIME_SPEED_FEATURES {

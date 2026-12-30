@@ -3582,14 +3582,14 @@ static void avm_band_search(AV2_COMP *cpi, AV2_COMMON *cm, MACROBLOCKD *xd) {
  */
 static void cdef_restoration_frame(AV2_COMP *cpi, AV2_COMMON *cm,
                                    MACROBLOCKD *xd, int use_restoration,
-                                   int use_cdef, int use_gdf) {
+                                   int use_cdef, int use_gdf, int allow_ccso) {
   uint16_t *ext_rec_y = NULL;
   const int skip_frame_ccso = !cm->seq_params.single_picture_header_flag &&
                               cpi->sf.lpf_sf.disable_ccso_frame;
-  const int use_ccso = !cm->features.coded_lossless &&
-                       !cm->bru.frame_inactive_flag &&
-                       !cm->bridge_frame_info.is_bridge_frame &&
-                       cm->seq_params.enable_ccso && !skip_frame_ccso;
+  const int use_ccso =
+      !cm->features.coded_lossless && !cm->bru.frame_inactive_flag &&
+      !cm->bridge_frame_info.is_bridge_frame && cm->seq_params.enable_ccso &&
+      !skip_frame_ccso && allow_ccso;
   const int num_planes = av2_num_planes(cm);
 
   av2_setup_dst_planes(xd->plane, &cm->cur_frame->buf, 0, 0, 0, num_planes,
@@ -3869,6 +3869,24 @@ static void sync_delta_q_for_loop_filter(AV2_COMP *cpi) {
   }
 }
 
+// Percent of the area of the frame coded without a residual, sampled every
+// 8x8.
+static int get_skip_txfm_area_pct(const AV2_COMMON *cm) {
+  const CommonModeInfoParams *const mi_params = &cm->mi_params;
+  int64_t total = 0;
+  int64_t skip = 0;
+  for (int r = 0; r < mi_params->mi_rows; r += 2) {
+    for (int c = 0; c < mi_params->mi_cols; c += 2) {
+      const MB_MODE_INFO *const mbmi =
+          mi_params->mi_grid_base[r * mi_params->mi_stride + c];
+      if (mbmi == NULL) continue;
+      ++total;
+      skip += mbmi->skip_txfm[0] != 0;
+    }
+  }
+  return total > 0 ? (int)(100 * skip / total) : 0;
+}
+
 /*!\brief Select and apply in-loop deblocking filters, cdef filters, and
  * restoration filters
  *
@@ -3886,18 +3904,32 @@ static void loopfilter_frame(AV2_COMP *cpi, AV2_COMMON *cm) {
   const int use_loopfilter = !cm->features.coded_lossless &&
                              !cm->bru.frame_inactive_flag &&
                              cpi->oxcf.tool_cfg.enable_deblocking;
-  const int use_cdef =
-      cm->seq_params.enable_cdef && !cm->bru.frame_inactive_flag &&
-      !cm->bridge_frame_info.is_bridge_frame && !cm->features.coded_lossless;
+  // Turn the loop filters off without searching them when almost the whole
+  // frame is coded without a residual. This is separate from the frame-level
+  // disable_ccso_frame and disable_lr_frame switches below, which do not look
+  // at the content of the frame.
+  const int skip_cdef_pct = cpi->sf.lpf_sf.skip_cdef_min_skip_area_pct;
+  const int skip_ccso_lr_pct = cpi->sf.lpf_sf.skip_ccso_lr_min_skip_area_pct;
+  const int skip_area_pct =
+      (skip_cdef_pct > 0 || skip_ccso_lr_pct > 0) && !frame_is_intra_only(cm)
+          ? get_skip_txfm_area_pct(cm)
+          : 0;
+  const int skip_cdef = skip_cdef_pct > 0 && skip_area_pct >= skip_cdef_pct;
+  const int skip_ccso_lr =
+      skip_ccso_lr_pct > 0 && skip_area_pct >= skip_ccso_lr_pct;
+  const int use_cdef = cm->seq_params.enable_cdef &&
+                       !cm->bru.frame_inactive_flag &&
+                       !cm->bridge_frame_info.is_bridge_frame &&
+                       !cm->features.coded_lossless && !skip_cdef;
   const int use_gdf =
       cm->seq_params.enable_gdf && !cm->bru.frame_inactive_flag &&
       !cm->bridge_frame_info.is_bridge_frame && !cm->features.all_lossless;
   const int skip_frame_lr = !cm->seq_params.single_picture_header_flag &&
                             cpi->sf.lpf_sf.disable_lr_frame;
-  const int use_restoration = cm->seq_params.enable_restoration &&
-                              !cm->bru.frame_inactive_flag &&
-                              !cm->bridge_frame_info.is_bridge_frame &&
-                              !cm->features.all_lossless && !skip_frame_lr;
+  const int use_restoration =
+      cm->seq_params.enable_restoration && !cm->bru.frame_inactive_flag &&
+      !cm->bridge_frame_info.is_bridge_frame && !cm->features.all_lossless &&
+      !skip_frame_lr && !skip_ccso_lr;
 
   struct loopfilter *lf = &cm->lf;
 
@@ -3934,7 +3966,8 @@ static void loopfilter_frame(AV2_COMP *cpi, AV2_COMMON *cm) {
   end_timing(cpi, loop_filter_time);
 #endif
 
-  cdef_restoration_frame(cpi, cm, xd, use_restoration, use_cdef, use_gdf);
+  cdef_restoration_frame(cpi, cm, xd, use_restoration, use_cdef, use_gdf,
+                         !skip_ccso_lr);
 }
 
 /*!\brief If the error resilience mode is turned on in the encoding, for frames

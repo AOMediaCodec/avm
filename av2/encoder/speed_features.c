@@ -410,6 +410,13 @@ static void set_good_speed_features_lowdelay_framesize_independent(
     sf->inter_sf.disable_bawp = 1;
     sf->tx_sf.enable_trellis_deadzone_boost = true;
     sf->rd_sf.enable_tcq_coeff_opt_threshold = true;
+    // Above pyramid level 1, on a frame that the screen content detector
+    // flags, do not search the loop filters when almost the whole frame is
+    // coded without a residual: there is very little for them to improve.
+    const int skip_lf_on_scc =
+        av2_is_strong_scc(cpi) && cpi->common.current_frame.pyramid_level >= 2;
+    sf->lpf_sf.skip_cdef_min_skip_area_pct = skip_lf_on_scc ? 99 : 0;
+    sf->lpf_sf.skip_ccso_lr_min_skip_area_pct = skip_lf_on_scc ? 99 : 0;
   }
 }
 
@@ -1965,6 +1972,8 @@ static AVM_INLINE void init_lpf_sf(LOOP_FILTER_SPEED_FEATURES *lpf_sf) {
   lpf_sf->ccso_terminate_search_chroma_pass_count = 0;
   lpf_sf->ccso_eo_band_mask = 15;
   lpf_sf->ccso_dist_from_stats = 1;
+  lpf_sf->skip_cdef_min_skip_area_pct = 0;
+  lpf_sf->skip_ccso_lr_min_skip_area_pct = 0;
 }
 
 static void av2_disable_ml_based_transform_sf(TX_SPEED_FEATURES *const tx_sf) {
