@@ -38,4 +38,6 @@ static AVM_INLINE void av2_set_high_precision_mv(AV2_COMP *cpi,
 
 void av2_pick_and_set_high_precision_mv(AV2_COMP *cpi, int qindex);
 
+void av2_init_mv_prec_nn_weights(void);
+
 #endif  // AVM_AV2_ENCODER_MV_PREC_H_

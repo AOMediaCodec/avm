@@ -73,6 +73,11 @@
 #include "av2/encoder/partition_strategy.h"
 #include "av2/encoder/inter_cand_gate.h"
 
+void av2_init_rdopt_nn_weights(void) {
+  av2_nn_predict_register(&av2_intrap_nn_config);
+  av2_nn_predict_register(&av2_intrap_hd_nn_config);
+}
+
 // Mode_threshold multiplication factor table for prune_inter_modes_if_skippable
 // The values are kept in Q12 format and equation used to derive is
 // (2.5 - ((float)x->qindex / MAXQ) * 1.5)

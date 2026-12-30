@@ -37,6 +37,8 @@ struct TileInfo;
 struct macroblock;
 struct RD_STATS;
 
+void av2_init_rdopt_nn_weights(void);
+
 /*!\brief AV2 intra mode selection for intra frames.
  *
  * \ingroup intra_mode_search

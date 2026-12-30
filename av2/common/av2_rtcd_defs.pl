@@ -343,13 +343,13 @@ if (avm_config("CONFIG_AV2_ENCODER") eq "yes") {
   add_proto qw/void av2_interp_cubic_rate_dist/, "const double *p1, const double *p2, double x, double rate_dist_f[2]";
   specialize qw/av2_interp_cubic_rate_dist sse2/;
 
-  add_proto qw/void av2_nn_predict/, " const float *input_nodes, const NN_CONFIG *const nn_config, int reduce_prec, float *const output";
-  if (avm_config("CONFIG_EXCLUDE_SIMD_MISMATCH") ne "yes") {
-    specialize qw/av2_nn_predict sse3 neon/;
-  }
+  add_proto qw/void av2_nn_propagate_layer_m_to_n/, " const float *input, int in_dim, const float *weights, const float *bias, float *output, int out_dim, int apply_relu";
+  specialize qw/av2_nn_propagate_layer_m_to_n sse2 avx2 neon/;
 
-  add_proto qw/void av2_intra_mlp_layer/, " const float *input, int in_dim, const float *weights, const float *bias, float *output, int out_dim, int apply_relu";
-  specialize qw/av2_intra_mlp_layer sse2 avx2 neon/;
+  add_proto qw/void av2_nn_propagate_layer_m_to_1/, " const float *input, int in_dim, const float *weights, const float *bias, float *output, int out_dim, int apply_relu";
+  if (avm_config("CONFIG_EXCLUDE_SIMD_MISMATCH") ne "yes") {
+    specialize qw/av2_nn_propagate_layer_m_to_1 sse3 avx2 neon/;
+  }
 }
 # end encoder functions
 

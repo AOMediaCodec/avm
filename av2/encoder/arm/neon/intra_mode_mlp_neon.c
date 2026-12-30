@@ -19,9 +19,10 @@
 #pragma fp_contract(off)
 #endif
 
-void av2_intra_mlp_layer_neon(const float *input, int in_dim,
-                              const float *weights, const float *bias,
-                              float *output, int out_dim, int apply_relu) {
+void av2_nn_propagate_layer_m_to_n_neon(const float *input, int in_dim,
+                                        const float *weights, const float *bias,
+                                        float *output, int out_dim,
+                                        int apply_relu) {
   const float32x4_t zero = vdupq_n_f32(0.0f);
   int i = 0;
   for (; i + 15 < out_dim; i += 16) {

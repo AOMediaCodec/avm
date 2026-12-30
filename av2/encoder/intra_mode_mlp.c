@@ -10,12 +10,14 @@
  * aomedia.org/license/patent-license/.
  */
 
+#include <assert.h>
 #include <math.h>
 
 #include "avm_dsp/avm_dsp_common.h"
 
 #include "av2/encoder/intra_mode_mlp.h"
 #include "av2/encoder/intra_mode_mlp_weights.h"
+#include "av2/encoder/ml.h"
 
 #include "config/avm_config.h"
 #include "config/av2_rtcd.h"
@@ -23,8 +25,9 @@
 #if ARCH_X86
 // On 32-bit x86, scalar float operations run on the x87 unit, which rounds to
 // 64 bits by default. Round to 24 bits like the SSE float operations of the
-// SIMD kernels, so av2_intra_mlp_layer() gives the same results whether the C
-// or a SIMD version is used. x86-64 already does scalar float math in SSE.
+// SIMD kernels, so av2_nn_propagate_layer_m_to_n() gives the same results
+// whether the C or a SIMD version is used. x86-64 already does scalar float
+// math in SSE.
 #include "avm_ports/x86.h"
 #define FLOATING_POINT_SET_SINGLE_PRECISION \
   unsigned short x87_orig_mode = x87_set_single_precision();
@@ -118,9 +121,10 @@ void intra_mode_mlp_prepare_features(
 // Scalar reference implementation of one fully-connected layer. Eight outputs
 // are accumulated side by side; each keeps the order bias, input 0, input 1,
 // ..., so the results do not depend on how many are done at once.
-void av2_intra_mlp_layer_c(const float *input, int in_dim, const float *weights,
-                           const float *bias, float *output, int out_dim,
-                           int apply_relu) {
+void av2_nn_propagate_layer_m_to_n_c(const float *input, int in_dim,
+                                     const float *weights, const float *bias,
+                                     float *output, int out_dim,
+                                     int apply_relu) {
   int i = 0;
   for (; i + 8 <= out_dim; i += 8) {
     float sum[8];
@@ -140,15 +144,75 @@ void av2_intra_mlp_layer_c(const float *input, int in_dim, const float *weights,
   }
 }
 
+// Scalar reference implementation of one fully-connected layer with single
+// output node. av2_nn_propagate_layer_m_to_n_c is simd accelerated by
+// processing multiple outputs in parallel. If the number of outputs are 1, then
+// there is no scope for vectorization unless sums of the output is
+// parallelized. If the sums of output is parallelized then C and simd may not
+// produce identical results due to difference in summation order. The
+// vectorized implementation of this function parallelizes addition and hence
+// this is used only if CONFIG_EXCLUDE_SIMD_MISMATCH is 0.
+void av2_nn_propagate_layer_m_to_1_c(const float *input, int in_dim,
+                                     const float *weights, const float *bias,
+                                     float *output, int out_dim,
+                                     int apply_relu) {
+  assert(out_dim == 1);
+  av2_nn_propagate_layer_m_to_n_c(input, in_dim, weights, bias, output, out_dim,
+                                  apply_relu);
+}
+
+typedef void (*mlp_layer_fn)(const float *input, int in_dim,
+                             const float *weights, const float *bias,
+                             float *output, int out_dim, int apply_relu);
+
+void av2_nn_predict(const float *input_nodes, const NN_CONFIG *const nn_config,
+                    int reduce_prec, float *const output) {
+  FLOATING_POINT_SET_SINGLE_PRECISION
+#if CONFIG_EXCLUDE_SIMD_MISMATCH
+  const mlp_layer_fn mlp_layer[2] = { av2_nn_propagate_layer_m_to_n_c,
+                                      av2_nn_propagate_layer_m_to_n };
+#else
+  const mlp_layer_fn mlp_layer[2] = { av2_nn_propagate_layer_m_to_1,
+                                      av2_nn_propagate_layer_m_to_n };
+#endif
+  int num_input_nodes = nn_config->num_inputs;
+  int buf_index = 0;
+  float buf[2][NN_MAX_NODES_PER_LAYER];
+
+  const int num_layers = nn_config->num_hidden_layers;
+  assert(num_layers <= NN_MAX_HIDDEN_LAYERS);
+  for (int layer = 0; layer < num_layers; ++layer) {
+    const float *layer_bias = nn_config->bias[layer];
+    float *const output_nodes = buf[buf_index];
+    const int num_output_nodes = nn_config->num_hidden_nodes[layer];
+    assert(num_output_nodes < NN_MAX_NODES_PER_LAYER);
+    mlp_layer[num_output_nodes != 1](input_nodes, num_input_nodes,
+                                     nn_config->w_tr[layer], layer_bias,
+                                     output_nodes, num_output_nodes, 1);
+    num_input_nodes = num_output_nodes;
+    input_nodes = output_nodes;
+    buf_index = 1 - buf_index;
+  }
+  const float *layer_bias = nn_config->bias[num_layers];
+  mlp_layer[nn_config->num_outputs != 1](
+      input_nodes, num_input_nodes, nn_config->w_tr[num_layers], layer_bias,
+      output, nn_config->num_outputs, 0);
+
+  if (reduce_prec) av2_nn_output_prec_reduce(output, nn_config->num_outputs);
+  FLOATING_POINT_RESTORE_PRECISION
+}
+
 void intra_mode_mlp_predict(const float *features, float *logits) {
   float h1[MLP_H1_DIM], h2[MLP_H2_DIM], h3[MLP_H3_DIM];
   FLOATING_POINT_SET_SINGLE_PRECISION
-  av2_intra_mlp_layer(features, MLP_INPUT_DIM, mlp_w1, mlp_b1, h1, MLP_H1_DIM,
-                      1);
-  av2_intra_mlp_layer(h1, MLP_H1_DIM, mlp_w2, mlp_b2, h2, MLP_H2_DIM, 1);
-  av2_intra_mlp_layer(h2, MLP_H2_DIM, mlp_w3, mlp_b3, h3, MLP_H3_DIM, 1);
-  av2_intra_mlp_layer(h3, MLP_H3_DIM, mlp_w4, mlp_b4, logits, MLP_OUTPUT_DIM,
-                      0);
+  av2_nn_propagate_layer_m_to_n(features, MLP_INPUT_DIM, mlp_w1, mlp_b1, h1,
+                                MLP_H1_DIM, 1);
+  av2_nn_propagate_layer_m_to_n(h1, MLP_H1_DIM, mlp_w2, mlp_b2, h2, MLP_H2_DIM,
+                                1);
+  av2_nn_propagate_layer_m_to_n(h2, MLP_H2_DIM, mlp_w3, mlp_b3, h3, MLP_H3_DIM,
+                                1);
+  av2_nn_propagate_layer_m_to_n(h3, MLP_H3_DIM, mlp_w4, mlp_b4, logits,
+                                MLP_OUTPUT_DIM, 0);
   FLOATING_POINT_RESTORE_PRECISION
 }
 

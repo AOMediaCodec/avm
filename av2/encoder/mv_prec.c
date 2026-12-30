@@ -16,6 +16,7 @@
 
 #include "av2/encoder/encodemv.h"
 #include "av2/encoder/misc_model_weights.h"
+#include "av2/encoder/ml.h"
 #include "av2/encoder/mv_prec.h"
 #include "av2/common/reconinter.h"
 
@@ -462,6 +463,10 @@ void av2_collect_mv_stats(AV2_COMP *cpi, int current_q) {
   mv_stats->q = current_q;
   mv_stats->order = cpi->common.current_frame.display_order_hint;
   mv_stats->valid = 1;
+}
+
+void av2_init_mv_prec_nn_weights(void) {
+  av2_nn_predict_register(&av2_mv_prec_dnn_config);
 }
 
 static AVM_INLINE int get_smart_mv_prec(AV2_COMP *cpi, const MV_STATS *mv_stats,

@@ -81,8 +81,9 @@ void IntraMlpLayerTest::RunLayerTest(int in_dim, int out_dim, int apply_relu) {
       bias[i] = ((float)rng_.Rand31() - (1 << 30)) / (1u << 31);
 
     FLOATING_POINT_SET_SINGLE_PRECISION
-    av2_intra_mlp_layer_c(input.data(), in_dim, weights.data(), bias.data(),
-                          output_ref.data(), out_dim, apply_relu);
+    av2_nn_propagate_layer_m_to_n_c(input.data(), in_dim, weights.data(),
+                                    bias.data(), output_ref.data(), out_dim,
+                                    apply_relu);
     target_func_(input.data(), in_dim, weights.data(), bias.data(),
                  output_test.data(), out_dim, apply_relu);
     FLOATING_POINT_RESTORE_PRECISION
@@ -117,8 +118,9 @@ void IntraMlpLayerTest::RunSpeedTest(int in_dim, int out_dim, int apply_relu) {
 
   avm_usec_timer_start(&timer_ref);
   for (int count = 0; count < num_iter; count++)
-    av2_intra_mlp_layer_c(input.data(), in_dim, weights.data(), bias.data(),
-                          output_ref.data(), out_dim, apply_relu);
+    av2_nn_propagate_layer_m_to_n_c(input.data(), in_dim, weights.data(),
+                                    bias.data(), output_ref.data(), out_dim,
+                                    apply_relu);
   avm_usec_timer_mark(&timer_ref);
 
   avm_usec_timer_start(&timer_test);
@@ -152,9 +154,34 @@ TEST_P(IntraMlpLayerTest, RandomValues) {
   RunLayerTest(MLP_H2_DIM, MLP_H3_DIM, 1);
   RunLayerTest(MLP_H3_DIM, MLP_OUTPUT_DIM, 0);
 
+  // nn layers of av2_nn_predict
   RunLayerTest(SMS_UNIFIED_IN_DIM, SMS_UNIFIED_H1_DIM, 1);
   RunLayerTest(SMS_UNIFIED_H1_DIM, SMS_UNIFIED_H2_DIM, 1);
   RunLayerTest(SMS_UNIFIED_H2_DIM, SMS_UNIFIED_N_CLASSES, 0);
+  RunLayerTest(10, 64, 1);
+  RunLayerTest(64, 16, 0);
+  RunLayerTest(12, 12, 1);
+  RunLayerTest(12, 1, 0);
+  RunLayerTest(12, 24, 1);
+  RunLayerTest(24, 1, 0);
+  RunLayerTest(12, 32, 1);
+  RunLayerTest(32, 1, 0);
+  RunLayerTest(18, 24, 1);
+  RunLayerTest(24, 4, 0);
+  RunLayerTest(18, 32, 1);
+  RunLayerTest(32, 4, 0);
+  RunLayerTest(4, 16, 1);
+  RunLayerTest(16, 1, 0);
+  RunLayerTest(8, 24, 1);
+  RunLayerTest(8, 32, 1);
+  RunLayerTest(8, 64, 1);
+  RunLayerTest(64, 1, 0);
+  RunLayerTest(4, 8, 1);
+  RunLayerTest(8, 4, 0);
+  RunLayerTest(8, 16, 1);
+  RunLayerTest(16, 4, 0);
+  RunLayerTest(9, 32, 1);
+  RunLayerTest(32, 3, 0);
 }
 
 TEST_P(IntraMlpLayerTest, DISABLED_Speed) {
@@ -163,24 +190,49 @@ TEST_P(IntraMlpLayerTest, DISABLED_Speed) {
   RunSpeedTest(MLP_H2_DIM, MLP_H3_DIM, 1);
   RunSpeedTest(MLP_H3_DIM, MLP_OUTPUT_DIM, 0);
 
+  // nn layers of av2_nn_predict
   RunSpeedTest(SMS_UNIFIED_IN_DIM, SMS_UNIFIED_H1_DIM, 1);
   RunSpeedTest(SMS_UNIFIED_H1_DIM, SMS_UNIFIED_H2_DIM, 1);
   RunSpeedTest(SMS_UNIFIED_H2_DIM, SMS_UNIFIED_N_CLASSES, 0);
+  RunSpeedTest(10, 64, 1);
+  RunSpeedTest(64, 16, 0);
+  RunSpeedTest(12, 12, 1);
+  RunSpeedTest(12, 1, 0);
+  RunSpeedTest(12, 24, 1);
+  RunSpeedTest(24, 1, 0);
+  RunSpeedTest(12, 32, 1);
+  RunSpeedTest(32, 1, 0);
+  RunSpeedTest(18, 24, 1);
+  RunSpeedTest(24, 4, 0);
+  RunSpeedTest(18, 32, 1);
+  RunSpeedTest(32, 4, 0);
+  RunSpeedTest(4, 16, 1);
+  RunSpeedTest(16, 1, 0);
+  RunSpeedTest(8, 24, 1);
+  RunSpeedTest(8, 32, 1);
+  RunSpeedTest(8, 64, 1);
+  RunSpeedTest(64, 1, 0);
+  RunSpeedTest(4, 8, 1);
+  RunSpeedTest(8, 4, 0);
+  RunSpeedTest(8, 16, 1);
+  RunSpeedTest(16, 4, 0);
+  RunSpeedTest(9, 32, 1);
+  RunSpeedTest(32, 3, 0);
 }
 
 #if HAVE_SSE2
 INSTANTIATE_TEST_SUITE_P(SSE2, IntraMlpLayerTest,
-                         ::testing::Values(av2_intra_mlp_layer_sse2));
+                         ::testing::Values(av2_nn_propagate_layer_m_to_n_sse2));
 #endif
 
 #if HAVE_AVX2
 INSTANTIATE_TEST_SUITE_P(AVX2, IntraMlpLayerTest,
-                         ::testing::Values(av2_intra_mlp_layer_avx2));
+                         ::testing::Values(av2_nn_propagate_layer_m_to_n_avx2));
 #endif
 
 #if HAVE_NEON
 INSTANTIATE_TEST_SUITE_P(NEON, IntraMlpLayerTest,
-                         ::testing::Values(av2_intra_mlp_layer_neon));
+                         ::testing::Values(av2_nn_propagate_layer_m_to_n_neon));
 #endif
 
 }  // namespace

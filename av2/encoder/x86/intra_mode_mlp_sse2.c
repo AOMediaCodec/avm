@@ -19,9 +19,10 @@
 #pragma fp_contract(off)
 #endif
 
-void av2_intra_mlp_layer_sse2(const float *input, int in_dim,
-                              const float *weights, const float *bias,
-                              float *output, int out_dim, int apply_relu) {
+void av2_nn_propagate_layer_m_to_n_sse2(const float *input, int in_dim,
+                                        const float *weights, const float *bias,
+                                        float *output, int out_dim,
+                                        int apply_relu) {
   const __m128 zero = _mm_setzero_ps();
   int i = 0;
   for (; i + 15 < out_dim; i += 16) {
@@ -48,7 +49,24 @@ void av2_intra_mlp_layer_sse2(const float *input, int in_dim,
     _mm_storeu_ps(&output[i + 8], sum2);
     _mm_storeu_ps(&output[i + 12], sum3);
   }
-  for (; i + 3 < out_dim; i += 4) {
+  if (i + 7 < out_dim) {
+    __m128 sum0 = _mm_loadu_ps(&bias[i + 0]);
+    __m128 sum1 = _mm_loadu_ps(&bias[i + 4]);
+    for (int j = 0; j < in_dim; j++) {
+      const float *w = &weights[j * out_dim + i];
+      const __m128 f = _mm_set1_ps(input[j]);
+      sum0 = _mm_add_ps(sum0, _mm_mul_ps(f, _mm_loadu_ps(w + 0)));
+      sum1 = _mm_add_ps(sum1, _mm_mul_ps(f, _mm_loadu_ps(w + 4)));
+    }
+    if (apply_relu) {
+      sum0 = _mm_max_ps(sum0, zero);
+      sum1 = _mm_max_ps(sum1, zero);
+    }
+    _mm_storeu_ps(&output[i + 0], sum0);
+    _mm_storeu_ps(&output[i + 4], sum1);
+    i += 8;
+  }
+  if (i + 3 < out_dim) {
     __m128 sum = _mm_loadu_ps(&bias[i]);
     for (int j = 0; j < in_dim; j++) {
       const __m128 w = _mm_loadu_ps(&weights[j * out_dim + i]);
@@ -57,6 +75,7 @@ void av2_intra_mlp_layer_sse2(const float *input, int in_dim,
     }
     if (apply_relu) sum = _mm_max_ps(sum, zero);
     _mm_storeu_ps(&output[i], sum);
+    i += 4;
   }
   // scalar processing for remaining weights
   for (; i < out_dim; i++) {
