@@ -685,6 +685,22 @@ static inline void set_vbp_thresholds(AV2_COMP *cpi, int64_t thresholds[],
       thresholds[4] <<= 2;
     }
   }
+
+  if (cpi->sf.rt_sf.relax_vbp_inter_thresholds) {
+    const int64_t max_third = INT64_MAX / 3;
+    for (int k = 1; k <= 3; ++k) {
+      assert(thresholds[k] >= 0);
+      if (thresholds[k] < max_third) {
+        thresholds[k] = (3 * thresholds[k]) >> 1;
+      }
+    }
+    assert(thresholds[4] >= 0);
+    if (qindex >= 135 && num_pixels >= RESOLUTION_720P) {
+      thresholds[4] = INT64_MAX;
+    } else if (thresholds[4] < (INT64_MAX >> 1)) {
+      thresholds[4] <<= 1;
+    }
+  }
 }
 
 static inline void force_split_ancestors(PART_EVAL_STATUS *force_split,

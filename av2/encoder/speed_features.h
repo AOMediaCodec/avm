@@ -1804,6 +1804,11 @@ typedef struct REALTIME_SPEED_FEATURES {
   // coded 32x32 inter blocks with localized 16x16 prediction error.
   bool motion_part_refine_nonrd;
 
+  // Relax inter-frame variance-based partitioning split thresholds (1.5x on
+  // 128x128..32x32 levels, 2x on 16x16->8x8, and disable 16x16->8x8 splits at
+  // qindex >= 135 on >= 720p).
+  bool relax_vbp_inter_thresholds;
+
   // Post-pickmode luma TX partition and primary TX type search (with
   // chroma-inherited TX guard) for winning <= 32x32 inter blocks in non-RD
   // mode search:

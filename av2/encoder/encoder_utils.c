@@ -628,6 +628,10 @@ BLOCK_SIZE av2_select_sb_size(const AV2_COMP *const cpi) {
     // non-resize (and regardless of two-pass partition search) to limit
     // partition search cost: 128x128 at >= 720p, 64x64 below 720p.
     chosen = short_side >= 720 ? BLOCK_128X128 : BLOCK_64X64;
+  } else if (oxcf->mode == REALTIME && oxcf->speed >= 9) {
+    // At REALTIME speed >= 9, use 64x64 superblocks at <= 720p and 128x128
+    // above 720p consistently across resize and non-resize.
+    chosen = short_side > 720 ? BLOCK_128X128 : BLOCK_64X64;
   } else if (oxcf->resize_cfg.resize_mode != RESIZE_NONE) {
     // Use the configured size (top resolution) on resize so superblock size
     // stays constant across frames and passes, while matching the RESIZE_NONE

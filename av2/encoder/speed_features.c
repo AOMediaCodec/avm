@@ -1554,6 +1554,7 @@ static void set_rt_speed_features_framesize_independent(
     sf->rt_sf.fast_camera_me_nonrd = true;
     sf->rt_sf.prune_sec_ref_newmv_nonrd = true;
     sf->rt_sf.prune_inter_intra_nonrd = true;
+    sf->rt_sf.relax_vbp_inter_thresholds = true;
     sf->lpf_sf.cdef_pick_method = CDEF_PICK_FROM_Q;
     if (sf->rt_sf.split_for_chroma_detail) {
       sf->rt_sf.split_for_chroma_detail = 2;
@@ -2063,6 +2064,7 @@ static AVM_INLINE void init_rt_sf(REALTIME_SPEED_FEATURES *rt_sf) {
   rt_sf->skip_newmv_flat_blocks_screen_nonrd = 0;
   rt_sf->split_for_chroma_detail = 0;
   rt_sf->motion_part_refine_nonrd = false;
+  rt_sf->relax_vbp_inter_thresholds = false;
   rt_sf->nonrd_winner_inter_tx_search = 0;
   rt_sf->nonrd_reduced_inter_tx_set = 0;
   rt_sf->nonrd_prune_inter_ac_var = 0;
