@@ -1265,6 +1265,11 @@ typedef struct INTER_MODE_SPEED_FEATURES {
   int inter_cand_gate_level;
   // Staged inter candidate funnel, see INTER_CAND_FUNNEL. Off by default.
   INTER_CAND_FUNNEL inter_cand_funnel;
+
+  /*!
+   * Turn off TIP in the sequence header.
+   */
+  int disable_tip;
 } INTER_MODE_SPEED_FEATURES;
 
 typedef struct INTERP_FILTER_SPEED_FEATURES {
