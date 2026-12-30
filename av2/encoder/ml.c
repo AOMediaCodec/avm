@@ -25,48 +25,23 @@ void av2_nn_output_prec_reduce(float *const output, int num_output) {
   }
 }
 
-// Calculate prediction based on the given input features and neural net config.
-// Assume there are no more than NN_MAX_NODES_PER_LAYER nodes in each hidden
-// layer.
-void av2_nn_predict_c(const float *input_nodes,
-                      const NN_CONFIG *const nn_config, int reduce_prec,
-                      float *const output) {
-  int num_input_nodes = nn_config->num_inputs;
-  int buf_index = 0;
-  float buf[2][NN_MAX_NODES_PER_LAYER];
+static void av2_nn_transpose_weights(const float *w, int num_out, int num_in,
+                                     float *w_tr) {
+  for (int o = 0; o < num_out; o++)
+    for (int i = 0; i < num_in; i++) w_tr[i * num_out + o] = w[o * num_in + i];
+}
 
-  // Propagate hidden layers.
+void av2_nn_predict_register(const NN_CONFIG *nn_config) {
+  int num_in = nn_config->num_inputs;
   const int num_layers = nn_config->num_hidden_layers;
-  assert(num_layers <= NN_MAX_HIDDEN_LAYERS);
-  for (int layer = 0; layer < num_layers; ++layer) {
-    const float *layer_weights = nn_config->weights[layer];
-    const float *layer_bias = nn_config->bias[layer];
-    float *output_nodes = buf[buf_index];
-    const int num_output_nodes = nn_config->num_hidden_nodes[layer];
-    assert(num_output_nodes < NN_MAX_NODES_PER_LAYER);
-    for (int node = 0; node < num_output_nodes; ++node) {
-      float val = layer_bias[node];
-      for (int i = 0; i < num_input_nodes; ++i)
-        val += layer_weights[node * num_input_nodes + i] * input_nodes[i];
-      // ReLU as activation function.
-      val = val > 0.0f ? val : 0.0f;  // Could use AVMMAX().
-      output_nodes[node] = val;
-    }
-    num_input_nodes = num_output_nodes;
-    input_nodes = output_nodes;
-    buf_index = 1 - buf_index;
+  for (int layer = 0; layer <= num_layers; layer++) {
+    const int num_out = (layer < num_layers)
+                            ? nn_config->num_hidden_nodes[layer]
+                            : nn_config->num_outputs;
+    av2_nn_transpose_weights(nn_config->weights[layer], num_out, num_in,
+                             nn_config->w_tr[layer]);
+    num_in = num_out;
   }
-
-  // Final output layer.
-  const float *layer_weights = nn_config->weights[num_layers];
-  const float *layer_bias = nn_config->bias[num_layers];
-  for (int node = 0; node < nn_config->num_outputs; ++node) {
-    float val = layer_bias[node];
-    for (int i = 0; i < num_input_nodes; ++i)
-      val += layer_weights[node * num_input_nodes + i] * input_nodes[i];
-    output[node] = val;
-  }
-  if (reduce_prec) av2_nn_output_prec_reduce(output, nn_config->num_outputs);
 }
 
 #if CONFIG_NN_V2

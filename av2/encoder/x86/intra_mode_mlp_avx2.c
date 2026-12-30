@@ -19,9 +19,10 @@
 #pragma fp_contract(off)
 #endif
 
-void av2_intra_mlp_layer_avx2(const float *input, int in_dim,
-                              const float *weights, const float *bias,
-                              float *output, int out_dim, int apply_relu) {
+void av2_nn_propagate_layer_m_to_n_avx2(const float *input, int in_dim,
+                                        const float *weights, const float *bias,
+                                        float *output, int out_dim,
+                                        int apply_relu) {
   const __m256 zero = _mm256_setzero_ps();
   int i = 0;
   for (; i + 31 < out_dim; i += 32) {
@@ -48,7 +49,24 @@ void av2_intra_mlp_layer_avx2(const float *input, int in_dim,
     _mm256_storeu_ps(&output[i + 16], sum2);
     _mm256_storeu_ps(&output[i + 24], sum3);
   }
-  for (; i + 7 < out_dim; i += 8) {
+  if (i + 15 < out_dim) {
+    __m256 sum0 = _mm256_loadu_ps(&bias[i]);
+    __m256 sum1 = _mm256_loadu_ps(&bias[i + 8]);
+    for (int j = 0; j < in_dim; j++) {
+      const float *w = &weights[j * out_dim + i];
+      const __m256 f = _mm256_broadcast_ss(&input[j]);
+      sum0 = _mm256_add_ps(sum0, _mm256_mul_ps(f, _mm256_loadu_ps(w + 0)));
+      sum1 = _mm256_add_ps(sum1, _mm256_mul_ps(f, _mm256_loadu_ps(w + 8)));
+    }
+    if (apply_relu) {
+      sum0 = _mm256_max_ps(sum0, zero);
+      sum1 = _mm256_max_ps(sum1, zero);
+    }
+    _mm256_storeu_ps(&output[i + 0], sum0);
+    _mm256_storeu_ps(&output[i + 8], sum1);
+    i += 16;
+  }
+  if (i + 7 < out_dim) {
     __m256 sum = _mm256_loadu_ps(&bias[i]);
     for (int j = 0; j < in_dim; j++) {
       const __m256 w = _mm256_loadu_ps(&weights[j * out_dim + i]);
@@ -57,6 +75,7 @@ void av2_intra_mlp_layer_avx2(const float *input, int in_dim,
     }
     if (apply_relu) sum = _mm256_max_ps(sum, zero);
     _mm256_storeu_ps(&output[i], sum);
+    i += 8;
   }
   // Remaining (out_dim % 8) outputs: masked loads and store.
   if (i < out_dim) {

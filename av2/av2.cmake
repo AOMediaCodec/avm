@@ -464,6 +464,7 @@ list(
   "${AVM_ROOT}/av2/encoder/x86/encodetxb_avx2.c"
   "${AVM_ROOT}/av2/encoder/x86/encodetxb_avx2.h"
   "${AVM_ROOT}/av2/encoder/x86/intra_mode_mlp_avx2.c"
+  "${AVM_ROOT}/av2/encoder/x86/ml_avx2.c"
   "${AVM_ROOT}/av2/encoder/x86/rdopt_avx2.c"
   "${AVM_ROOT}/av2/encoder/x86/pickrst_avx2.c")
 

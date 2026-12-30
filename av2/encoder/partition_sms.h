@@ -18,6 +18,8 @@ extern "C" {
 /* Number of AVM partition types (NONE..SPLIT). */
 #define SMS_UNIFIED_N_CLASSES 10
 
+void av2_init_partition_sms_nn_weights(void);
+
 /* Run MLP inference for the block at (mi_row, mi_col) with the given bsize.
  * Stores per-class softmax probabilities in sms_tree->sms_unified_probs[],
  * indexed by PARTITION_TYPE enum value. Must be called before any pruning

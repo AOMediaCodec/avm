@@ -39,7 +39,15 @@ static const NN_CONFIG inter_cand_gate_nn_config = {
       inter_cand_gate_bias_layer_0,
       inter_cand_gate_bias_layer_1,
   },
+  {
+      inter_cand_gate_weights_layer_0_tr,
+      inter_cand_gate_weights_layer_1_tr,
+  },
 };
+
+void av2_init_inter_cand_gate_nn_weights(void) {
+  av2_nn_predict_register(&inter_cand_gate_nn_config);
+}
 
 // Candidate groups. Skipping a candidate costs a different quality loss per
 // saved time in each group, so each group has its own threshold.

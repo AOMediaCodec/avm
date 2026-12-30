@@ -59,6 +59,8 @@ typedef struct {
   int num_cands;
 } InterCandGate;
 
+void av2_init_inter_cand_gate_nn_weights(void);
+
 /*!\brief Initializes the gate for one block.
  *
  * \param[out] gate                   The gate state.
