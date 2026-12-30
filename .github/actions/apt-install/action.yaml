@@ -1,0 +1,44 @@
+name: Install APT packages with mirror fallback
+description: Install APT packages on GitHub-hosted Ubuntu runners with a download timeout and fallback from azure.archive.ubuntu.com to archive.ubuntu.com
+inputs:
+  packages:
+    type: string
+    required: true
+    description: Space-separated list of APT packages to install
+  download-timeout:
+    type: string
+    required: false
+    default: "120"
+    description: Timeout in seconds for apt-get --download-only before falling back to archive.ubuntu.com
+
+runs:
+  using: composite
+  steps:
+    - name: Install APT packages
+      shell: bash
+      env:
+        APT_PACKAGES: ${{ inputs.packages }}
+        DOWNLOAD_TIMEOUT: ${{ inputs.download-timeout }}
+      run: |
+        set -euo pipefail
+        read -r -a packages <<< "${APT_PACKAGES}"
+        if [ "${#packages[@]}" -eq 0 ]; then
+          exit 0
+        fi
+
+        sudo rm -f /etc/apt/sources.list.d/microsoft*
+
+        if ! (
+          timeout --kill-after=10 60 sudo apt-get update -o Acquire::Retries=3 &&
+          timeout --kill-after=10 "${DOWNLOAD_TIMEOUT}" sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            --download-only --no-install-recommends -o Acquire::Retries=3 "${packages[@]}"
+        ); then
+          echo "::warning::apt-get download slow or failed on Azure mirror; falling back to archive.ubuntu.com"
+          grep -rl "azure.archive.ubuntu.com" /etc/apt | xargs -r sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g'
+          sudo apt-get update -o Acquire::Retries=3 -o DPkg::Lock::Timeout=60
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            --download-only --no-install-recommends -o Acquire::Retries=3 -o DPkg::Lock::Timeout=60 "${packages[@]}"
+        fi
+
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+          --no-download --no-install-recommends -o DPkg::Lock::Timeout=60 "${packages[@]}"
