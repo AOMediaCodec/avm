@@ -37,10 +37,9 @@ jobs:
           persist-credentials: false
 
       - name: Install build dependencies
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft*
-          sudo apt-get update -o Acquire::Retries=3
-          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 ccache yasm
+        uses: ./.github/actions/apt-install
+        with:
+          packages: ccache yasm
 
       - uses: ./.github/actions/common-setup
 

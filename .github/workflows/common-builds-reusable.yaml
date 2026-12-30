@@ -262,10 +262,9 @@ jobs:
           persist-credentials: false
 
       - name: Install documentation dependencies
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft*
-          sudo apt-get update -o Acquire::Retries=3
-          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 doxygen graphviz yasm
+        uses: ./.github/actions/apt-install
+        with:
+          packages: doxygen graphviz yasm
 
       - uses: ./.github/actions/common-setup
 

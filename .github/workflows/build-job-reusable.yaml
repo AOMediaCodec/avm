@@ -63,12 +63,9 @@ jobs:
           persist-credentials: false
 
       - name: Install build dependencies
-        env:
-          EXTRA_APT_PACKAGES: ${{ inputs.apt-packages }}
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft*
-          sudo apt-get update -o Acquire::Retries=3
-          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 ccache yasm nasm ${EXTRA_APT_PACKAGES}
+        uses: ./.github/actions/apt-install
+        with:
+          packages: ccache yasm nasm ${{ inputs.apt-packages }}
 
       - uses: ./.github/actions/common-setup
         with:

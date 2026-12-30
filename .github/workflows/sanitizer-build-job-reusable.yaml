@@ -43,10 +43,9 @@ jobs:
           persist-credentials: false
 
       - name: Install build dependencies
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft*
-          sudo apt-get update -o Acquire::Retries=3
-          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 ccache yasm libclang-rt-21-dev
+        uses: ./.github/actions/apt-install
+        with:
+          packages: ccache yasm libclang-rt-21-dev
 
       - uses: ./.github/actions/common-setup
 
