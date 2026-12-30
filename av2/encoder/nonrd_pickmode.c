@@ -1593,7 +1593,8 @@ static bool combined_motion_search(const AV2_COMP *cpi, MACROBLOCK *x,
   // scene-change, and screen blocks keep multi-scale DIAMOND/BIGDIA.
   const MV_REFERENCE_FRAME rf0 = mbmi->ref_frame[0];
   const int num_pels = block_size_wide[bsize] * block_size_high[bsize];
-  if (!is_screen_content_nonrd(cpi) && !cm->seq_params.enable_flex_mvres &&
+  const bool is_scr_me = is_screen_content_nonrd(cpi);
+  if (!is_scr_me && !cm->seq_params.enable_flex_mvres &&
       !cpi->rc.high_source_sad && x->source_sad_level < kHighSad &&
       x->pred_mv_sad[rf0] < INT_MAX) {
     const int pred_sad = resolve_pred_mv_sad_nonrd(
@@ -1625,6 +1626,13 @@ static bool combined_motion_search(const AV2_COMP *cpi, MACROBLOCK *x,
   // content already caps subpel_force_stop at QUARTER_PEL).
   if (num_pels >= 32 * 32 && ms_params.forced_stop == EIGHTH_PEL) {
     ms_params.forced_stop = QUARTER_PEL;
+  }
+  if (is_scr_me && cpi->sf.rt_sf.fast_screen_me_nonrd) {
+    if (num_pels >= 16 * 16 || x->sb_me_partition) {
+      ms_params.forced_stop = FULL_PEL;
+    } else if (ms_params.forced_stop < HALF_PEL) {
+      ms_params.forced_stop = HALF_PEL;
+    }
   }
 
   MV subpel_start_mv = get_mv_from_fullmv(&best_full_mv);
@@ -3459,12 +3467,19 @@ void av2_nonrd_pick_intra_mode(AV2_COMP *cpi, MACROBLOCK *x, RD_STATS *rd_cost,
 
   // 2. Evaluate luma Palette mode when enabled (pruned to <= 16x16 blocks with
   //    source_variance > 200).
-  const bool try_palette =
+  const int64_t kf_num_pels =
+      (int64_t)block_size_wide[bsize] * block_size_high[bsize];
+  bool try_palette =
       cpi->oxcf.tool_cfg.enable_palette &&
       av2_allow_palette(PLANE_TYPE_Y, cm->features.allow_screen_content_tools,
                         bsize) &&
       block_size_wide[bsize] <= 16 && block_size_high[bsize] <= 16 &&
       x->source_variance > 200;
+  if (try_palette && sf->rt_sf.fast_nonrd_palette_search &&
+      !xd->lossless[xd->mi[0]->segment_id] && best_rdc.rdcost < INT64_MAX &&
+      best_rdc.dist <= (kf_num_pels << 6)) {
+    try_palette = false;
+  }
   if (try_palette) {
     (void)search_palette_luma_nonrd(cpi, x, bsize, /*extra_header_cost=*/0, ctx,
                                     &best_rdc, &best_mbmi, &best_skip);
@@ -3984,16 +3999,19 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
   // stops the search of secondary references and NEWMV: scaling by qstep_px^2
   // keeps the early-skip threshold near quantization MSE across all bitrates
   // and bit depths instead of stopping early at high quality.
+  const bool aggr_skip = is_screen && sf->rt_sf.aggressive_skip_screen_nonrd;
   const int64_t qstep_px =
       av2_luma_qstep_px_nonrd(x->plane[AVM_PLANE_Y].dequant_QTX[1], xd->bd);
   const int64_t qstep_sq = qstep_px * qstep_px;
-  const int64_t base_skip_dist_thresh =
+  const int64_t raw_skip_dist_thresh =
       is_screen ? AVMMIN(num_pels << 6, num_pels * qstep_sq)
                 : (num_pels * qstep_sq);
+  const int64_t base_skip_dist_thresh =
+      aggr_skip ? (raw_skip_dist_thresh << 1) : raw_skip_dist_thresh;
   const int64_t skip_dist_thresh =
       boosted_seg ? (base_skip_dist_thresh >> 1) : base_skip_dist_thresh;
   const int64_t newmv_skip_dist_thresh =
-      is_screen ? 0 : (base_skip_dist_thresh >> 2);
+      is_screen ? 0 : (raw_skip_dist_thresh >> 2);
   // dequant_QTX is scaled in Q6 (QUANT_TABLE_BITS = 3 on top of Q3), and
   // filter_rdc.sse is normalized to the 8-bit domain by vf. For Hadamard
   // transform blocks (8x8/16x16/32x32), Parseval's identity guarantees eob == 0
@@ -4691,6 +4709,16 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
                this_rdc_y.dist <= (skip_dist_thresh >> 1))))))) {
         best_early_term = true;
       }
+      if (aggr_skip && is_skippable_y &&
+          (this_mode == NEARMV || this_mode == GLOBALMV) &&
+          x->source_sad_level <= kLowSad &&
+          this_rdc_y.dist <= (skip_dist_thresh >> 1)) {
+        best_early_term = true;
+        if (is_skippable && !best_unchecked_uv &&
+            this_rdc_y.dist <= (skip_dist_thresh >> 2)) {
+          break;
+        }
+      }
       if (x->force_zeromv_skip_for_sb_nonrd == 1 && is_skippable && !is_comp &&
           rf0 == x->vbp_ref_frame && mbmi->mv[0].as_int == 0 &&
           this_rdc_y.dist <= skip_dist_thresh) {
@@ -4819,19 +4847,26 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
   }
 
   // Evaluate luma Palette mode when enabled (pruned to <= 32x32 intra-winning
-  // blocks or <= 16x16 high-variance, high-SSE inter-winning screen blocks).
+  // blocks, or <= 16x16 under fast_nonrd_palette_search, and <= 16x16
+  // high-variance, high-SSE inter-winning screen blocks).
   if (is_intra_mode_allowed && !x->in_chroma_split_nonrd &&
       cpi->oxcf.tool_cfg.enable_palette &&
       av2_allow_palette(PLANE_TYPE_Y, cm->features.allow_screen_content_tools,
                         bsize) &&
       !best_early_term && win_mbmi->mode != MODE_INVALID) {
+    const int max_pal_side = sf->rt_sf.fast_nonrd_palette_search ? 16 : 32;
+    const bool pal_dist_ok = !sf->rt_sf.fast_nonrd_palette_search || lossless ||
+                             best_rdc.rdcost == INT64_MAX ||
+                             best_rdc.dist > (num_pels << 6);
     const bool try_palette_nonrd =
-        (!is_inter_mode(win_mbmi->mode) && block_size_wide[bsize] <= 32 &&
-         block_size_high[bsize] <= 32) ||
-        (is_screen && block_size_wide[bsize] <= 16 &&
-         block_size_high[bsize] <= 16 && !best_skip_y &&
-         x->source_sad_level > kZeroSad && x->source_variance > 200 &&
-         best_rdc.sse > (num_pels * 1024));
+        pal_dist_ok &&
+        ((!is_inter_mode(win_mbmi->mode) &&
+          block_size_wide[bsize] <= max_pal_side &&
+          block_size_high[bsize] <= max_pal_side) ||
+         (is_screen && block_size_wide[bsize] <= 16 &&
+          block_size_high[bsize] <= 16 && !best_skip_y &&
+          x->source_sad_level > kZeroSad && x->source_variance > 200 &&
+          best_rdc.sse > (num_pels * 1024)));
     if (try_palette_nonrd) {
       spill_best_mbmi_nonrd(mbmi, &best_mbmi_buf, &win_mbmi);
       const int palette_cost_header =

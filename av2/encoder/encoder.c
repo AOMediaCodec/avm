@@ -1806,6 +1806,9 @@ AV2_COMP *av2_create_compressor(AV2EncoderConfig *oxcf, BufferPool *const pool,
 
   av2_set_speed_features_framesize_independent(cpi, oxcf->speed);
   av2_set_speed_features_framesize_dependent(cpi, oxcf->speed);
+  cm->features.interp_filter =
+      cpi->sf.interp_sf.disable_switchable_interp_filter ? EIGHTTAP_REGULAR
+                                                         : SWITCHABLE;
 
   CHECK_MEM_ERROR(cm, cpi->consec_zero_mv,
                   avm_calloc((mi_params->mi_rows * mi_params->mi_cols) >> 2,

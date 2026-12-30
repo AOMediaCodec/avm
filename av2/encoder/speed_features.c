@@ -1555,6 +1555,12 @@ static void set_rt_speed_features_framesize_independent(
     if (sf->rt_sf.split_for_chroma_detail) {
       sf->rt_sf.split_for_chroma_detail = 2;
     }
+    sf->rt_sf.fast_nonrd_palette_search = true;
+    sf->rt_sf.aggressive_skip_screen_nonrd = true;
+    if (cpi->oxcf.tune_cfg.content == AVM_CONTENT_SCREEN) {
+      sf->interp_sf.disable_switchable_interp_filter = true;
+      sf->lpf_sf.skip_lpf_on_low_sad_screen = true;
+    }
   }
 }
 
@@ -1624,6 +1630,15 @@ static void set_rt_speed_features_framesize_dependent(AV2_COMP *const cpi,
         sf->rd_sf.optimize_coefficients = NO_TRELLIS_OPT;
         if (!frame_is_intra_only(cm)) {
           sf->mv_sf.subpel_force_stop = QUARTER_PEL;
+        }
+        if (is_scr) {
+          sf->rt_sf.fast_screen_me_nonrd = true;
+          if (frame_pels >= 1280 * 720) {
+            sf->mv_sf.use_downsampled_sad = 1;
+          }
+          sf->rt_sf.nonrd_prune_inter_ac_var = 1;
+        } else {
+          sf->rt_sf.fast_screen_me_nonrd = false;
         }
       }
     }
@@ -1871,6 +1886,7 @@ static AVM_INLINE void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
 static AVM_INLINE void init_interp_sf(INTERP_FILTER_SPEED_FEATURES *interp_sf) {
   interp_sf->use_interp_filter = 0;
   interp_sf->skip_model_rd_uv = 0;
+  interp_sf->disable_switchable_interp_filter = false;
 }
 
 static AVM_INLINE void init_intra_sf(INTRA_MODE_SPEED_FEATURES *intra_sf) {
@@ -1997,6 +2013,7 @@ static AVM_INLINE void init_lpf_sf(LOOP_FILTER_SPEED_FEATURES *lpf_sf) {
   lpf_sf->ccso_dist_from_stats = 1;
   lpf_sf->skip_cdef_min_skip_area_pct = 0;
   lpf_sf->skip_ccso_lr_min_skip_area_pct = 0;
+  lpf_sf->skip_lpf_on_low_sad_screen = false;
 }
 
 static void av2_disable_ml_based_transform_sf(TX_SPEED_FEATURES *const tx_sf) {
@@ -2048,6 +2065,9 @@ static AVM_INLINE void init_rt_sf(REALTIME_SPEED_FEATURES *rt_sf) {
   rt_sf->nonrd_prune_inter_ac_var = 0;
   rt_sf->use_comp_ref_nonrd = 0;
   rt_sf->use_comp_ref_rd = 0;
+  rt_sf->fast_nonrd_palette_search = false;
+  rt_sf->fast_screen_me_nonrd = false;
+  rt_sf->aggressive_skip_screen_nonrd = false;
 }
 
 static AVM_INLINE void set_erp_speed_features_framesize_dependent(

@@ -1281,6 +1281,10 @@ typedef struct INTERP_FILTER_SPEED_FEATURES {
   // Skip model RD evaluation of chroma planes during interpolation filter
   // search. Enabled for speed >= 1.
   int skip_model_rd_uv;
+
+  // Use a fixed EIGHTTAP_REGULAR frame interpolation filter instead of
+  // SWITCHABLE per-block filter search.
+  bool disable_switchable_interp_filter;
 } INTERP_FILTER_SPEED_FEATURES;
 
 typedef struct INTRA_MODE_SPEED_FEATURES {
@@ -1698,6 +1702,10 @@ typedef struct LOOP_FILTER_SPEED_FEATURES {
 
   // The same for CCSO and loop restoration.
   int skip_ccso_lr_min_skip_area_pct;
+
+  // Skip the deblocking loop filter on low-SAD cyclic-refresh screen-content
+  // inter frames.
+  bool skip_lpf_on_low_sad_screen;
 } LOOP_FILTER_SPEED_FEATURES;
 
 typedef struct REALTIME_SPEED_FEATURES {
@@ -1828,6 +1836,19 @@ typedef struct REALTIME_SPEED_FEATURES {
   // 0: Disabled (single-reference only when frame_parameter_update == 0)
   // 1: Enabled
   int use_comp_ref_rd;
+
+  // Use fast non-RD luma palette evaluation (Hadamard DCT_DCT YRD, header-RD
+  // breakout, capped k-means iterations, and tighter block/distortion gating).
+  bool fast_nonrd_palette_search;
+
+  // Cap subpel motion search precision on screen content in non-RD pickmode
+  // (FULL_PEL on >= 16x16 or SB-ME blocks, HALF_PEL on smaller blocks).
+  bool fast_screen_me_nonrd;
+
+  // Relax skip distortion thresholds and enable early termination/breakout on
+  // low-SAD skippable NEARMV/GLOBALMV candidates for screen content in non-RD
+  // inter mode search.
+  bool aggressive_skip_screen_nonrd;
 } REALTIME_SPEED_FEATURES;
 
 typedef struct LC_DEC_SPEED_FEATURES {

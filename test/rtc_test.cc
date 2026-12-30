@@ -304,6 +304,29 @@ TEST_P(RtcTest, RtcSpeed9NonRdTest) {
       ASSERT_EQ(nframes_, 20);
       EXPECT_GT(psnr_ / nframes_, 22.0);
     }
+    cfg_.g_threads = 2;
+    row_mt_ = 1;
+    aq_mode_ = 3;
+    {
+      ::libavm_test::Y4mVideoSource video_sc_mt("screendata.y4m", 0, 20);
+      ASSERT_NO_FATAL_FAILURE(RunLoop(&video_sc_mt));
+      ASSERT_EQ(nframes_, 20);
+      EXPECT_GT(psnr_ / nframes_, 22.0);
+    }
+    cfg_.g_threads = 1;
+    row_mt_ = -1;
+    lossless_ = true;
+    aq_mode_ = 0;
+    cfg_.rc_end_usage = AVM_Q;
+    cfg_.rc_min_quantizer = 0;
+    cfg_.rc_max_quantizer = 0;
+    {
+      ::libavm_test::Y4mVideoSource video_lossless("screendata.y4m", 0, 5);
+      ASSERT_NO_FATAL_FAILURE(RunLoop(&video_lossless));
+      ASSERT_EQ(nframes_, 5);
+      EXPECT_EQ(min_psnr_,
+                get_lossless_psnr(cfg_.g_w, cfg_.g_h, cfg_.g_bit_depth, false));
+    }
   } else {
     cfg_.g_w = 1280;
     cfg_.g_h = 720;
