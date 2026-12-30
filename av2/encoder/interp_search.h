@@ -238,9 +238,6 @@ typedef struct {
   /*! \brief The candidate that search was for (the fields outside the
    * stats entry). */
   INTERP_STATS_CAND last_saved_interp_cand;
-  /*! \brief best model RD among the transform-searched trials
-   * of the current handle_inter_mode() call (one (mode, refs) group). */
-  int64_t grp_best_model_rd;
   /*! \brief best (luma model RD + mode rate) of the
    * interpolation filter searches of the block. */
   int64_t best_cand_model_rd;

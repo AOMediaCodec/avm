@@ -763,7 +763,7 @@ typedef struct MV_SPEED_FEATURES {
 /*!\cond */
 // Staged inter candidate funnel. Each gate compares a cheap luma model RD with
 // the best one seen so far and skips a costly stage when the candidate is more
-// than the given percentage worse. 0 / false disables a gate. No gate prunes
+// than the given percentage worse. 0 disables a gate. No gate prunes
 // an anchor candidate: a NEAREST-like mode with DRL index 0, or a candidate
 // that motion_mode_is_prune_exempt() keeps (top-ranked refs, first DRL index,
 // default side info). Lossless blocks are not gated. The fields are listed in
@@ -788,10 +788,6 @@ typedef struct INTER_CAND_FUNNEL {
   // block's best when share_motion_mode_prune_pool is on), after the
   // count-based top-K. Not with dry-pass shortcuts.
   int motion_mode_model_rd_pct;
-  // Within one handle_inter_mode() (mode, refs) group, run the transform
-  // search of a motion mode trial only if its model RD improves on the
-  // group's best transform-searched trial. Not with dry-pass shortcuts.
-  bool group_gate;
 } INTER_CAND_FUNNEL;
 /*!\endcond */
 

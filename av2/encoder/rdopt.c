@@ -3210,16 +3210,6 @@ static AVM_INLINE int evaluate_motion_mode_trial(
           !args->cand_like_nearest &&
           !motion_mode_is_prune_exempt(cm, xd, bsize))
         return -1;
-      // Inter candidate funnel (group_gate): within one (mode, refs) group
-      // (MV precisions, DRL indices, BAWP/CWP/JMVD/refinemv options), only
-      // transform-search a trial whose model RD improves on the best
-      // transform-searched trial of the group.
-      const int64_t grp_best = args->grp_best_model_rd;
-      if (funnel->group_gate && !funnel_off && est_rd > grp_best &&
-          !args->cand_like_nearest &&
-          !motion_mode_is_prune_exempt(cm, xd, bsize))
-        return -1;
-      if (est_rd < grp_best) args->grp_best_model_rd = est_rd;
     }
 
     // Do transform search
@@ -6372,7 +6362,6 @@ static int64_t handle_inter_mode(
   const DryPassCfg *const cfg = args->dry_pass_cfg;
   const int is_comp_pred = has_second_ref(mbmi);
   const PREDICTION_MODE this_mode = mbmi->mode;
-  args->grp_best_model_rd = INT64_MAX;
 
   const GF_GROUP *const gf_group = &cpi->gf_group;
   const int tpl_idx = gf_group->index;
