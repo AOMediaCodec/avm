@@ -417,6 +417,14 @@ static void set_good_speed_features_lowdelay_framesize_independent(
         av2_is_strong_scc(cpi) && cpi->common.current_frame.pyramid_level >= 2;
     sf->lpf_sf.skip_cdef_min_skip_area_pct = skip_lf_on_scc ? 99 : 0;
     sf->lpf_sf.skip_ccso_lr_min_skip_area_pct = skip_lf_on_scc ? 99 : 0;
+    // No TIP (kept for screen content and below 720p). The flag goes into
+    // the sequence header, so the configured frame dimensions are used
+    // here and not the coded size of the current frame.
+    const int min_side =
+        AVMMIN(cpi->oxcf.frm_dim_cfg.width, cpi->oxcf.frm_dim_cfg.height);
+    sf->inter_sf.disable_tip =
+        min_side >= 720 && cpi->oxcf.tune_cfg.content != AVM_CONTENT_SCREEN &&
+        !av2_is_strong_scc(cpi);
   }
 }
 
@@ -1750,6 +1758,7 @@ static AVM_INLINE void init_flexmv_sf(
 
 static AVM_INLINE void init_inter_sf(INTER_MODE_SPEED_FEATURES *inter_sf) {
   av2_zero(inter_sf->inter_cand_funnel);
+  inter_sf->disable_tip = 0;
   inter_sf->enable_six_param_warp_in_winner_mode = 0;
   inter_sf->enable_six_param_warp_in_winner_mode_by_tid = 0;
   inter_sf->enable_four_param_warp_in_winner_mode = 0;
@@ -2375,6 +2384,23 @@ void av2_set_speed_features_framesize_independent(AV2_COMP *cpi, int speed) {
   if (!cpi->seq_params_locked) {
     cpi->common.seq_params.enable_tip_refinemv =
         cpi->oxcf.tool_cfg.enable_tip_refinemv;
+    // Put the TIP flags back to their configured values (the formula is
+    // the one in init_seq_coding_tools()) when disable_tip is off: the
+    // speed features are first set in av2_create_compressor(), before the
+    // screen content detector has run, so the flags may already have been
+    // cleared when the detector later clears disable_tip.
+    if (sf->inter_sf.disable_tip) {
+      cpi->common.seq_params.enable_tip = 0;
+      cpi->common.seq_params.enable_tip_hole_fill = 0;
+      cpi->common.seq_params.enable_tip_refinemv = 0;
+    } else {
+      cpi->common.seq_params.enable_tip =
+          cpi->common.seq_params.single_picture_header_flag
+              ? 0
+              : oxcf->tool_cfg.enable_tip;
+      cpi->common.seq_params.enable_tip_hole_fill =
+          cpi->common.seq_params.enable_tip != 0;
+    }
 
     if (sf->part_sf.disable_extended_sdp) {
       cpi->common.seq_params.enable_extended_sdp = 0;
