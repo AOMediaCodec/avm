@@ -425,6 +425,9 @@ static void set_good_speed_features_lowdelay_framesize_independent(
     sf->inter_sf.disable_tip =
         min_side >= 720 && cpi->oxcf.tune_cfg.content != AVM_CONTENT_SCREEN &&
         !av2_is_strong_scc(cpi);
+    // A block whose transforms are all skipped has no residual for CDEF to
+    // clean up.  Kept on for screen content.
+    sf->lpf_sf.disable_cdef_on_skip_txfm = !av2_is_strong_scc(cpi);
   }
 }
 
@@ -1983,6 +1986,7 @@ static AVM_INLINE void init_lpf_sf(LOOP_FILTER_SPEED_FEATURES *lpf_sf) {
   lpf_sf->ccso_dist_from_stats = 1;
   lpf_sf->skip_cdef_min_skip_area_pct = 0;
   lpf_sf->skip_ccso_lr_min_skip_area_pct = 0;
+  lpf_sf->disable_cdef_on_skip_txfm = 0;
 }
 
 static void av2_disable_ml_based_transform_sf(TX_SPEED_FEATURES *const tx_sf) {
@@ -2400,6 +2404,16 @@ void av2_set_speed_features_framesize_independent(AV2_COMP *cpi, int speed) {
               : oxcf->tool_cfg.enable_tip;
       cpi->common.seq_params.enable_tip_hole_fill =
           cpi->common.seq_params.enable_tip != 0;
+    }
+    // Put the flag back to its configured value when the speed feature is
+    // off: the speed features are first set in av2_create_compressor(),
+    // before the screen content detector has run, so it may already have
+    // been cleared by the time the detector turns the speed feature off.
+    if (!cpi->common.seq_params.single_picture_header_flag) {
+      cpi->common.seq_params.enable_cdef_on_skip_txfm =
+          sf->lpf_sf.disable_cdef_on_skip_txfm
+              ? CDEF_ON_SKIP_TXFM_DISABLED
+              : oxcf->tool_cfg.enable_cdef_on_skip_txfm;
     }
 
     if (sf->part_sf.disable_extended_sdp) {

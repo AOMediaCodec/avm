@@ -1698,6 +1698,10 @@ typedef struct LOOP_FILTER_SPEED_FEATURES {
 
   // The same for CCSO and loop restoration.
   int skip_ccso_lr_min_skip_area_pct;
+
+  // If set, CDEF is not applied to blocks whose transforms are all skipped
+  // (sequence header flag enable_cdef_on_skip_txfm).  0: off.
+  int disable_cdef_on_skip_txfm;
 } LOOP_FILTER_SPEED_FEATURES;
 
 typedef struct REALTIME_SPEED_FEATURES {
