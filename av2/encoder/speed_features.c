@@ -1551,6 +1551,9 @@ static void set_rt_speed_features_framesize_independent(
 
   if (speed >= 9) {
     sf->rt_sf.hybrid_intra_pickmode_nonrd = false;
+    sf->rt_sf.fast_camera_me_nonrd = true;
+    sf->rt_sf.prune_sec_ref_newmv_nonrd = true;
+    sf->rt_sf.prune_inter_intra_nonrd = true;
     sf->lpf_sf.cdef_pick_method = CDEF_PICK_FROM_Q;
     if (sf->rt_sf.split_for_chroma_detail) {
       sf->rt_sf.split_for_chroma_detail = 2;
@@ -2068,6 +2071,9 @@ static AVM_INLINE void init_rt_sf(REALTIME_SPEED_FEATURES *rt_sf) {
   rt_sf->fast_nonrd_palette_search = false;
   rt_sf->fast_screen_me_nonrd = false;
   rt_sf->aggressive_skip_screen_nonrd = false;
+  rt_sf->fast_camera_me_nonrd = false;
+  rt_sf->prune_sec_ref_newmv_nonrd = false;
+  rt_sf->prune_inter_intra_nonrd = false;
 }
 
 static AVM_INLINE void set_erp_speed_features_framesize_dependent(

@@ -1588,15 +1588,21 @@ static bool combined_motion_search(const AV2_COMP *cpi, MACROBLOCK *x,
       /*fine_search_interval=*/0);
   full_pel_lower_mv_precision(&start_mv, mbmi->pb_mv_precision);
 
-  // Gate FAST_DIAMOND on camera motion/source_sad so low-SAD, well-predicted
-  // blocks use local radius-2 search while high-SAD, poorly-predicted,
-  // scene-change, and screen blocks keep multi-scale DIAMOND/BIGDIA.
+  // On camera content, use local radius-2 FAST_DIAMOND unconditionally when
+  // fast_camera_me_nonrd is enabled (or on low-SAD, well-predicted blocks
+  // otherwise); screen content keeps multi-scale DIAMOND/BIGDIA.
   const MV_REFERENCE_FRAME rf0 = mbmi->ref_frame[0];
   const int num_pels = block_size_wide[bsize] * block_size_high[bsize];
   const bool is_scr_me = is_screen_content_nonrd(cpi);
-  if (!is_scr_me && !cm->seq_params.enable_flex_mvres &&
-      !cpi->rc.high_source_sad && x->source_sad_level < kHighSad &&
-      x->pred_mv_sad[rf0] < INT_MAX) {
+  const bool fast_me_cam = cpi->sf.rt_sf.fast_camera_me_nonrd && !is_scr_me &&
+                           !cm->seq_params.enable_flex_mvres;
+  if (fast_me_cam) {
+    av2_set_mv_search_method(&full_ms_params,
+                             cpi->mv_search_params.search_site_cfg[SS_CFG_SRC],
+                             FAST_DIAMOND);
+  } else if (!is_scr_me && !cm->seq_params.enable_flex_mvres &&
+             !cpi->rc.high_source_sad && x->source_sad_level < kHighSad &&
+             x->pred_mv_sad[rf0] < INT_MAX) {
     const int pred_sad = resolve_pred_mv_sad_nonrd(
         cpi, x, bsize, rf0, &xd->plane[AVM_PLANE_Y].pre[0], pred_sad_fmv);
     if (pred_sad <= (num_pels << 4)) {
@@ -1627,7 +1633,13 @@ static bool combined_motion_search(const AV2_COMP *cpi, MACROBLOCK *x,
   if (num_pels >= 32 * 32 && ms_params.forced_stop == EIGHTH_PEL) {
     ms_params.forced_stop = QUARTER_PEL;
   }
-  if (is_scr_me && cpi->sf.rt_sf.fast_screen_me_nonrd) {
+  if (fast_me_cam) {
+    if (ms_params.forced_stop < HALF_PEL &&
+        (num_pels >= 32 * 32 ||
+         (num_pels >= 16 * 16 && x->source_sad_level >= kHighSad))) {
+      ms_params.forced_stop = HALF_PEL;
+    }
+  } else if (is_scr_me && cpi->sf.rt_sf.fast_screen_me_nonrd) {
     if (num_pels >= 16 * 16 || x->sb_me_partition) {
       ms_params.forced_stop = FULL_PEL;
     } else if (ms_params.forced_stop < HALF_PEL) {
@@ -2368,10 +2380,14 @@ static AVM_NOINLINE void evaluate_intra_modes_nonrd(
         block_size_high[bsize] >= 32 && target_mode != DC_PRED) {
       continue;
     }
-    if (!is_intra_frame && block_size_wide[bsize] >= 32 &&
-        block_size_high[bsize] >= 32 && target_mode == SMOOTH_PRED &&
-        !is_screen) {
-      continue;
+    if (!is_intra_frame) {
+      if (sf->rt_sf.prune_inter_intra_nonrd) {
+        if (!is_screen && target_mode != DC_PRED) continue;
+        if (is_screen && target_mode == SMOOTH_PRED) continue;
+      } else if (block_size_wide[bsize] >= 32 && block_size_high[bsize] >= 32 &&
+                 target_mode == SMOOTH_PRED && !is_screen) {
+        continue;
+      }
     }
 
     const int found_mode_idx = mode_list_idx[m_idx];
@@ -2846,10 +2862,18 @@ static void estimate_intra_mode_nonrd(
     const int64_t eff_thresh = is_boosted_segment_nonrd(cpi, mbmi->segment_id)
                                    ? (skip_dist_thresh >> 1)
                                    : skip_dist_thresh;
-    if (best_skip_y && best_rdc->dist <= eff_thresh) {
+    const int64_t skip_y_thresh =
+        cpi->sf.rt_sf.prune_inter_intra_nonrd ? (eff_thresh << 2) : eff_thresh;
+    if (best_skip_y && best_rdc->dist <= skip_y_thresh) {
       return;
     }
     if (num_pels >= 64 * 64 && best_rdc->dist <= (eff_thresh << 1)) {
+      return;
+    }
+    if (cpi->sf.rt_sf.prune_inter_intra_nonrd && !is_screen &&
+        (block_size_wide[bsize] > 16 || block_size_high[bsize] > 16 ||
+         (x->source_sad_level <= kMedSad &&
+          best_rdc->dist <= (eff_thresh << 1)))) {
       return;
     }
   }
@@ -3956,7 +3980,9 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
     candidates[num_candidates++] =
         (NonRdInterCandidate){ GLOBALMV, rf, NONE_FRAME, 0 };
     const bool allow_newmv_on_ref =
-        is_primary_or_special_ref || num_pels >= 16 * 16;
+        sf->rt_sf.prune_sec_ref_newmv_nonrd
+            ? (idx == 0 || rf == x->vbp_ref_frame)
+            : (is_primary_or_special_ref || num_pels >= 16 * 16);
     if (allow_newmv_on_ref) {
       candidates[num_candidates++] =
           (NonRdInterCandidate){ NEWMV, rf, NONE_FRAME, 0 };
@@ -4011,7 +4037,13 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
   const int64_t skip_dist_thresh =
       boosted_seg ? (base_skip_dist_thresh >> 1) : base_skip_dist_thresh;
   const int64_t newmv_skip_dist_thresh =
-      is_screen ? 0 : (raw_skip_dist_thresh >> 2);
+      sf->rt_sf.prune_sec_ref_newmv_nonrd
+          ? (is_screen ? (raw_skip_dist_thresh >> 2)
+                       : (raw_skip_dist_thresh >> 1))
+          : (is_screen ? 0 : (raw_skip_dist_thresh >> 2));
+  const SOURCE_SAD newmv_skip_max_sad =
+      (sf->rt_sf.prune_sec_ref_newmv_nonrd && is_screen) ? kVeryLowSad
+                                                         : kLowSad;
   // dequant_QTX is scaled in Q6 (QUANT_TABLE_BITS = 3 on top of Q3), and
   // filter_rdc.sse is normalized to the 8-bit domain by vf. For Hadamard
   // transform blocks (8x8/16x16/32x32), Parseval's identity guarantees eob == 0
@@ -4128,7 +4160,8 @@ void av2_nonrd_pick_inter_mode_sb(AV2_COMP *cpi, struct TileDataEnc *tile_data,
             best_rdc.dist <= skip_dist_thresh && !keep_special_zmv) {
           continue;
         }
-      } else if (this_mode == NEWMV && x->source_sad_level <= kLowSad &&
+      } else if (this_mode == NEWMV &&
+                 x->source_sad_level <= newmv_skip_max_sad &&
                  best_rdc.dist <= newmv_skip_dist_thresh) {
         continue;
       }

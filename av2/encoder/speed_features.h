@@ -1849,6 +1849,22 @@ typedef struct REALTIME_SPEED_FEATURES {
   // low-SAD skippable NEARMV/GLOBALMV candidates for screen content in non-RD
   // inter mode search.
   bool aggressive_skip_screen_nonrd;
+
+  // Use FAST_DIAMOND full-pel search and cap subpel refinement at HALF_PEL on
+  // >= 32x32 (and >= 16x16 high-SAD) camera blocks in non-RD motion search
+  // when flexible MV resolution is disabled.
+  bool fast_camera_me_nonrd;
+
+  // Restrict non-RD NEWMV search to the primary reference and x->vbp_ref_frame,
+  // and raise the low-SAD NEWMV early-skip distortion threshold (kLowSad on
+  // camera, kVeryLowSad on screen).
+  bool prune_sec_ref_newmv_nonrd;
+
+  // Prune inter-frame intra evaluation in non-RD pickmode: tighten inter-win
+  // skip bounds (including > 16x16 and <= kMedSad camera blocks), keep only
+  // DC_PRED on camera inter frames, and skip SMOOTH_PRED on screen inter
+  // frames.
+  bool prune_inter_intra_nonrd;
 } REALTIME_SPEED_FEATURES;
 
 typedef struct LC_DEC_SPEED_FEATURES {

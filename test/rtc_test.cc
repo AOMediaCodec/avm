@@ -341,6 +341,48 @@ TEST_P(RtcTest, RtcSpeed9NonRdTest) {
   }
 }
 
+TEST_P(RtcTest, RtcSpeed9InterMePruneTest) {
+  cpu_used_ = 9;
+  init_flags_ = AVM_CODEC_USE_PSNR;
+  max_reference_frames_ = 3;
+  dpb_size_ = 3;
+  explicit_ref_frame_map_ = 0;
+  aq_mode_ = 3;
+  cfg_.g_threads = 2;
+  row_mt_ = 1;
+  cfg_.kf_max_dist = 90000;
+  cfg_.rc_end_usage = AVM_CBR;
+  cfg_.rc_min_quantizer = 2;
+  cfg_.rc_max_quantizer = 200;
+
+  if (tune_content_ == AVM_CONTENT_SCREEN) {
+    enable_screen_tools_ = true;
+    cfg_.g_w = 640;
+    cfg_.g_h = 480;
+    cfg_.rc_target_bitrate = 250;
+    ::libavm_test::Y4mVideoSource video_sc("screendata.y4m", 0, 20);
+    ASSERT_NO_FATAL_FAILURE(RunLoop(&video_sc));
+    ASSERT_EQ(nframes_, 20);
+    EXPECT_GT(psnr_ / nframes_, 22.0);
+  } else {
+    cfg_.g_w = 352;
+    cfg_.g_h = 288;
+    cfg_.rc_target_bitrate = 150;
+    ::libavm_test::Y4mVideoSource video_cif("paris_352_288_30.y4m", 0, 20);
+    ASSERT_NO_FATAL_FAILURE(RunLoop(&video_cif));
+    ASSERT_EQ(nframes_, 20);
+    EXPECT_GT(psnr_ / nframes_, 28.0);
+
+    cfg_.g_w = 1280;
+    cfg_.g_h = 720;
+    cfg_.rc_target_bitrate = 400;
+    ::libavm_test::Y4mVideoSource video_hd("niklas_1280_720_30.y4m", 0, 15);
+    ASSERT_NO_FATAL_FAILURE(RunLoop(&video_hd));
+    ASSERT_EQ(nframes_, 15);
+    EXPECT_GT(psnr_ / nframes_, 27.0);
+  }
+}
+
 TEST_P(RtcTest, RtcSpeed8SdpAndCflConfigTest) {
   init_flags_ = AVM_CODEC_USE_PSNR;
   cfg_.rc_end_usage = AVM_CBR;
