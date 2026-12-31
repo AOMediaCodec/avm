@@ -1,0 +1,24 @@
+diff --git a/src/configs/hardware-config.c b/src/configs/hardware-config.c
+--- a/src/configs/hardware-config.c
++++ b/src/configs/hardware-config.c
+@@ -114,6 +114,20 @@ static void init_hardware_config(void) {
+     hardware_config.use_x86_fma3 = cpuinfo_has_x86_fma3();
+     hardware_config.use_x86_avx2 = cpuinfo_has_x86_avx2();
+     hardware_config.use_x86_avx512f = cpuinfo_has_x86_avx512f();
++  #if defined(__has_feature)
++    #if __has_feature(memory_sanitizer) && defined(__clang_major__) && \
++        __clang_major__ == 21
++    // Work around an LLVM 21 MSan bug in maskedCheckAVXIndexShadow
++    // (llvm/llvm-project#147839, fixed in #148785) that checks concrete index
++    // data instead of shadow bits for vpermilvar (AVX/AVX2/AVX-512) and
++    // vpermi2var (AVX-512) intrinsics.
++    hardware_config.use_x86_avx = 0;
++    hardware_config.use_x86_f16c = 0;
++    hardware_config.use_x86_fma3 = 0;
++    hardware_config.use_x86_avx2 = 0;
++    hardware_config.use_x86_avx512f = 0;
++    #endif
++  #endif
+     hardware_config.use_x86_avx512skx = hardware_config.use_x86_avx512f &&
+       cpuinfo_has_x86_avx512bw() && cpuinfo_has_x86_avx512dq() && cpuinfo_has_x86_avx512vl();
+     hardware_config.use_x86_avx512vbmi = hardware_config.use_x86_avx512skx && cpuinfo_has_x86_avx512vbmi();
