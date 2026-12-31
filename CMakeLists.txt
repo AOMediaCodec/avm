@@ -698,13 +698,15 @@ if(CONFIG_AV2_ENCODER)
 
     # Guard init_qs8_to_f16_cvt_config() with XNN_ENABLE_ARM_FP16_VECTOR so
     # builds with XNNPACK_ENABLE_ARM_FP16_VECTOR=OFF do not reference omitted
-    # FP16 microkernels.
+    # FP16 microkernels, and disable XNNPACK AVX/AVX2/AVX-512 dispatch under
+    # Clang 21 MSan to work around llvm/llvm-project#147839.
     string(
       CONCAT
         APPLY_PATCH_XNNPACK
         "set -e; "
         "cd ${CMAKE_BINARY_DIR}/XNNPACK; "
         "patch -p1 < ${CMAKE_CURRENT_SOURCE_DIR}/third_party/xnnpack-arm-fp16-guard.patch; "
+        "patch -p1 < ${CMAKE_CURRENT_SOURCE_DIR}/third_party/xnnpack-clang21-msan-avx.patch; "
     )
 
     execute_process(COMMAND bash -c "${APPLY_PATCH_XNNPACK}"
