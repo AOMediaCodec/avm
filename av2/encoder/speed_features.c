@@ -508,6 +508,7 @@ static void set_good_speed_features_framesize_independent(
 
   if (cpi->oxcf.mode == GOOD && speed == 0) {
     sf->lpf_sf.wienerns_fast_frame_filter_opt = 1;
+    sf->lpf_sf.wienerns_switchable_opt = 1;
   }
 
   if (speed >= 1) {
@@ -1972,6 +1973,7 @@ static AVM_INLINE void init_lpf_sf(LOOP_FILTER_SPEED_FEATURES *lpf_sf) {
   lpf_sf->reduce_lr_unit_size_by_pyr_drop_low = 0;
   lpf_sf->skip_wienerns_frame_filter_rounding = 0;
   lpf_sf->wienerns_fast_frame_filter_opt = 0;
+  lpf_sf->wienerns_switchable_opt = 0;
   lpf_sf->wienerns_stat_class_search = 0;
   lpf_sf->wienerns_stat_merge_eval = 0;
   lpf_sf->reduce_lr_unit_size_drop_high_level = 3;
