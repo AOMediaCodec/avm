@@ -5890,7 +5890,18 @@ static int encode_frame_to_data_rate(AV2_COMP *cpi, size_t *size, uint8_t *dest,
     cpi->written_fgm_num += 1;
   }
 
-  if (cm->seg.enabled) {
+  if (cm->features.tip_frame_mode == TIP_FRAME_AS_OUTPUT) {
+    // No segmentation information is coded for a TIP direct output frame, and
+    // its mode info may not be set if the normal encode was skipped. Reset the
+    // stored segmentation state, as the decoder does.
+    memset(&cm->cur_frame->seg, 0, sizeof(cm->cur_frame->seg));
+    cm->cur_frame->seg.enable_ext_seg = cm->seq_params.enable_ext_seg;
+    if (cm->cur_frame->seg_map) {
+      memset(cm->cur_frame->seg_map, 0,
+             cm->cur_frame->mi_rows * cm->cur_frame->mi_cols *
+                 sizeof(*cm->cur_frame->seg_map));
+    }
+  } else if (cm->seg.enabled) {
     if (cm->seg.update_map) {
       update_reference_segmentation_map(cpi);
     } else if (cm->last_frame_seg_map) {
