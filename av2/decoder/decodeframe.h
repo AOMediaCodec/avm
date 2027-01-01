@@ -49,9 +49,8 @@ uint32_t av2_read_operating_point_set_obu(struct AV2Decoder *pbi,
                                           int obu_xlayer_id,
                                           struct avm_read_bit_buffer *rb);
 
-uint32_t av2_read_atlas_segment_info_obu(struct AV2Decoder *pbi,
-                                         int obu_xLayer_id,
-                                         struct avm_read_bit_buffer *rb);
+uint32_t av2_read_atlas_info_obu(struct AV2Decoder *pbi, int obu_xLayer_id,
+                                 struct avm_read_bit_buffer *rb);
 
 void copy_fgm_from_list(AV2_COMMON *cm, avm_film_grain_t *pars,
                         const struct film_grain_model *fgm);

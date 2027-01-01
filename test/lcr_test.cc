@@ -1190,37 +1190,37 @@ TEST_F(LcrTest, MultipleLcrIdsOnSameXlayer) {
   }
 }
 
-// Writes an Atlas OBU and an LCR OBU referencing the same atlas_segment_id,
+// Writes an Atlas OBU and an LCR OBU referencing the same atlas_id,
 // then verifies cross-reference integrity after reading both.
 TEST_F(LcrTest, CrossObuLcrAtlasConsistency) {
-  const int atlas_seg_id = 5;
+  const int atlas_id = 5;
   const int xlayer_id = 0;
 
-  // Write Atlas OBU with atlas_segment_id = 5.
-  AtlasSegmentInfo atlas_src;
+  // Write Atlas OBU with atlas_id = 5.
+  AtlasInfo atlas_src;
   memset(&atlas_src, 0, sizeof(atlas_src));
   atlas_src.valid = 1;
-  atlas_src.atlas_segment_id = atlas_seg_id;
-  atlas_src.atlas_segment_mode_idc = SINGLE_ATLAS;
+  atlas_src.atlas_id = atlas_id;
+  atlas_src.atlas_mode_idc = SINGLE_ATLAS;
   atlas_src.ats_nominal_width_minus1 = 1919;
   atlas_src.ats_nominal_height_minus1 = 1079;
 
   uint8_t atlas_buf[512];
   struct avm_write_bit_buffer awb = { atlas_buf, 0 };
-  av2_write_atlas_segment_info(&atlas_src, &awb);
+  av2_write_atlas_info(&atlas_src, &awb);
   avm_wb_write_bit(&awb, 0);
   avm_wb_write_bit(&awb, 1);
   int apad = (8 - awb.bit_offset % 8) % 8;
   if (apad > 0) avm_wb_write_literal(&awb, 0, apad);
   uint32_t atlas_written = avm_wb_bytes_written(&awb);
 
-  // Write LCR OBU referencing atlas_segment_id = 5 via embedded layer info.
+  // Write LCR OBU referencing atlas_id = 5 via embedded layer info.
   LayerConfigurationRecord lcr_src;
   memset(&lcr_src, 0, sizeof(lcr_src));
   lcr_src.valid = 1;
   lcr_src.local_lcr.lcr_local_id = 1;
   lcr_src.local_lcr.lcr_local_atlas_id_present_flag = 1;
-  lcr_src.local_lcr.lcr_local_atlas_id = atlas_seg_id;
+  lcr_src.local_lcr.lcr_local_atlas_id = atlas_id;
   lcr_src.local_lcr.xlayer_info.lcr_embedded_layer_info_present_flag = 1;
 
   EmbeddedLayerInfo *ml = &lcr_src.local_lcr.xlayer_info.mlayer_params;
@@ -1229,7 +1229,7 @@ TEST_F(LcrTest, CrossObuLcrAtlasConsistency) {
   ml->lcr_layer_type[0] = TEXTURE_LAYER;
   ml->lcr_view_type[0] = VIEW_LEFT;
   ml->lcr_same_sh_max_resolution_flag[0] = 1;
-  ml->lcr_layer_atlas_segment_id[0] = atlas_seg_id;
+  ml->lcr_layer_atlas_segment_id[0] = atlas_id;
   ml->lcr_priority_order[0] = 0;
   ml->lcr_rendering_method[0] = 0;
 
@@ -1239,7 +1239,7 @@ TEST_F(LcrTest, CrossObuLcrAtlasConsistency) {
   // Read Atlas OBU.
   struct avm_read_bit_buffer arb = { atlas_buf, atlas_buf + atlas_written, 0,
                                      nullptr, rb_error_handler };
-  uint32_t atlas_read = av2_read_atlas_segment_info_obu(pbi_, xlayer_id, &arb);
+  uint32_t atlas_read = av2_read_atlas_info_obu(pbi_, xlayer_id, &arb);
   ASSERT_EQ(atlas_read, atlas_written);
 
   // Read LCR OBU.
@@ -1250,14 +1250,14 @@ TEST_F(LcrTest, CrossObuLcrAtlasConsistency) {
       av2_read_layer_configuration_record_obu(pbi_, xlayer_id, &lrb, bitmap);
   ASSERT_EQ(lcr_read, lcr_written);
 
-  // Verify cross-reference: Atlas segment ID matches LCR's reference.
-  EXPECT_EQ(pbi_->atlas_list[xlayer_id][0].atlas_segment_id, atlas_seg_id);
+  // Verify cross-reference: Atlas ID matches LCR's reference.
+  EXPECT_EQ(pbi_->atlas_list[xlayer_id][0].atlas_id, atlas_id);
   EXPECT_EQ(
       pbi_->lcr_list[xlayer_id][1]
           .local_lcr.xlayer_info.mlayer_params.lcr_layer_atlas_segment_id[0],
-      atlas_seg_id);
+      atlas_id);
   EXPECT_EQ(pbi_->lcr_list[xlayer_id][1].local_lcr.lcr_local_atlas_id,
-            atlas_seg_id);
+            atlas_id);
 }
 
 // Exercises (num_xlayers==1, num_mlayers>1, local_lcr+IP1) conformance branch

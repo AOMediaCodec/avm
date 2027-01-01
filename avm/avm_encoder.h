@@ -1153,9 +1153,9 @@ typedef struct avm_codec_enc_cfg {
    */
   unsigned int num_ops;
 
-  /*!\brief Signal atlas segment OBU.
+  /*!\brief Signal atlas info OBU.
    *
-   * This value indicates atlas segment OBU is signaled.
+   * This value indicates atlas info OBU is signaled.
    */
   unsigned int enable_atlas;
 

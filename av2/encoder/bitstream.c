@@ -6805,14 +6805,13 @@ static int av2_pack_bitstream_internal(AV2_COMP *const cpi, uint8_t *dst,
       cm->ops = &cpi->ops_list[obu_xlayer][0];
     }
 
-    // Atlas Segment
+    // Atlas info OBU
     if (layer_cfg->enable_lcr && layer_cfg->enable_atlas) {
       int xlayer_id = 0;
-      struct AtlasSegmentInfo *atlas_params = &cpi->atlas_list[xlayer_id][0];
-      av2_set_atlas_segment_info_params(cpi, atlas_params, xlayer_id);
-      obu_header_size = av2_write_obu_header(OBU_ATLAS_SEGMENT, 0, 0, data);
-      obu_payload_size =
-          av2_write_atlas_segment_info_obu(cpi, data + obu_header_size);
+      struct AtlasInfo *atlas_params = &cpi->atlas_list[xlayer_id][0];
+      av2_set_atlas_info_params(cpi, atlas_params, xlayer_id);
+      obu_header_size = av2_write_obu_header(OBU_ATLAS_INFO, 0, 0, data);
+      obu_payload_size = av2_write_atlas_info_obu(cpi, data + obu_header_size);
       const size_t length_field_size =
           obu_memmove(obu_header_size, obu_payload_size, data);
       if (av2_write_uleb_obu_size(obu_header_size, obu_payload_size, data) !=

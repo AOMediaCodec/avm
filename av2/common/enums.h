@@ -311,8 +311,8 @@ static_assert(MAX_PROFILES == (1 << PROFILE_BITS), "");
 #define MAX_OPS_COUNT ((1 << OPS_COUNT_BITS) - 1)
 // Atlas
 #define MAX_ATLAS_REGIONS 64  // maximum number of Atlas regions per dimension
-#define ATLAS_SEG_ID_BITS 3
-#define MAX_NUM_ATLAS_SEG_ID (1 << ATLAS_SEG_ID_BITS)
+#define ATLAS_ID_BITS 3
+#define MAX_NUM_ATLAS_ID (1 << ATLAS_ID_BITS)
 #define ATLAS_LABEL_SEG_ID_BITS 8
 #define MAX_NUM_ATLAS_SEGMENTS (1 << ATLAS_LABEL_SEG_ID_BITS)
 
