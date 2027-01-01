@@ -122,11 +122,20 @@ void av2_nn_softmax(const float *input, float *output, int n) {
   float max_inp = input[0];
   for (int i = 1; i < n; i++) max_inp = AVMMAX(max_inp, input[i]);
   float sum_out = 0.0f;
+  const float exp_neg10 = (float)exp(-10.0);
   for (int i = 0; i < n; i++) {
     // Clamp to range [-10.0, 0.0] to prevent FE_UNDERFLOW errors.
-    const float normalized_input = AVMMAX(input[i] - max_inp, -10.0f);
-    output[i] = (float)exp(normalized_input);
-    sum_out += output[i];
+    const float diff = input[i] - max_inp;
+    float e;
+    if (diff == 0.0f) {
+      e = 1.0f;
+    } else if (diff <= -10.0f) {
+      e = exp_neg10;
+    } else {
+      e = (float)exp(diff);
+    }
+    output[i] = e;
+    sum_out += e;
   }
   for (int i = 0; i < n; i++) output[i] /= sum_out;
 }
