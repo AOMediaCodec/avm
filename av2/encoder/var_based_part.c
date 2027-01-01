@@ -508,7 +508,7 @@ static inline void tune_thresh_based_on_resolution(AV2_COMP *cpi,
         thresholds[3] = (7 * threshold_base) >> 1;
       }
     } else {
-      if (cpi->oxcf.speed > 8) {
+      if (cpi->oxcf.speed > 9) {
         thresholds[3] = threshold_base << 2;
       }
     }
