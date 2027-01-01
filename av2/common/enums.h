@@ -327,10 +327,8 @@ static_assert(MAX_PROFILES == (1 << PROFILE_BITS), "");
 enum {
   TEXTURE_LAYER = 0,
   AUX_LAYER = 1,
-  STEREO_LAYER = 2,
-  DEPENDENT_LAYER = 3,
-  // Reserved: 4-15
-  LAYER_TYPES = 16
+  // Reserved: 2-255
+  LAYER_TYPES = 256
 };
 
 enum {
