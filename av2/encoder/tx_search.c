@@ -25,6 +25,21 @@
 #include "av2/encoder/tx_search.h"
 #include "av2/encoder/tx_cache.h"
 
+#if ARCH_X86
+// On 32-bit x86, scalar float operations run on the x87 unit, which rounds to
+// 64 bits by default. Round to 24 bits like the SSE/AVX float operations of the
+// SIMD kernels, so av2_get_energy_distribution_finer() gives bit-exact results
+// whether the C or AVX2 version is used. x86-64 already does scalar float math
+// in SSE.
+#include "avm_ports/x86.h"
+#define FLOATING_POINT_SET_SINGLE_PRECISION \
+  unsigned short x87_orig_mode = x87_set_single_precision();
+#define FLOATING_POINT_RESTORE_PRECISION x87_set_control_word(x87_orig_mode);
+#else
+#define FLOATING_POINT_SET_SINGLE_PRECISION
+#define FLOATING_POINT_RESTORE_PRECISION
+#endif  // ARCH_X86
+
 #if !CONFIG_NN_V2
 void av2_init_tx_search_nn_weights(void) {
   for (int t = 0; t < TX_SIZES_ALL; t++) {
@@ -1337,10 +1352,9 @@ static INLINE float get_adaptive_thresholds(
   return prune_2D_adaptive_thresholds[tx_size][pruning_aggressiveness];
 }
 
-static AVM_INLINE void get_energy_distribution_finer(const int16_t *diff,
-                                                     int stride, int bw, int bh,
-                                                     float *hordist,
-                                                     float *verdist) {
+void av2_get_energy_distribution_finer_c(const int16_t *diff, int stride,
+                                         int bw, int bh, float *hordist,
+                                         float *verdist) {
   // First compute downscaled block energy values (esq); downscale factors
   // are defined by w_shift and h_shift.
   unsigned int esq[256];
@@ -1373,12 +1387,14 @@ static AVM_INLINE void get_energy_distribution_finer(const int16_t *diff,
   uint64_t total = 0;
   for (i = 0; i < esq_sz; i++) total += esq[i];
 
+  FLOATING_POINT_SET_SINGLE_PRECISION
   // Output hordist and verdist arrays are normalized 1D projections of esq
   if (total == 0) {
     float hor_val = 1.0f / esq_w;
     for (j = 0; j < esq_w - 1; j++) hordist[j] = hor_val;
     float ver_val = 1.0f / esq_h;
     for (i = 0; i < esq_h - 1; i++) verdist[i] = ver_val;
+    FLOATING_POINT_RESTORE_PRECISION
     return;
   }
 
@@ -1399,6 +1415,7 @@ static AVM_INLINE void get_energy_distribution_finer(const int16_t *diff,
 
   for (j = 0; j < esq_w - 1; j++) hordist[j] *= e_recip;
   for (i = 0; i < esq_h - 1; i++) verdist[i] *= e_recip;
+  FLOATING_POINT_RESTORE_PRECISION
 }
 
 static AVM_NOINLINE void prune_tx_2D(MACROBLOCK *x, BLOCK_SIZE bsize,
@@ -1440,8 +1457,8 @@ static AVM_NOINLINE void prune_tx_2D(MACROBLOCK *x, BLOCK_SIZE bsize,
   const struct macroblock_plane *const p = &x->plane[0];
   const int diff_stride = block_size_wide[bsize];
   const int16_t *diff = p->src_diff + 4 * blk_row * diff_stride + 4 * blk_col;
-  get_energy_distribution_finer(diff, diff_stride, bw, bh, hfeatures,
-                                vfeatures);
+  av2_get_energy_distribution_finer(diff, diff_stride, bw, bh, hfeatures,
+                                    vfeatures);
   av2_get_horver_correlation_full(diff, diff_stride, bw, bh,
                                   &hfeatures[hfeatures_num - 1],
                                   &vfeatures[vfeatures_num - 1]);

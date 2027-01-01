@@ -19,6 +19,18 @@
 #include "config/av2_rtcd.h"
 #include "av2/encoder/rdopt.h"
 
+#if ARCH_X86
+// Match 24-bit SSE/AVX float rounding on 32-bit x86 where scalar float ops use
+// x87 extended precision by default.
+#include "avm_ports/x86.h"
+#define FLOATING_POINT_SET_SINGLE_PRECISION \
+  unsigned short x87_orig_mode = x87_set_single_precision();
+#define FLOATING_POINT_RESTORE_PRECISION x87_set_control_word(x87_orig_mode);
+#else
+#define FLOATING_POINT_SET_SINGLE_PRECISION
+#define FLOATING_POINT_RESTORE_PRECISION
+#endif  // ARCH_X86
+
 // Process horizontal and vertical correlations in a 4x4 block of pixels.
 // We actually use the 4x4 pixels to calculate correlations corresponding to
 // the top-left 3x3 pixels, so this function must be called with 1x1 overlap,
@@ -255,4 +267,157 @@ void av2_get_horver_correlation_full_avx2(const int16_t *diff, int stride,
   } else {
     *vcorr = 1.0;
   }
+}
+
+void av2_get_energy_distribution_finer_avx2(const int16_t *diff, int stride,
+                                            int bw, int bh, float *hordist,
+                                            float *verdist) {
+  if (bw > 32 || bh > 32) {
+    av2_get_energy_distribution_finer_c(diff, stride, bw, bh, hordist, verdist);
+    return;
+  }
+  unsigned int esq[256];
+  const int w_shift = bw <= 8 ? 0 : 1;
+  const int h_shift = bh <= 8 ? 0 : 1;
+  const int esq_w = bw >> w_shift;
+  const int esq_h = bh >> h_shift;
+  __m256i v_tot = _mm256_setzero_si256();
+  const __m256i zero = _mm256_setzero_si256();
+
+  if (bw == 32) {
+    for (int r = 0; r < esq_h; ++r) {
+      const int16_t *p0 = diff + (r << h_shift) * stride;
+      const __m256i a0 = _mm256_loadu_si256((const __m256i *)p0);
+      const __m256i a1 = _mm256_loadu_si256((const __m256i *)(p0 + 16));
+      __m256i e0 = _mm256_madd_epi16(a0, a0);
+      __m256i e1 = _mm256_madd_epi16(a1, a1);
+      if (h_shift) {
+        const int16_t *p1 = p0 + stride;
+        const __m256i b0 = _mm256_loadu_si256((const __m256i *)p1);
+        const __m256i b1 = _mm256_loadu_si256((const __m256i *)(p1 + 16));
+        e0 = _mm256_add_epi32(e0, _mm256_madd_epi16(b0, b0));
+        e1 = _mm256_add_epi32(e1, _mm256_madd_epi16(b1, b1));
+      }
+      _mm256_storeu_si256((__m256i *)(esq + r * 16), e0);
+      _mm256_storeu_si256((__m256i *)(esq + r * 16 + 8), e1);
+      const __m256i s = _mm256_add_epi32(e0, e1);
+      v_tot = _mm256_add_epi64(v_tot, _mm256_unpacklo_epi32(s, zero));
+      v_tot = _mm256_add_epi64(v_tot, _mm256_unpackhi_epi32(s, zero));
+    }
+  } else if (bw == 16) {
+    for (int r = 0; r < esq_h; ++r) {
+      const int16_t *p0 = diff + (r << h_shift) * stride;
+      const __m256i a0 = _mm256_loadu_si256((const __m256i *)p0);
+      __m256i e0 = _mm256_madd_epi16(a0, a0);
+      if (h_shift) {
+        const __m256i b0 = _mm256_loadu_si256((const __m256i *)(p0 + stride));
+        e0 = _mm256_add_epi32(e0, _mm256_madd_epi16(b0, b0));
+      }
+      _mm256_storeu_si256((__m256i *)(esq + r * 8), e0);
+      v_tot = _mm256_add_epi64(v_tot, _mm256_unpacklo_epi32(e0, zero));
+      v_tot = _mm256_add_epi64(v_tot, _mm256_unpackhi_epi32(e0, zero));
+    }
+  } else if (bw == 8) {
+    for (int r = 0; r < esq_h; ++r) {
+      const int16_t *p0 = diff + (r << h_shift) * stride;
+      const __m256i a0 =
+          _mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i *)p0));
+      __m256i e0 = _mm256_mullo_epi32(a0, a0);
+      if (h_shift) {
+        const __m256i b0 = _mm256_cvtepi16_epi32(
+            _mm_loadu_si128((const __m128i *)(p0 + stride)));
+        e0 = _mm256_add_epi32(e0, _mm256_mullo_epi32(b0, b0));
+      }
+      _mm256_storeu_si256((__m256i *)(esq + r * 8), e0);
+      v_tot = _mm256_add_epi64(v_tot, _mm256_unpacklo_epi32(e0, zero));
+      v_tot = _mm256_add_epi64(v_tot, _mm256_unpackhi_epi32(e0, zero));
+    }
+  } else {
+    for (int r = 0; r < esq_h; ++r) {
+      const int16_t *p0 = diff + (r << h_shift) * stride;
+      const __m128i a0 =
+          _mm_cvtepi16_epi32(_mm_loadl_epi64((const __m128i *)p0));
+      __m128i e0 = _mm_mullo_epi32(a0, a0);
+      if (h_shift) {
+        const __m128i b0 =
+            _mm_cvtepi16_epi32(_mm_loadl_epi64((const __m128i *)(p0 + stride)));
+        e0 = _mm_add_epi32(e0, _mm_mullo_epi32(b0, b0));
+      }
+      _mm_storeu_si128((__m128i *)(esq + r * 4), e0);
+      v_tot = _mm256_add_epi64(v_tot, _mm256_cvtepu32_epi64(e0));
+    }
+  }
+
+  v_tot = _mm256_add_epi64(v_tot, _mm256_srli_si256(v_tot, 8));
+  const __m128i tot128 = _mm_add_epi64(_mm256_castsi256_si128(v_tot),
+                                       _mm256_extracti128_si256(v_tot, 1));
+  uint64_t total;
+  _mm_storel_epi64((__m128i *)&total, tot128);
+
+  FLOATING_POINT_SET_SINGLE_PRECISION
+  if (total == 0) {
+    const float hor_val = 1.0f / (float)esq_w;
+    for (int j = 0; j < esq_w - 1; j++) hordist[j] = hor_val;
+    const float ver_val = 1.0f / (float)esq_h;
+    for (int i = 0; i < esq_h - 1; i++) verdist[i] = ver_val;
+    FLOATING_POINT_RESTORE_PRECISION
+    return;
+  }
+
+  const float e_recip = 1.0f / (float)total;
+  const __m256 v_recip = _mm256_set1_ps(e_recip);
+  // Column-parallel float accumulation for hordist matches scalar row-by-row
+  // order bit-for-bit; verdist keeps exact left-to-right row order.
+  if (esq_w == 16) {
+    __m256 h0 = _mm256_setzero_ps();
+    __m256 h1 = _mm256_setzero_ps();
+    for (int i = 0; i < esq_h; ++i) {
+      const unsigned int *row = esq + i * 16;
+      h0 = _mm256_add_ps(
+          h0, _mm256_cvtepi32_ps(_mm256_loadu_si256((const __m256i *)row)));
+      h1 = _mm256_add_ps(
+          h1,
+          _mm256_cvtepi32_ps(_mm256_loadu_si256((const __m256i *)(row + 8))));
+      if (i < esq_h - 1) {
+        float vs = 0.0f;
+        for (int j = 0; j < 16; ++j) vs += (float)row[j];
+        verdist[i] = vs * e_recip;
+      }
+    }
+    float tmp[16];
+    _mm256_storeu_ps(tmp, _mm256_mul_ps(h0, v_recip));
+    _mm256_storeu_ps(tmp + 8, _mm256_mul_ps(h1, v_recip));
+    memcpy(hordist, tmp, 15 * sizeof(float));
+  } else if (esq_w == 8) {
+    __m256 h0 = _mm256_setzero_ps();
+    for (int i = 0; i < esq_h; ++i) {
+      const unsigned int *row = esq + i * 8;
+      h0 = _mm256_add_ps(
+          h0, _mm256_cvtepi32_ps(_mm256_loadu_si256((const __m256i *)row)));
+      if (i < esq_h - 1) {
+        float vs = 0.0f;
+        for (int j = 0; j < 8; ++j) vs += (float)row[j];
+        verdist[i] = vs * e_recip;
+      }
+    }
+    float tmp[8];
+    _mm256_storeu_ps(tmp, _mm256_mul_ps(h0, v_recip));
+    memcpy(hordist, tmp, 7 * sizeof(float));
+  } else {
+    __m128 h0 = _mm_setzero_ps();
+    for (int i = 0; i < esq_h; ++i) {
+      const unsigned int *row = esq + i * 4;
+      h0 = _mm_add_ps(h0,
+                      _mm_cvtepi32_ps(_mm_loadu_si128((const __m128i *)row)));
+      if (i < esq_h - 1) {
+        float vs = 0.0f;
+        for (int j = 0; j < 4; ++j) vs += (float)row[j];
+        verdist[i] = vs * e_recip;
+      }
+    }
+    float tmp[4];
+    _mm_storeu_ps(tmp, _mm_mul_ps(h0, _mm_set1_ps(e_recip)));
+    memcpy(hordist, tmp, 3 * sizeof(float));
+  }
+  FLOATING_POINT_RESTORE_PRECISION
 }

@@ -246,6 +246,7 @@ if(NOT BUILD_SHARED_LIBS)
     "${AVM_ROOT}/test/comp_weigh_pred_test.cc"
     "${AVM_ROOT}/test/comp_weigh_pred_test.h"
     "${AVM_ROOT}/test/encodetxb_test.cc"
+    "${AVM_ROOT}/test/energy_distribution_test.cc"
     "${AVM_ROOT}/test/error_block_test.cc"
     "${AVM_ROOT}/test/fft_test.cc"
     "${AVM_ROOT}/test/fwht4x4_test.cc"
