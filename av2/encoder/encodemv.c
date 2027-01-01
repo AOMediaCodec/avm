@@ -10,6 +10,7 @@
  * aomedia.org/license/patent-license/.
  */
 
+#include <limits.h>
 #include <math.h>
 #include <string.h>
 
@@ -501,13 +502,21 @@ void av2_build_vq_nmv_cost_table(MvCosts *mv_costs, const nmv_context *ctx,
     }
   }
 
-  // Precompute all possible shell cost
+  // Precompute all possible shell cost and per-class suffix minimum.
+  const int num_shell_classes = get_default_num_shell_class(precision);
+  int *const min_shell_from_class =
+      is_ibc ? dv_costs->dv_min_shell_from_class[precision]
+             : mv_costs->nmv_min_shell_from_class[precision];
+  for (int k = 0; k < MAX_NUM_SHELL_CLASS; ++k) {
+    min_shell_from_class[k] = INT_MAX;
+  }
+
   for (int shell_index = 0; shell_index <= max_shell_idx; shell_index++) {
     shell_cost[shell_index] = 0;
     int shell_cls_offset;
     const int shell_class =
         get_shell_class_with_precision(shell_index, &shell_cls_offset);
-    const int check_num_mv_class = get_default_num_shell_class(precision);
+    const int check_num_mv_class = num_shell_classes;
     int num_mv_class_0, num_mv_class_1;
     split_num_shell_class(check_num_mv_class, &num_mv_class_0, &num_mv_class_1);
     if (shell_class < num_mv_class_0) {
@@ -554,6 +563,18 @@ void av2_build_vq_nmv_cost_table(MvCosts *mv_costs, const nmv_context *ctx,
         shell_cost[shell_index] +=
             shell_offset_other_class_cost[0][i][(shell_cls_offset >> i) & 1];
       }
+    }
+    if (shell_cost[shell_index] < min_shell_from_class[shell_class]) {
+      min_shell_from_class[shell_class] = shell_cost[shell_index];
+    }
+  }
+  // Propagate minima backward across shell classes so entry k holds the
+  // minimum shell cost over classes >= k. This guarantees a non-decreasing
+  // lower bound with MV distance for bit-exact region pruning and row
+  // binary clipping in exhaustive mesh search.
+  for (int k = num_shell_classes - 2; k >= 0; --k) {
+    if (min_shell_from_class[k + 1] < min_shell_from_class[k]) {
+      min_shell_from_class[k] = min_shell_from_class[k + 1];
     }
   }
 }

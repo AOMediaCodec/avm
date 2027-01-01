@@ -19,6 +19,7 @@
 
 #include "avm_dsp/avm_dsp_common.h"
 #include "avm_mem/avm_mem.h"
+#include "avm_ports/bitops.h"
 #include "avm_ports/mem.h"
 
 #include "av2/common/av2_common_int.h"
@@ -2088,16 +2089,210 @@ static int is_intrabc_chunk_wholly_invalid(const AV2_COMMON *cm,
   return !local_possible && !global_possible;
 }
 
+// Compact O(1)-initialized lower bound state for entropy MV-cost during
+// exhaustive_mesh_search().
+typedef struct {
+  int active;
+  int ref_row;
+  int ref_col;
+  int pel_shift;
+  int num_shell_classes;
+  int sad_per_bit;
+  int col_gt2_cost;
+  int sign_cost_row[2];
+  int sign_cost_col[2];
+  const int *min_shell_from_class;
+} MeshMvCostLowerBound;
+
+static INLINE void init_mesh_mv_cost_lb(MeshMvCostLowerBound *lb,
+                                        const MV_COST_PARAMS *mv_cost_params) {
+  lb->active = 0;
+  if (mv_cost_params->mv_cost_type != MV_COST_ENTROPY ||
+      mv_cost_params->is_adaptive_mvd ||
+      mv_cost_params->pb_mv_precision < MV_PRECISION_ONE_PEL ||
+      mv_cost_params->mv_costs == NULL ||
+      mv_cost_params->mv_costs->sadperbit <= 0) {
+    return;
+  }
+
+  const MvSubpelPrecision prec = mv_cost_params->pb_mv_precision;
+  const int is_ibc = mv_cost_params->is_ibc_cost;
+  const MvCosts *const mv_costs = mv_cost_params->mv_costs;
+  const int *const shell_cost = is_ibc ? mv_costs->dv_joint_shell_cost[prec]
+                                       : mv_costs->nmv_joint_shell_cost[prec];
+  const int *const min_shell_from_class =
+      is_ibc ? mv_costs->dv_min_shell_from_class[prec]
+             : mv_costs->nmv_min_shell_from_class[prec];
+  if (shell_cost == NULL || min_shell_from_class[0] == INT_MAX) return;
+
+  lb->ref_row = mv_cost_params->full_ref_mv.row;
+  lb->ref_col = mv_cost_params->full_ref_mv.col;
+  lb->pel_shift = prec - MV_PRECISION_ONE_PEL;
+  lb->num_shell_classes = get_default_num_shell_class(prec);
+  lb->sad_per_bit = mv_costs->sadperbit;
+  lb->col_gt2_cost =
+      (is_ibc
+           ? mv_costs->dv_col_mv_greater_flags_costs
+           : mv_costs->col_mv_greater_flags_costs)[prec]
+                                                  [MAX_COL_TRUNCATED_UNARY_VAL]
+                                                  [MAX_COL_TRUNCATED_UNARY_VAL];
+  lb->sign_cost_row[0] = is_ibc ? mv_costs->dv_sign_cost[prec][0][0]
+                                : mv_costs->nmv_sign_cost[0][0];
+  lb->sign_cost_row[1] = is_ibc ? mv_costs->dv_sign_cost[prec][0][1]
+                                : mv_costs->nmv_sign_cost[0][1];
+  lb->sign_cost_col[0] = is_ibc ? mv_costs->dv_sign_cost[prec][1][0]
+                                : mv_costs->nmv_sign_cost[1][0];
+  lb->sign_cost_col[1] = is_ibc ? mv_costs->dv_sign_cost[prec][1][1]
+                                : mv_costs->nmv_sign_cost[1][1];
+  lb->min_shell_from_class = min_shell_from_class;
+  lb->active = 1;
+}
+
+static INLINE void mesh_mv_cost_row_terms(const MeshMvCostLowerBound *lb,
+                                          int mv_row, int *abs_dr,
+                                          int *row_sign_cost) {
+  const int dr = mv_row - lb->ref_row;
+  *abs_dr = abs(dr);
+  *row_sign_cost = dr ? lb->sign_cost_row[dr < 0] : 0;
+}
+
+static INLINE unsigned int mesh_mv_cost_eval_lb(const MeshMvCostLowerBound *lb,
+                                                int abs_dr, int abs_dc,
+                                                int sign_cost) {
+  const int l1 = abs_dr + abs_dc;
+  const int shell = l1 << lb->pel_shift;
+  const int shell_class = shell < 2 ? 0
+                                    : AVMMIN(get_msb((unsigned int)shell),
+                                             lb->num_shell_classes - 1);
+  int vq_cost = sign_cost + lb->min_shell_from_class[shell_class];
+  const int pair = AVMMIN(abs_dr, abs_dc) << lb->pel_shift;
+  if (pair >= MAX_COL_TRUNCATED_UNARY_VAL) {
+    vq_cost += lb->col_gt2_cost;
+    const int max_pair = shell >> 1;
+    if (max_pair > MAX_COL_TRUNCATED_UNARY_VAL) {
+      const int n = max_pair - MAX_COL_TRUNCATED_UNARY_VAL + 1;
+      vq_cost += av2_cost_literal(get_msb((unsigned int)n));
+    }
+  }
+  return (unsigned int)ROUND_POWER_OF_TWO(
+      (unsigned int)vq_cost * (unsigned int)lb->sad_per_bit,
+      AV2_PROB_COST_SHIFT);
+}
+
+static INLINE unsigned int mesh_mv_cost_point_lb(const MeshMvCostLowerBound *lb,
+                                                 int abs_dr, int row_sign_cost,
+                                                 int mv_c) {
+  const int dc = mv_c - lb->ref_col;
+  const int sign = row_sign_cost + (dc ? lb->sign_cost_col[dc < 0] : 0);
+  return mesh_mv_cost_eval_lb(lb, abs_dr, abs(dc), sign);
+}
+
+static INLINE int mesh_mv_axis_min_dist(int d_lo, int d_hi,
+                                        const int sign_cost[2],
+                                        int *total_sign_cost) {
+  if (d_lo > 0) {
+    *total_sign_cost += sign_cost[0];
+    return d_lo;
+  }
+  if (d_hi < 0) {
+    *total_sign_cost += sign_cost[1];
+    return -d_hi;
+  }
+  return 0;
+}
+
+static INLINE unsigned int mesh_mv_cost_row_seg_lb(
+    const MeshMvCostLowerBound *lb, int abs_dr, int row_sign_cost, int mv_c_lo,
+    int mv_c_hi) {
+  int sign_cost = row_sign_cost;
+  const int min_dc =
+      mesh_mv_axis_min_dist(mv_c_lo - lb->ref_col, mv_c_hi - lb->ref_col,
+                            lb->sign_cost_col, &sign_cost);
+  return mesh_mv_cost_eval_lb(lb, abs_dr, min_dc, sign_cost);
+}
+
+static INLINE void mesh_mv_cost_box_min_max_lb(const MeshMvCostLowerBound *lb,
+                                               int mv_r_lo, int mv_r_hi,
+                                               int mv_c_lo, int mv_c_hi,
+                                               unsigned int *min_lb,
+                                               unsigned int *max_lb) {
+  const int dr_lo = mv_r_lo - lb->ref_row;
+  const int dr_hi = mv_r_hi - lb->ref_row;
+  int min_sign = 0;
+  const int min_dr =
+      mesh_mv_axis_min_dist(dr_lo, dr_hi, lb->sign_cost_row, &min_sign);
+  const int max_dr = AVMMAX(abs(dr_lo), abs(dr_hi));
+
+  const int dc_lo = mv_c_lo - lb->ref_col;
+  const int dc_hi = mv_c_hi - lb->ref_col;
+  const int min_dc =
+      mesh_mv_axis_min_dist(dc_lo, dc_hi, lb->sign_cost_col, &min_sign);
+  const int max_dc = AVMMAX(abs(dc_lo), abs(dc_hi));
+
+  *min_lb = mesh_mv_cost_eval_lb(lb, min_dr, min_dc, min_sign);
+  int max_sign = 0;
+  if (max_dr > 0) {
+    max_sign += AVMMAX(lb->sign_cost_row[0], lb->sign_cost_row[1]);
+  }
+  if (max_dc > 0) {
+    max_sign += AVMMAX(lb->sign_cost_col[0], lb->sign_cost_col[1]);
+  }
+  *max_lb = mesh_mv_cost_eval_lb(lb, max_dr, max_dc, max_sign);
+}
+
+// Checks a candidate with `sad < *sad_budget` against the per-point lower
+// bound and updates best_mv and row budgets. Returns 1 if the row can stop
+// early (best_sad <= row_min_mv).
+static INLINE int try_update_mesh_cand(
+    unsigned int sad, const FULLPEL_MV *mv,
+    const MV_COST_PARAMS *mv_cost_params, const MeshMvCostLowerBound *mv_lb,
+    int abs_dr, int row_sign_cost, unsigned int row_min_mv, int is_skip_sad,
+    int bd_shift, unsigned int *best_sad, unsigned int *sad_budget,
+    uint32_t *raw_thresh, uint32_t *row_raw_thresh, FULLPEL_MV *best_mv,
+    FULLPEL_MV *second_best_mv) {
+  if (mv_lb->active) {
+    const unsigned int pt_lb =
+        mesh_mv_cost_point_lb(mv_lb, abs_dr, row_sign_cost, mv->col);
+    assert(pt_lb <= (unsigned int)mvsad_err_cost(*mv, mv_cost_params));
+    if (sad + pt_lb >= *best_sad) return 0;
+  }
+  if (!update_mvs_and_sad(sad, mv, mv_cost_params, best_sad,
+                          /*raw_best_sad=*/NULL, best_mv, second_best_mv)) {
+    return 0;
+  }
+  if (raw_thresh != NULL) {
+    *raw_thresh = compute_raw_sad_thresh(*best_sad, is_skip_sad, bd_shift);
+  }
+  if (mv_lb->active) {
+    if (*best_sad <= row_min_mv) return 1;
+    *sad_budget = *best_sad - row_min_mv;
+    if (row_raw_thresh != NULL) {
+      *row_raw_thresh =
+          compute_raw_sad_thresh(*sad_budget, is_skip_sad, bd_shift);
+    }
+  } else {
+    *sad_budget = *best_sad;
+    if (row_raw_thresh != NULL) *row_raw_thresh = *raw_thresh;
+  }
+  return 0;
+}
+
 // Searches one row of step-1 candidates using batched horizontal SADs.
 static INLINE void exhaustive_mesh_search_row_horiz(
     const FULLPEL_MOTION_SEARCH_PARAMS *ms_params, const struct buf_2d *src,
     const struct buf_2d *ref, int eff_src_stride, int eff_ref_stride, int bw,
     int eff_height, int is_skip_sad, int bd_shift, FULLPEL_MV start_mv, int r,
     int col_lo, int col_hi, const MV_COST_PARAMS *mv_cost_params,
-    unsigned int *best_sad, uint32_t *raw_thresh, FULLPEL_MV *best_mv,
-    FULLPEL_MV *second_best_mv) {
+    const MeshMvCostLowerBound *mv_lb, int abs_dr, int row_sign_cost,
+    unsigned int row_min_mv, unsigned int *best_sad, uint32_t *raw_thresh,
+    FULLPEL_MV *best_mv, FULLPEL_MV *second_best_mv) {
   const FULLPEL_MV row_mv = { start_mv.row + r, start_mv.col };
   const uint16_t *const ref_row = get_buf_from_fullmv(ref, &row_mv);
+  unsigned int sad_budget =
+      mv_lb->active ? (*best_sad - row_min_mv) : *best_sad;
+  uint32_t row_raw_thresh =
+      mv_lb->active ? compute_raw_sad_thresh(sad_budget, is_skip_sad, bd_shift)
+                    : *raw_thresh;
   int c = col_lo;
   int i;
 
@@ -2106,17 +2301,17 @@ static INLINE void exhaustive_mesh_search_row_horiz(
     const uint32_t min_raw =
         avm_highbd_sad_horiz_x8(src->buf, eff_src_stride, ref_row + c,
                                 eff_ref_stride, bw, eff_height, sads);
-    if (min_raw < *raw_thresh) {
+    if (min_raw < row_raw_thresh) {
       for (i = 0; i < 8; ++i) {
         const unsigned int sad =
             is_skip_sad ? ((sads[i] << 1) >> bd_shift) : (sads[i] >> bd_shift);
-        if (sad < *best_sad) {
+        if (sad < sad_budget) {
           const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
-          if (update_mvs_and_sad(sad, &mv, mv_cost_params, best_sad,
-                                 /*raw_best_sad=*/NULL, best_mv,
-                                 second_best_mv)) {
-            *raw_thresh =
-                compute_raw_sad_thresh(*best_sad, is_skip_sad, bd_shift);
+          if (try_update_mesh_cand(sad, &mv, mv_cost_params, mv_lb, abs_dr,
+                                   row_sign_cost, row_min_mv, is_skip_sad,
+                                   bd_shift, best_sad, &sad_budget, raw_thresh,
+                                   &row_raw_thresh, best_mv, second_best_mv)) {
+            return;
           }
         }
       }
@@ -2128,17 +2323,17 @@ static INLINE void exhaustive_mesh_search_row_horiz(
     const uint32_t min_raw =
         avm_highbd_sad_horiz_x4(src->buf, eff_src_stride, ref_row + c,
                                 eff_ref_stride, bw, eff_height, sads);
-    if (min_raw < *raw_thresh) {
+    if (min_raw < row_raw_thresh) {
       for (i = 0; i < 4; ++i) {
         const unsigned int sad =
             is_skip_sad ? ((sads[i] << 1) >> bd_shift) : (sads[i] >> bd_shift);
-        if (sad < *best_sad) {
+        if (sad < sad_budget) {
           const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
-          if (update_mvs_and_sad(sad, &mv, mv_cost_params, best_sad,
-                                 /*raw_best_sad=*/NULL, best_mv,
-                                 second_best_mv)) {
-            *raw_thresh =
-                compute_raw_sad_thresh(*best_sad, is_skip_sad, bd_shift);
+          if (try_update_mesh_cand(sad, &mv, mv_cost_params, mv_lb, abs_dr,
+                                   row_sign_cost, row_min_mv, is_skip_sad,
+                                   bd_shift, best_sad, &sad_budget, raw_thresh,
+                                   &row_raw_thresh, best_mv, second_best_mv)) {
+            return;
           }
         }
       }
@@ -2149,11 +2344,158 @@ static INLINE void exhaustive_mesh_search_row_horiz(
   if (c <= col_hi) {
     for (i = 0; i <= col_hi - c; ++i) {
       const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
+      if (mv_lb->active) {
+        const unsigned int pt_lb =
+            mesh_mv_cost_point_lb(mv_lb, abs_dr, row_sign_cost, mv.col);
+        if (pt_lb >= *best_sad) continue;
+        assert(pt_lb <= (unsigned int)mvsad_err_cost(mv, mv_cost_params));
+      }
       unsigned int sad = get_mvpred_sad(
           ms_params, src, get_buf_from_fullmv(ref, &mv), ref->stride);
-      if (update_mvs_and_sad(sad, &mv, mv_cost_params, best_sad,
-                             /*raw_best_sad=*/NULL, best_mv, second_best_mv)) {
-        *raw_thresh = compute_raw_sad_thresh(*best_sad, is_skip_sad, bd_shift);
+      if (sad < sad_budget &&
+          try_update_mesh_cand(sad, &mv, mv_cost_params, mv_lb, abs_dr,
+                               row_sign_cost, row_min_mv, is_skip_sad, bd_shift,
+                               best_sad, &sad_budget, raw_thresh,
+                               /*row_raw_thresh=*/NULL, best_mv,
+                               second_best_mv)) {
+        return;
+      }
+    }
+  }
+}
+
+// Searches one row of candidates in [col_lo, col_hi] at step stride.
+static INLINE void exhaustive_mesh_search_row(
+    const FULLPEL_MOTION_SEARCH_PARAMS *ms_params, const struct buf_2d *src,
+    const struct buf_2d *ref, int eff_src_stride, int eff_ref_stride, int bw,
+    int eff_height, int is_skip_sad, int bd_shift, int use_horiz_sad, int step,
+    int col_step, FULLPEL_MV start_mv, int r, int col_lo, int col_hi,
+    const MV_COST_PARAMS *mv_cost_params, const MeshMvCostLowerBound *mv_lb,
+    unsigned int box_min_lb, unsigned int box_max_lb, unsigned int *best_sad,
+    uint32_t *raw_thresh, FULLPEL_MV *best_mv, FULLPEL_MV *second_best_mv) {
+  int abs_dr = 0;
+  int row_sign_cost = 0;
+  unsigned int row_min_mv = 0;
+  if (mv_lb->active) {
+    mesh_mv_cost_row_terms(mv_lb, start_mv.row + r, &abs_dr, &row_sign_cost);
+    if (box_max_lb < *best_sad) {
+      row_min_mv = box_min_lb;
+    } else {
+      row_min_mv =
+          mesh_mv_cost_row_seg_lb(mv_lb, abs_dr, row_sign_cost,
+                                  start_mv.col + col_lo, start_mv.col + col_hi);
+      if (row_min_mv >= *best_sad) return;
+
+      const int orig_col_lo = col_lo;
+      const int ref_rel_col = mv_lb->ref_col - start_mv.col;
+      if (mesh_mv_cost_point_lb(mv_lb, abs_dr, row_sign_cost,
+                                start_mv.col + col_lo) >= *best_sad) {
+        int lo = col_lo;
+        int hi = AVMMIN(col_hi, ref_rel_col);
+        if (hi <= lo || mesh_mv_cost_point_lb(mv_lb, abs_dr, row_sign_cost,
+                                              start_mv.col + hi) >= *best_sad) {
+          return;
+        }
+        while (lo + 1 < hi) {
+          const int mid = lo + ((hi - lo) >> 1);
+          if (mesh_mv_cost_point_lb(mv_lb, abs_dr, row_sign_cost,
+                                    start_mv.col + mid) >= *best_sad) {
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+        if (step > 1) {
+          const int rem = (hi - orig_col_lo) % step;
+          if (rem != 0) hi += step - rem;
+        }
+        col_lo = hi;
+        if (col_lo > col_hi) return;
+      }
+
+      if (mesh_mv_cost_point_lb(mv_lb, abs_dr, row_sign_cost,
+                                start_mv.col + col_hi) >= *best_sad) {
+        int lo = AVMMAX(col_lo, ref_rel_col);
+        int hi = col_hi;
+        if (lo >= hi || mesh_mv_cost_point_lb(mv_lb, abs_dr, row_sign_cost,
+                                              start_mv.col + lo) >= *best_sad) {
+          return;
+        }
+        while (lo + 1 < hi) {
+          const int mid = lo + ((hi - lo) >> 1);
+          if (mesh_mv_cost_point_lb(mv_lb, abs_dr, row_sign_cost,
+                                    start_mv.col + mid) >= *best_sad) {
+            hi = mid;
+          } else {
+            lo = mid;
+          }
+        }
+        col_hi = lo;
+        if (col_lo > col_hi) return;
+      }
+    }
+  }
+
+  if (use_horiz_sad) {
+    exhaustive_mesh_search_row_horiz(
+        ms_params, src, ref, eff_src_stride, eff_ref_stride, bw, eff_height,
+        is_skip_sad, bd_shift, start_mv, r, col_lo, col_hi, mv_cost_params,
+        mv_lb, abs_dr, row_sign_cost, row_min_mv, best_sad, raw_thresh, best_mv,
+        second_best_mv);
+    return;
+  }
+
+  unsigned int sad_budget =
+      mv_lb->active ? (*best_sad - row_min_mv) : *best_sad;
+  const int ref_stride = ref->stride;
+  for (int c = col_lo; c <= col_hi; c += col_step) {
+    if (step > 1) {
+      const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c };
+      unsigned int sad = get_mvpred_sad(
+          ms_params, src, get_buf_from_fullmv(ref, &mv), ref_stride);
+      if (sad < sad_budget &&
+          try_update_mesh_cand(sad, &mv, mv_cost_params, mv_lb, abs_dr,
+                               row_sign_cost, row_min_mv, is_skip_sad, bd_shift,
+                               best_sad, &sad_budget, /*raw_thresh=*/NULL,
+                               /*row_raw_thresh=*/NULL, best_mv,
+                               second_best_mv)) {
+        return;
+      }
+    } else if (c + 3 <= col_hi) {
+      unsigned int sads[4];
+      const uint16_t *addrs[4];
+      for (int i = 0; i < 4; ++i) {
+        const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
+        addrs[i] = get_buf_from_fullmv(ref, &mv);
+      }
+
+      ms_params->sdx4df(src->buf, src->stride, addrs, ref_stride, sads);
+
+      for (int i = 0; i < 4; ++i) {
+        if (sads[i] < sad_budget) {
+          const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
+          if (try_update_mesh_cand(sads[i], &mv, mv_cost_params, mv_lb, abs_dr,
+                                   row_sign_cost, row_min_mv, is_skip_sad,
+                                   bd_shift, best_sad, &sad_budget,
+                                   /*raw_thresh=*/NULL, /*row_raw_thresh=*/NULL,
+                                   best_mv, second_best_mv)) {
+            return;
+          }
+        }
+      }
+    } else {
+      for (int i = 0; i <= col_hi - c; ++i) {
+        const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
+        unsigned int sad = get_mvpred_sad(
+            ms_params, src, get_buf_from_fullmv(ref, &mv), ref_stride);
+        if (sad < sad_budget &&
+            try_update_mesh_cand(sad, &mv, mv_cost_params, mv_lb, abs_dr,
+                                 row_sign_cost, row_min_mv, is_skip_sad,
+                                 bd_shift, best_sad, &sad_budget,
+                                 /*raw_thresh=*/NULL, /*row_raw_thresh=*/NULL,
+                                 best_mv, second_best_mv)) {
+          return;
+        }
       }
     }
   }
@@ -2181,7 +2523,7 @@ static int exhaustive_mesh_search(FULLPEL_MV start_mv,
   const struct buf_2d *const ref = ms_params->ms_buffers.ref;
   const int ref_stride = ref->stride;
   unsigned int best_sad = INT_MAX;
-  int r, c, i;
+  int r;
   int start_col, end_col, start_row, end_row;
   const int col_step = (step > 1) ? step : 4;
 
@@ -2213,6 +2555,9 @@ static int exhaustive_mesh_search(FULLPEL_MV start_mv,
   end_row = AVMMIN(range, ms_params->mv_limits.row_max - start_mv.row);
   end_col = AVMMIN(range, ms_params->mv_limits.col_max - start_mv.col);
 
+  MeshMvCostLowerBound mv_lb;
+  init_mesh_mv_cost_lb(&mv_lb, mv_cost_params);
+
   const int is_skip_sad = (ms_params->vfp->sdsx4df != NULL &&
                            ms_params->sdx4df == ms_params->vfp->sdsx4df);
   const int use_horiz_sad =
@@ -2239,6 +2584,15 @@ static int exhaustive_mesh_search(FULLPEL_MV start_mv,
       for (part_start_col = start_col; part_start_col <= end_col;
            part_start_col += part_size) {
         part_end_col = AVMMIN(part_start_col + part_size - 1, end_col);
+        unsigned int chunk_min_lb = 0;
+        unsigned int chunk_max_lb = 0;
+        if (mv_lb.active) {
+          mesh_mv_cost_box_min_max_lb(
+              &mv_lb, start_mv.row + part_start_row,
+              start_mv.row + part_end_row, start_mv.col + part_start_col,
+              start_mv.col + part_end_col, &chunk_min_lb, &chunk_max_lb);
+          if (chunk_min_lb >= best_sad) continue;
+        }
         if (second_best_mv == NULL &&
             is_intrabc_chunk_wholly_invalid(
                 ms_params->cm, ms_params->xd, ms_params->mi_row,
@@ -2250,60 +2604,12 @@ static int exhaustive_mesh_search(FULLPEL_MV start_mv,
         uint32_t raw_thresh =
             compute_raw_sad_thresh(best_sad, is_skip_sad, bd_shift);
         for (r = part_start_row; r <= part_end_row; r += step) {
-          if (use_horiz_sad) {
-            exhaustive_mesh_search_row_horiz(
-                ms_params, src, ref, eff_src_stride, eff_ref_stride, bw,
-                eff_height, is_skip_sad, bd_shift, start_mv, r, part_start_col,
-                part_end_col, mv_cost_params, &best_sad, &raw_thresh, best_mv,
-                second_best_mv);
-            continue;
-          }
-          for (c = part_start_col; c <= part_end_col; c += col_step) {
-            // Step > 1 means we are not checking every location in this pass.
-            if (step > 1) {
-              const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c };
-              unsigned int sad = get_mvpred_sad(
-                  ms_params, src, get_buf_from_fullmv(ref, &mv), ref_stride);
-              update_mvs_and_sad(sad, &mv, mv_cost_params, &best_sad,
-                                 /*raw_best_sad=*/NULL, best_mv,
-                                 second_best_mv);
-            } else {
-              // 4 sads in a single call if we are checking every location
-              if (c + 3 <= part_end_col) {
-                unsigned int sads[4];
-                const uint16_t *addrs[4];
-                for (i = 0; i < 4; ++i) {
-                  const FULLPEL_MV mv = { start_mv.row + r,
-                                          start_mv.col + c + i };
-                  addrs[i] = get_buf_from_fullmv(ref, &mv);
-                }
-
-                ms_params->sdx4df(src->buf, src->stride, addrs, ref_stride,
-                                  sads);
-
-                for (i = 0; i < 4; ++i) {
-                  if (sads[i] < best_sad) {
-                    const FULLPEL_MV mv = { start_mv.row + r,
-                                            start_mv.col + c + i };
-                    update_mvs_and_sad(sads[i], &mv, mv_cost_params, &best_sad,
-                                       /*raw_best_sad=*/NULL, best_mv,
-                                       second_best_mv);
-                  }
-                }
-              } else {
-                for (i = 0; i <= part_end_col - c; ++i) {
-                  const FULLPEL_MV mv = { start_mv.row + r,
-                                          start_mv.col + c + i };
-                  unsigned int sad =
-                      get_mvpred_sad(ms_params, src,
-                                     get_buf_from_fullmv(ref, &mv), ref_stride);
-                  update_mvs_and_sad(sad, &mv, mv_cost_params, &best_sad,
-                                     /*raw_best_sad=*/NULL, best_mv,
-                                     second_best_mv);
-                }
-              }
-            }
-          }
+          exhaustive_mesh_search_row(
+              ms_params, src, ref, eff_src_stride, eff_ref_stride, bw,
+              eff_height, is_skip_sad, bd_shift, use_horiz_sad, step, col_step,
+              start_mv, r, part_start_col, part_end_col, mv_cost_params, &mv_lb,
+              chunk_min_lb, chunk_max_lb, &best_sad, &raw_thresh, best_mv,
+              second_best_mv);
         }
 
         // stores the best valid mv
@@ -2325,54 +2631,23 @@ static int exhaustive_mesh_search(FULLPEL_MV start_mv,
     return best_sad;
   }
 
+  unsigned int box_min_lb = 0;
+  unsigned int box_max_lb = 0;
+  if (mv_lb.active && start_row <= end_row && start_col <= end_col) {
+    mesh_mv_cost_box_min_max_lb(
+        &mv_lb, start_mv.row + start_row, start_mv.row + end_row,
+        start_mv.col + start_col, start_mv.col + end_col, &box_min_lb,
+        &box_max_lb);
+    if (box_min_lb >= best_sad) return best_sad;
+  }
+
   uint32_t raw_thresh = compute_raw_sad_thresh(best_sad, is_skip_sad, bd_shift);
   for (r = start_row; r <= end_row; r += step) {
-    if (use_horiz_sad) {
-      exhaustive_mesh_search_row_horiz(
-          ms_params, src, ref, eff_src_stride, eff_ref_stride, bw, eff_height,
-          is_skip_sad, bd_shift, start_mv, r, start_col, end_col,
-          mv_cost_params, &best_sad, &raw_thresh, best_mv, second_best_mv);
-      continue;
-    }
-    for (c = start_col; c <= end_col; c += col_step) {
-      // Step > 1 means we are not checking every location in this pass.
-      if (step > 1) {
-        const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c };
-        unsigned int sad = get_mvpred_sad(
-            ms_params, src, get_buf_from_fullmv(ref, &mv), ref_stride);
-        update_mvs_and_sad(sad, &mv, mv_cost_params, &best_sad,
-                           /*raw_best_sad=*/NULL, best_mv, second_best_mv);
-      } else {
-        // 4 sads in a single call if we are checking every location
-        if (c + 3 <= end_col) {
-          unsigned int sads[4];
-          const uint16_t *addrs[4];
-          for (i = 0; i < 4; ++i) {
-            const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
-            addrs[i] = get_buf_from_fullmv(ref, &mv);
-          }
-
-          ms_params->sdx4df(src->buf, src->stride, addrs, ref_stride, sads);
-
-          for (i = 0; i < 4; ++i) {
-            if (sads[i] < best_sad) {
-              const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
-              update_mvs_and_sad(sads[i], &mv, mv_cost_params, &best_sad,
-                                 /*raw_best_sad=*/NULL, best_mv,
-                                 second_best_mv);
-            }
-          }
-        } else {
-          for (i = 0; i <= end_col - c; ++i) {
-            const FULLPEL_MV mv = { start_mv.row + r, start_mv.col + c + i };
-            unsigned int sad = get_mvpred_sad(
-                ms_params, src, get_buf_from_fullmv(ref, &mv), ref_stride);
-            update_mvs_and_sad(sad, &mv, mv_cost_params, &best_sad,
-                               /*raw_best_sad=*/NULL, best_mv, second_best_mv);
-          }
-        }
-      }
-    }
+    exhaustive_mesh_search_row(
+        ms_params, src, ref, eff_src_stride, eff_ref_stride, bw, eff_height,
+        is_skip_sad, bd_shift, use_horiz_sad, step, col_step, start_mv, r,
+        start_col, end_col, mv_cost_params, &mv_lb, box_min_lb, box_max_lb,
+        &best_sad, &raw_thresh, best_mv, second_best_mv);
   }
 
   return best_sad;
