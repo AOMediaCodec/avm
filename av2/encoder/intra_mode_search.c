@@ -373,6 +373,26 @@ bool prune_intra_y_mode(int64_t this_model_rd, int64_t *best_model_rd,
 
 #define PLANE_SIGN_TO_JOINT_SIGN(plane, a, b) \
   (plane == CFL_PRED_U ? a * CFL_SIGNS + b - 1 : b * CFL_SIGNS + a - 1)
+
+// cfl_alpha_model_rank: model RD (prediction SSE with the curve-fit model) of
+// one chroma plane for the current CfL alpha, used to rank the alphas instead
+// of the transform RD. The caller still runs the transform RD of the chosen
+// alpha.
+static void cfl_plane_model_rd(MACROBLOCK *const x, const AV2_COMP *const cpi,
+                               int plane, RD_STATS *rd_stats) {
+  MACROBLOCKD *const xd = &x->e_mbd;
+  av2_init_rd_stats(rd_stats);
+  av2_predict_intra_block_facade(&cpi->common, xd, plane, 0, 0,
+                                 av2_get_tx_size(plane, xd));
+  int rate = 0, skip_txfm = 0;
+  int64_t dist = 0, sse = 0;
+  model_rd_sb_fn[MODELRD_TYPE_INTRA](cpi, xd->mi[0]->sb_type[PLANE_TYPE_UV], x,
+                                     xd, plane, plane, &rate, &dist, &skip_txfm,
+                                     &sse, NULL, NULL, NULL);
+  rd_stats->rate = rate;
+  rd_stats->dist = dist;
+}
+
 static int cfl_rd_pick_alpha(MACROBLOCK *const x, const AV2_COMP *const cpi,
                              int64_t best_rd) {
   MACROBLOCKD *const xd = &x->e_mbd;
@@ -400,6 +420,14 @@ static int cfl_rd_pick_alpha(MACROBLOCK *const x, const AV2_COMP *const cpi,
 
   const int skip_trellis = 0;
   int8_t best_joint_sign = -1;
+  const int fast_cfl_rank = cpi->sf.intra_sf.cfl_alpha_model_rank &&
+                            !frame_is_intra_only(&cpi->common) &&
+                            !xd->lossless[mbmi->segment_id];
+  // The alphas are ranked by a model RD, which is not comparable with the
+  // transform-RD bound, so the bound is dropped here and CfL is not rejected
+  // inside the alpha search. The caller still compares the full chroma RD of
+  // the chosen alpha with its best RD.
+  if (fast_cfl_rank) best_rd = INT64_MAX;
   // Cache key identifying which U-plane CFL candidate currently sits in
   // x->plane[AVM_PLANE_U]. Set before each V search; if unchanged from the
   // previous iteration we skip recomputing the U prediction.
@@ -426,8 +454,11 @@ static int cfl_rd_pick_alpha(MACROBLOCK *const x, const AV2_COMP *const cpi,
     mbmi->cfl_alpha_idx = 0;
     mbmi->cfl_alpha_signs = joint_sign;
     if (cfl_u_key != 0) {
-      av2_txfm_rd_in_plane(x, cpi, &rd_stats, best_rd, 0, 1, plane_bsize,
-                           FTXS_NONE, skip_trellis);
+      if (fast_cfl_rank)
+        cfl_plane_model_rd(x, cpi, 1, &rd_stats);
+      else
+        av2_txfm_rd_in_plane(x, cpi, &rd_stats, best_rd, 0, 1, plane_bsize,
+                             FTXS_NONE, skip_trellis);
       cfl_u_key = 0;
     }
     if (rd_stats.rate == INT_MAX) break;
@@ -448,8 +479,11 @@ static int cfl_rd_pick_alpha(MACROBLOCK *const x, const AV2_COMP *const cpi,
         mbmi->cfl_alpha_idx = (c << CFL_ALPHABET_SIZE_LOG2) + c;
         mbmi->cfl_alpha_signs = joint_sign;
         if (i == 0) {
-          av2_txfm_rd_in_plane(x, cpi, &rd_stats, best_rd, 0, 1, plane_bsize,
-                               FTXS_NONE, skip_trellis);
+          if (fast_cfl_rank)
+            cfl_plane_model_rd(x, cpi, 1, &rd_stats);
+          else
+            av2_txfm_rd_in_plane(x, cpi, &rd_stats, best_rd, 0, 1, plane_bsize,
+                                 FTXS_NONE, skip_trellis);
           cfl_u_key = 1 + (pn_sign - 1) * CFL_ALPHABET_SIZE + c;
         }
         if (rd_stats.rate == INT_MAX) break;
@@ -490,13 +524,18 @@ static int cfl_rd_pick_alpha(MACROBLOCK *const x, const AV2_COMP *const cpi,
                             ? 0
                             : 1 + (u_sign - 1) * CFL_ALPHABET_SIZE +
                                   best_c[joint_sign][CFL_PRED_U];
-      if (u_key != cfl_u_key) {
-        av2_txfm_rd_in_plane(x, cpi, &rd_stats, best_rd, 0, 1, plane_bsize,
+      if (fast_cfl_rank) {
+        // The model of the V plane does not depend on the U plane.
+        cfl_plane_model_rd(x, cpi, 2, &rd_stats);
+      } else {
+        if (u_key != cfl_u_key) {
+          av2_txfm_rd_in_plane(x, cpi, &rd_stats, best_rd, 0, 1, plane_bsize,
+                               FTXS_NONE, skip_trellis);
+          cfl_u_key = u_key;
+        }
+        av2_txfm_rd_in_plane(x, cpi, &rd_stats, best_rd, 0, 2, plane_bsize,
                              FTXS_NONE, skip_trellis);
-        cfl_u_key = u_key;
       }
-      av2_txfm_rd_in_plane(x, cpi, &rd_stats, best_rd, 0, 2, plane_bsize,
-                           FTXS_NONE, skip_trellis);
       if (rd_stats.rate == INT_MAX) break;
       const int alpha_rate = mode_costs->cfl_cost[joint_sign][CFL_PRED_V][c];
       int64_t this_rd =
@@ -511,6 +550,44 @@ static int cfl_rd_pick_alpha(MACROBLOCK *const x, const AV2_COMP *const cpi,
       best_rd = this_rd;
       best_joint_sign = joint_sign;
       progress += flag;
+    }
+  }
+
+  // cfl_alpha_model_rank: refine the model pick with the transform RD of
+  // the neighboring alphas, the joint sign fixed.
+  if (fast_cfl_rank && best_joint_sign >= 0) {
+    const int js = best_joint_sign;
+    for (int plane = CFL_PRED_U; plane <= CFL_PRED_V; plane++) {
+      const int sign = plane == CFL_PRED_U ? CFL_SIGN_U(js) : CFL_SIGN_V(js);
+      if (sign == CFL_SIGN_ZERO) continue;
+      const int cu = best_c[js][CFL_PRED_U];
+      const int c0 = best_c[js][plane];
+      mbmi->cfl_alpha_signs = js;
+      if (plane == CFL_PRED_V) {
+        // The V plane RD is computed with the U plane of the chosen alpha.
+        mbmi->cfl_alpha_idx = (cu << CFL_ALPHABET_SIZE_LOG2) + c0;
+        av2_txfm_rd_in_plane(x, cpi, &rd_stats, INT64_MAX, 0, 1, plane_bsize,
+                             FTXS_NONE, skip_trellis);
+      }
+      int64_t best_plane_rd = INT64_MAX;
+      int best_plane_c = c0;
+      for (int c = AVMMAX(0, c0 - 1);
+           c <= AVMMIN(CFL_ALPHABET_SIZE - 1, c0 + 1); c++) {
+        mbmi->cfl_alpha_idx = plane == CFL_PRED_U
+                                  ? (c << CFL_ALPHABET_SIZE_LOG2) + c
+                                  : (cu << CFL_ALPHABET_SIZE_LOG2) + c;
+        av2_txfm_rd_in_plane(x, cpi, &rd_stats, INT64_MAX, 0, plane + 1,
+                             plane_bsize, FTXS_NONE, skip_trellis);
+        if (rd_stats.rate == INT_MAX) continue;
+        const int64_t this_rd = RDCOST(
+            x->rdmult, rd_stats.rate + mode_costs->cfl_cost[js][plane][c],
+            rd_stats.dist);
+        if (this_rd < best_plane_rd) {
+          best_plane_rd = this_rd;
+          best_plane_c = c;
+        }
+      }
+      best_c[js][plane] = best_plane_c;
     }
   }
 
@@ -1177,7 +1254,8 @@ static INLINE void handle_intra_dip_mode(
     const AV2_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
     const PICK_MODE_CONTEXT *ctx, RD_STATS *rd_stats_y, int mode_cost,
     int64_t best_rd, int64_t best_rd_so_far, int64_t *best_model_rd,
-    int64_t top_intra_model_rd[]) {
+    int64_t top_intra_model_rd[], const int64_t *seed_dip_model,
+    const int64_t *known_dip_model) {
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *const mbmi = xd->mi[0];
   assert(mbmi->mode == DC_PRED &&
@@ -1209,8 +1287,24 @@ static INLINE void handle_intra_dip_mode(
       int mode = (transpose << 4) + ml_mode;
       mbmi->intra_dip_mode = mode;
 
-      if (prune_intra_dip_mode(cpi, x, top_intra_model_rd, best_model_rd, bsize,
-                               mode_cost)) {
+      if (seed_dip_model != NULL) {
+        // Seeded: the top-N list already holds every DIP model RD.
+        const int64_t th = top_intra_model_rd[x->intra_mode_prune_top - 1];
+        if (th != INT64_MAX && seed_dip_model[mode] > th) continue;
+        // Rebuild the prediction for the transform search.
+        intra_model_yrd(cpi, x, bsize, mode_cost);
+      } else if (known_dip_model != NULL &&
+                 known_dip_model[mode] != INT64_MAX) {
+        // The prediction does not depend on fsc_mode: reuse the model RD of
+        // the fsc 0 candidate and rebuild the prediction only if kept.
+        if (prune_intra_y_mode(known_dip_model[mode], best_model_rd,
+                               top_intra_model_rd, x->intra_mode_prune_top,
+                               xd->lossless[mbmi->segment_id],
+                               mbmi->use_dpcm_y))
+          continue;
+        intra_model_yrd(cpi, x, bsize, mode_cost);
+      } else if (prune_intra_dip_mode(cpi, x, top_intra_model_rd, best_model_rd,
+                                      bsize, mode_cost)) {
         continue;
       }
 
@@ -1268,6 +1362,52 @@ static INLINE void handle_intra_dip_mode(
   } else {
     mbmi->use_intra_dip = 0;
   }
+}
+
+// seed_intra_model_rd: model RD of every DIP mode, inserted into the top-N
+// list.
+static void seed_dip_model_rds(const AV2_COMP *cpi, MACROBLOCK *x,
+                               BLOCK_SIZE bsize, int mode_cost,
+                               int64_t *best_model_rd,
+                               int64_t top_intra_model_rd[],
+                               int64_t *seed_dip_model) {
+  MACROBLOCKD *const xd = &x->e_mbd;
+  MB_MODE_INFO *const mbmi = xd->mi[0];
+  const uint8_t use_intra_dip = mbmi->use_intra_dip;
+  const uint8_t intra_dip_mode = mbmi->intra_dip_mode;
+  mbmi->use_intra_dip = 1;
+  const int num_modes = av2_intra_dip_modes(bsize);
+  const int num_transpose = av2_intra_dip_has_transpose(bsize) ? 2 : 1;
+  for (int transpose = 0; transpose < num_transpose; transpose++) {
+    for (int ml_mode = 0; ml_mode < num_modes; ml_mode++) {
+      const int mode = (transpose << 4) + ml_mode;
+      mbmi->intra_dip_mode = mode;
+      const int64_t model_rd = intra_model_yrd(cpi, x, bsize, mode_cost);
+      seed_dip_model[mode] = model_rd;
+      prune_intra_y_mode(model_rd, best_model_rd, top_intra_model_rd,
+                         x->intra_mode_prune_top,
+                         xd->lossless[mbmi->segment_id], mbmi->use_dpcm_y);
+    }
+  }
+  mbmi->use_intra_dip = use_intra_dip;
+  mbmi->intra_dip_mode = intra_dip_mode;
+}
+
+// seed_intra_model_rd: whether a seeded DIP mode is within the current top-N
+// list.
+static int seeded_dip_survives(const MACROBLOCK *x, BLOCK_SIZE bsize,
+                               const int64_t top_intra_model_rd[],
+                               const int64_t *seed_dip_model) {
+  const int64_t th = top_intra_model_rd[x->intra_mode_prune_top - 1];
+  if (th == INT64_MAX) return 1;
+  const int num_modes = av2_intra_dip_modes(bsize);
+  const int num_transpose = av2_intra_dip_has_transpose(bsize) ? 2 : 1;
+  for (int transpose = 0; transpose < num_transpose; transpose++) {
+    for (int ml_mode = 0; ml_mode < num_modes; ml_mode++) {
+      if (seed_dip_model[(transpose << 4) + ml_mode] <= th) return 1;
+    }
+  }
+  return 0;
 }
 
 int64_t av2_handle_intra_mode(IntraModeSearchState *intra_search_state,
@@ -1355,6 +1495,10 @@ int64_t av2_handle_intra_mode(IntraModeSearchState *intra_search_state,
   if (mode != DC_PRED && mode != PAETH_PRED) known_rate += intra_cost_penalty;
   const int64_t known_rd = RDCOST(x->rdmult, known_rate, 0);
   if (known_rd > best_rd) {
+    if (intra_search_state->seed_pass == 1) {
+      intra_search_state->seed_abort = 1;
+      return INT64_MAX;
+    }
     intra_search_state->skip_intra_modes = 1;
     return INT64_MAX;
   }
@@ -1375,20 +1519,93 @@ int64_t av2_handle_intra_mode(IntraModeSearchState *intra_search_state,
       return INT64_MAX;
   }
 
-  int64_t this_model_rd = intra_model_yrd(cpi, x, bsize, mode_cost);
-  if (prune_intra_y_mode(this_model_rd, best_model_rd, top_intra_model_rd,
-                         x->intra_mode_prune_top,
-                         xd->lossless[mbmi->segment_id], mbmi->use_dpcm_y))
+  const int seed_pass = intra_search_state->seed_pass;
+  const int dip_cand = mode == DC_PRED && xd->tree_type != CHROMA_PART &&
+                       av2_intra_dip_allowed_bsize(cm, bsize);
+  const int seed_dip =
+      dip_cand && cpi->sf.intra_sf.include_dip_for_top_n_model_rd_pruning;
+  // Candidates the seeding pass visits: the first (dpcm, fsc, mrl) loop.
+  const int seedable = seed_pass != 0 && mbmi->mrl_index == 0 &&
+                       mbmi->multi_line_mrl == 0 &&
+                       mbmi->fsc_mode[xd->tree_type == CHROMA_PART] == 0 &&
+                       mbmi->use_dpcm_y == 0;
+  if (seed_pass == 1) {
+    if (!seedable) return INT64_MAX;
+    const int64_t model_rd = intra_model_yrd(cpi, x, bsize, mode_cost);
+    intra_search_state->seed_model_rd[mbmi->y_mode_idx] = model_rd;
+    if (intra_search_state->reuse_fsc0_model_rd)
+      intra_search_state->fsc0_model_rd[mbmi->y_mode_idx] = model_rd;
+    // Insert into the top-N list only; nothing is pruned in this pass.
+    prune_intra_y_mode(model_rd, best_model_rd, top_intra_model_rd,
+                       x->intra_mode_prune_top, xd->lossless[mbmi->segment_id],
+                       mbmi->use_dpcm_y);
+    if (seed_dip)
+      seed_dip_model_rds(cpi, x, bsize, mode_cost, best_model_rd,
+                         top_intra_model_rd,
+                         intra_search_state->seed_dip_model_rd);
     return INT64_MAX;
+  }
+  const int seeded =
+      seedable &&
+      intra_search_state->seed_model_rd[mbmi->y_mode_idx] != INT64_MAX;
+  int skip_dc_full_rd = 0;
+  if (seeded) {
+    // Seeded: the model RD is already in the top-N list, so compare only and
+    // do not insert it again.
+    const int64_t th = top_intra_model_rd[x->intra_mode_prune_top - 1];
+    const int64_t model_rd =
+        intra_search_state->seed_model_rd[mbmi->y_mode_idx];
+    if (th != INT64_MAX && model_rd > th) {
+      // DC_PRED also carries the DIP candidates.
+      if (seed_dip &&
+          seeded_dip_survives(x, bsize, top_intra_model_rd,
+                              intra_search_state->seed_dip_model_rd))
+        skip_dc_full_rd = 1;
+      else
+        return INT64_MAX;
+    }
+    // Rebuild the prediction for the transform search.
+    if (!skip_dc_full_rd) intra_model_yrd(cpi, x, bsize, mode_cost);
+  } else {
+    const int is_fsc0_cand = mbmi->mrl_index == 0 &&
+                             mbmi->multi_line_mrl == 0 && mbmi->use_dpcm_y == 0;
+    const int fsc = mbmi->fsc_mode[xd->tree_type == CHROMA_PART];
+    // Lossless FSC blocks predict at a different transform size.
+    const int reuse_fsc0 =
+        intra_search_state->reuse_fsc0_model_rd && is_fsc0_cand && fsc &&
+        !xd->lossless[mbmi->segment_id] &&
+        intra_search_state->fsc0_model_rd[mbmi->y_mode_idx] != INT64_MAX;
+    if (reuse_fsc0) {
+      // The luma prediction does not depend on fsc_mode, so the model RD is
+      // the one of the fsc 0 candidate. Rebuild the prediction if kept.
+      const int64_t this_model_rd =
+          intra_search_state->fsc0_model_rd[mbmi->y_mode_idx];
+      if (prune_intra_y_mode(this_model_rd, best_model_rd, top_intra_model_rd,
+                             x->intra_mode_prune_top,
+                             xd->lossless[mbmi->segment_id], mbmi->use_dpcm_y))
+        return INT64_MAX;
+      intra_model_yrd(cpi, x, bsize, mode_cost);
+    } else {
+      const int64_t this_model_rd = intra_model_yrd(cpi, x, bsize, mode_cost);
+      if (intra_search_state->reuse_fsc0_model_rd && is_fsc0_cand && !fsc)
+        intra_search_state->fsc0_model_rd[mbmi->y_mode_idx] = this_model_rd;
+      if (prune_intra_y_mode(this_model_rd, best_model_rd, top_intra_model_rd,
+                             x->intra_mode_prune_top,
+                             xd->lossless[mbmi->segment_id], mbmi->use_dpcm_y))
+        return INT64_MAX;
+    }
+  }
   if (cpi->sf.intra_sf.intra_pruning_with_mlp && mbmi->mrl_index == 0 &&
       av2_is_directional_mode(mbmi->mode))
     intra_search_state->mrl0_dir_mode_survived[mbmi->mode] = 1;
   av2_init_rd_stats(rd_stats_y);
   x->prune_tx_partition = 0;
-  pick_uniform_tx_yrd_after_model(cpi, x, rd_stats_y, bsize, best_rd);
+  if (skip_dc_full_rd)
+    av2_invalid_rd_stats(rd_stats_y);
+  else
+    pick_uniform_tx_yrd_after_model(cpi, x, rd_stats_y, bsize, best_rd);
 
-  if (mode == DC_PRED && xd->tree_type != CHROMA_PART &&
-      av2_intra_dip_allowed_bsize(cm, bsize)) {
+  if (dip_cand) {
     int try_intra_dip = 1;
     int64_t best_rd_so_far = INT64_MAX;
     if (rd_stats_y->rate != INT_MAX) {
@@ -1400,8 +1617,15 @@ int64_t av2_handle_intra_mode(IntraModeSearchState *intra_search_state,
       // try_intra_dip = (best_rd_so_far / 2) <= best_rd;
     }
     if (try_intra_dip) {
-      handle_intra_dip_mode(cpi, x, bsize, ctx, rd_stats_y, mode_cost, best_rd,
-                            best_rd_so_far, best_model_rd, top_intra_model_rd);
+      handle_intra_dip_mode(
+          cpi, x, bsize, ctx, rd_stats_y, mode_cost, best_rd, best_rd_so_far,
+          best_model_rd, top_intra_model_rd,
+          (seeded && seed_dip) ? intra_search_state->seed_dip_model_rd : NULL,
+          (intra_search_state->reuse_fsc0_model_rd && seed_dip &&
+           mbmi->fsc_mode[xd->tree_type == CHROMA_PART] &&
+           mbmi->use_dpcm_y == 0 && seed_pass != 0)
+              ? intra_search_state->seed_dip_model_rd
+              : NULL);
     }
   }
 
