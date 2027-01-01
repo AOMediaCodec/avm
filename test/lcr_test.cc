@@ -92,7 +92,7 @@ static void populate_global_lcr(LayerConfigurationRecord *lcr) {
     g->seq_ptl[i].lcr_seq_profile_idc = 4 + i;
     g->seq_ptl[i].lcr_max_level_idx = 10 + i;
     g->seq_ptl[i].lcr_tier_flag = i;
-    g->seq_ptl[i].lcr_max_mlayer_count = 2;
+    g->seq_ptl[i].lcr_max_mlayer_count_minus_1 = 1;  // LcrMaxMlayerCount = 2
   }
 
   for (int i = 0; i < 2; i++) {
@@ -119,7 +119,7 @@ static void populate_local_lcr(LayerConfigurationRecord *lcr) {
   l->seq_ptl.lcr_seq_profile_idc = 7;
   l->seq_ptl.lcr_max_level_idx = 12;
   l->seq_ptl.lcr_tier_flag = 1;
-  l->seq_ptl.lcr_max_mlayer_count = 3;
+  l->seq_ptl.lcr_max_mlayer_count_minus_1 = 2;  // LcrMaxMlayerCount = 3
 
   LCRXLayerInfo *xi = &l->xlayer_info;
   xi->lcr_rep_info_present_flag = 1;
@@ -176,8 +176,8 @@ static void compare_global_lcr(const GlobalLayerConfigurationRecord *a,
       EXPECT_EQ(a->seq_ptl[i].lcr_max_level_idx,
                 b->seq_ptl[i].lcr_max_level_idx);
       EXPECT_EQ(a->seq_ptl[i].lcr_tier_flag, b->seq_ptl[i].lcr_tier_flag);
-      EXPECT_EQ(a->seq_ptl[i].lcr_max_mlayer_count,
-                b->seq_ptl[i].lcr_max_mlayer_count);
+      EXPECT_EQ(a->seq_ptl[i].lcr_max_mlayer_count_minus_1,
+                b->seq_ptl[i].lcr_max_mlayer_count_minus_1);
     }
   }
 }
@@ -194,7 +194,8 @@ static void compare_local_lcr(const LocalLayerConfigurationRecord *a,
     EXPECT_EQ(a->seq_ptl.lcr_seq_profile_idc, b->seq_ptl.lcr_seq_profile_idc);
     EXPECT_EQ(a->seq_ptl.lcr_max_level_idx, b->seq_ptl.lcr_max_level_idx);
     EXPECT_EQ(a->seq_ptl.lcr_tier_flag, b->seq_ptl.lcr_tier_flag);
-    EXPECT_EQ(a->seq_ptl.lcr_max_mlayer_count, b->seq_ptl.lcr_max_mlayer_count);
+    EXPECT_EQ(a->seq_ptl.lcr_max_mlayer_count_minus_1,
+              b->seq_ptl.lcr_max_mlayer_count_minus_1);
   }
   if (a->lcr_local_atlas_id_present_flag) {
     EXPECT_EQ(a->lcr_local_atlas_id, b->lcr_local_atlas_id);
@@ -1040,7 +1041,8 @@ TEST_F(LcrTest, ProfileLevelBoundarySweep) {
       src.local_lcr.lcr_profile_tier_level_info_present_flag = 1;
       src.local_lcr.seq_ptl.lcr_seq_profile_idc = profiles[pi];
       src.local_lcr.seq_ptl.lcr_max_level_idx = levels[lvi];
-      src.local_lcr.seq_ptl.lcr_max_mlayer_count = 7;
+      // 8 embedded layers (LcrMaxMlayerCount = 8) are now expressible.
+      src.local_lcr.seq_ptl.lcr_max_mlayer_count_minus_1 = 7;
 
       memset(buf_, 0, sizeof(buf_));
       uint32_t written = write_lcr_obu(&src, 0, buf_);
@@ -1057,7 +1059,13 @@ TEST_F(LcrTest, ProfileLevelBoundarySweep) {
                 profiles[pi]);
       EXPECT_EQ(pbi_->lcr_list[0][1].local_lcr.seq_ptl.lcr_max_level_idx,
                 levels[lvi]);
-      EXPECT_EQ(pbi_->lcr_list[0][1].local_lcr.seq_ptl.lcr_max_mlayer_count, 7);
+      EXPECT_EQ(
+          pbi_->lcr_list[0][1].local_lcr.seq_ptl.lcr_max_mlayer_count_minus_1,
+          7);
+      EXPECT_EQ(
+          pbi_->lcr_list[0][1].local_lcr.seq_ptl.lcr_max_mlayer_count_minus_1 +
+              1,
+          8);
     }
   }
 }

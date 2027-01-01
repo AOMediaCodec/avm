@@ -89,7 +89,8 @@ static uint32_t calculate_ops_data_size(struct OperatingPointSet *ops,
       avm_wb_write_literal(&temp_wb, op->ops_level_idx[obu_xlayer_id],
                            LEVEL_BITS);
       avm_wb_write_bit(&temp_wb, op->ops_tier_flag[obu_xlayer_id]);
-      avm_wb_write_literal(&temp_wb, op->ops_mlayer_count[obu_xlayer_id], 3);
+      avm_wb_write_literal(&temp_wb,
+                           op->ops_mlayer_count_minus_1[obu_xlayer_id], 3);
       avm_wb_write_literal(&temp_wb, 0, 2);
     }
   }
@@ -123,7 +124,7 @@ static uint32_t calculate_ops_data_size(struct OperatingPointSet *ops,
                                PROFILE_BITS);
           avm_wb_write_literal(&temp_wb, op->ops_level_idx[j], LEVEL_BITS);
           avm_wb_write_bit(&temp_wb, op->ops_tier_flag[j]);
-          avm_wb_write_literal(&temp_wb, op->ops_mlayer_count[j], 3);
+          avm_wb_write_literal(&temp_wb, op->ops_mlayer_count_minus_1[j], 3);
           avm_wb_write_literal(&temp_wb, 0, 2);
         }
         if (ops->ops_mlayer_info_idc == 1) {
@@ -188,7 +189,8 @@ uint32_t av2_write_operating_point_set(struct OperatingPointSet *ops,
                              PROFILE_BITS);
         avm_wb_write_literal(wb, op->ops_level_idx[obu_xlayer_id], LEVEL_BITS);
         avm_wb_write_bit(wb, op->ops_tier_flag[obu_xlayer_id]);
-        avm_wb_write_literal(wb, op->ops_mlayer_count[obu_xlayer_id], 3);
+        avm_wb_write_literal(wb, op->ops_mlayer_count_minus_1[obu_xlayer_id],
+                             3);
         avm_wb_write_literal(wb, 0, 2);  // ops_ptl_reserved_2bits
       }
     }
@@ -218,7 +220,7 @@ uint32_t av2_write_operating_point_set(struct OperatingPointSet *ops,
             avm_wb_write_literal(wb, op->ops_seq_profile_idc[j], PROFILE_BITS);
             avm_wb_write_literal(wb, op->ops_level_idx[j], LEVEL_BITS);
             avm_wb_write_bit(wb, op->ops_tier_flag[j]);
-            avm_wb_write_literal(wb, op->ops_mlayer_count[j], 3);
+            avm_wb_write_literal(wb, op->ops_mlayer_count_minus_1[j], 3);
             avm_wb_write_literal(wb, 0, 2);
           }
           if (ops->ops_mlayer_info_idc == 1) {
