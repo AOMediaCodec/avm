@@ -25,6 +25,7 @@
 #include "av2/common/av2_loopfilter.h"
 #include "av2/common/quant_common.h"
 
+#include "av2/encoder/aq_cyclicrefresh.h"
 #include "av2/encoder/av2_quantize.h"
 #include "av2/encoder/encoder.h"
 #include "av2/encoder/ethread.h"
@@ -300,6 +301,24 @@ void av2_pick_filter_level(const YV12_BUFFER_CONFIG *sd, AV2_COMP *cpi,
   struct loopfilter *const lf = &cm->lf;
 
   cpi->td.mb.rdmult = cpi->rd.RDMULT;
+
+  if (cpi->sf.lpf_sf.skip_lpf_on_low_sad_screen && !frame_is_intra_only(cm) &&
+      cpi->oxcf.q_cfg.aq_mode == CYCLIC_REFRESH_AQ &&
+      cpi->cyclic_refresh != NULL && cpi->sf.rt_sf.check_scene_detection &&
+      cpi->src_sad_blk_64x64 != NULL) {
+    const CYCLIC_REFRESH *const cr = cpi->cyclic_refresh;
+    const int qindex = cm->quant_params.base_qindex;
+    // cpi->rc.frame_source_sad is already normalized to the 8-bit domain by
+    // cpi->fn_ptr[BLOCK_64X64].sdf (MAKE_BFP_SAD_WRAPPER).
+    if ((cpi->rc.frames_since_key > 30 && cr->percent_refresh > 0 &&
+         cr->counter_encode_maxq_scene_change > 300 / cr->percent_refresh &&
+         cpi->rc.frame_source_sad < 1000 &&
+         qindex < 7 * (cpi->rc.worst_quality >> 3)) ||
+        (!cpi->rc.high_source_sad && cpi->rc.frame_source_sad < 50000 &&
+         qindex < cpi->rc.worst_quality)) {
+      method = LPF_PICK_MINIMAL_LPF;
+    }
+  }
 
   if (method == LPF_PICK_MINIMAL_LPF) {
     lf->apply_deblocking_filter[VERT_EDGE] = 0;

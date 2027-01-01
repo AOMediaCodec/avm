@@ -21,6 +21,7 @@
 #include "av2/encoder/encoder.h"
 #include "av2/encoder/intra_mode_search.h"
 #include "av2/encoder/intra_mode_search_utils.h"
+#include "av2/encoder/nonrd_opt.h"
 #include "av2/encoder/palette.h"
 #include "av2/encoder/random.h"
 #include "av2/encoder/rdopt_utils.h"
@@ -225,14 +226,61 @@ static AVM_INLINE void palette_rd_y(
 
   mbmi->use_dpcm_y = 0;
   mbmi->dpcm_mode_y = 0;
-  if (model_intra_yrd_and_prune(cpi, x, bsize, palette_mode_cost,
+  const bool fast_nonrd_palette = cpi->sf.rt_sf.fast_nonrd_palette_search &&
+                                  cpi->sf.rt_sf.use_nonrd_pickmode &&
+                                  !cpi->sf.rt_sf.hybrid_intra_pickmode_nonrd &&
+                                  xd->tree_type == SHARED_PART &&
+                                  !xd->lossless[mbmi->segment_id];
+  if (fast_nonrd_palette &&
+      RDCOST(x->rdmult, palette_mode_cost, 0) >= *best_rd) {
+    return;
+  }
+  if (!fast_nonrd_palette &&
+      model_intra_yrd_and_prune(cpi, x, bsize, palette_mode_cost,
                                 best_model_rd)) {
     return;
   }
 
   RD_STATS tokenonly_rd_stats;
-  av2_pick_uniform_tx_size_type_yrd(cpi, x, &tokenonly_rd_stats, bsize,
-                                    *best_rd);
+  if (fast_nonrd_palette) {
+    struct macroblockd_plane *const pd = &xd->plane[AVM_PLANE_Y];
+    const uint16_t *const pal = pmi->palette_colors;
+    for (int r = 0; r < block_height; ++r) {
+      uint16_t *const dst_row = pd->dst.buf + r * pd->dst.stride;
+      const uint8_t *const map_row = color_map + r * block_width;
+      for (int c = 0; c < block_width; ++c) {
+        dst_row[c] = pal[map_row[c]];
+      }
+    }
+    const TX_SIZE max_tx_size = max_txsize_rect_lookup[bsize];
+    mbmi->tx_size = max_tx_size;
+    mbmi->tx_partition_type[0] = TX_PARTITION_NONE;
+    mbmi->txb_pos.n_partitions = 1;
+    mbmi->txb_pos.row_offset[0] = 0;
+    mbmi->txb_pos.col_offset[0] = 0;
+    mbmi->sub_txs[0] = max_tx_size;
+    const TX_SIZE yrd_tx_size =
+        av2_clamp_yrd_tx_size_nonrd(max_tx_size, TX_32X32);
+    int skippable_y = 0;
+    av2_block_yrd_nonrd(cpi, x, &tokenonly_rd_stats, &skippable_y, bsize,
+                        yrd_tx_size, DCT_DCT, palette_mode_cost, *best_rd,
+                        /*known_sse=*/-1, /*reuse_src_diff=*/false);
+    if (tokenonly_rd_stats.rdcost == INT64_MAX) return;
+    if (x->txfm_search_params.tx_mode_search_type == TX_MODE_SELECT &&
+        block_signals_txsize(bsize)) {
+      tokenonly_rd_stats.rate +=
+          intra_tx_partition_cost(x, TX_PARTITION_NONE, max_tx_size);
+    }
+    tokenonly_rd_stats.skip_txfm = 0;
+    const TX_TYPE fill_tx = MAKE_TX_TYPE_FROM_PRIMARY_TX_TYPE(DCT_DCT);
+    for (int i = 0; i < ctx->num_4x4_blk; ++i) {
+      set_blk_skip(x->txfm_search_info.blk_skip[AVM_PLANE_Y], i, 0);
+      xd->tx_type_map[i] = fill_tx;
+    }
+  } else {
+    av2_pick_uniform_tx_size_type_yrd(cpi, x, &tokenonly_rd_stats, bsize,
+                                      *best_rd);
+  }
   if (tokenonly_rd_stats.rate == INT_MAX) return;
   int this_rate = tokenonly_rd_stats.rate + palette_mode_cost;
   int64_t this_rd = RDCOST(x->rdmult, this_rate, tokenonly_rd_stats.dist);
@@ -325,7 +373,7 @@ static AVM_INLINE int perform_k_means_palette_search(
     int *beat_best_rd, PICK_MODE_CONTEXT *ctx, uint8_t *best_blk_skip,
     TX_TYPE *tx_type_map, uint8_t *color_map, int data_points) {
   int centroids[PALETTE_MAX_SIZE];
-  const int max_itr = 50;
+  const int max_itr = cpi->sf.rt_sf.fast_nonrd_palette_search ? 8 : 50;
   int n = start_n;
   int top_color_winner = end_n;
   /* clang-format off */
@@ -548,8 +596,12 @@ void av2_rd_pick_palette_intra_sby(
             rate_tokenonly, distortion, skippable, beat_best_rd, ctx,
             best_blk_skip, tx_type_map);
       }
-      // K-means clustering.
-      if (colors == PALETTE_MIN_SIZE) {
+      // K-means clustering (skip when colors <= PALETTE_MAX_SIZE under fast
+      // palette search since top_colors[] already contains all unique colors).
+      if (cpi->sf.rt_sf.fast_nonrd_palette_search &&
+          colors <= PALETTE_MAX_SIZE) {
+        // All unique colors were already evaluated in top-color search.
+      } else if (colors == PALETTE_MIN_SIZE) {
         // Special case: These colors automatically become the centroids.
         assert(colors == 2);
         centroids[0] = lb;

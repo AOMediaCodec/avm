@@ -2647,16 +2647,17 @@ static bool has_few_colors(const AV2_COMMON *cm, const MACROBLOCK *x,
   return plane_has_few_colors(xd, &x->plane[AVM_PLANE_Y].src, rows, cols, 64);
 }
 
-// Square blocks from 16x16 to 256x256 in 4:2:0 code their chroma with
-// 8x8..64x64 transforms, which can quantize localized chroma details away.
+// Square blocks from 16x16 (mode 1) or 32x32 (mode 2) to 256x256 in 4:2:0 code
+// their chroma with 8x8..64x64 transforms, which can quantize localized chroma
+// details away.
 static bool may_split_on_chroma(const AV2_COMP *cpi, const MACROBLOCKD *xd,
                                 BLOCK_SIZE bsize, const PARTITION_TREE *ptree) {
   const AV2_COMMON *const cm = &cpi->common;
-  return cpi->sf.rt_sf.split_for_chroma_detail &&
-         cpi->sf.rt_sf.use_nonrd_pickmode && ptree != NULL &&
+  const int split_mode = cpi->sf.rt_sf.split_for_chroma_detail;
+  return split_mode > 0 && cpi->sf.rt_sf.use_nonrd_pickmode && ptree != NULL &&
          (bsize == BLOCK_256X256 || bsize == BLOCK_128X128 ||
           bsize == BLOCK_64X64 || bsize == BLOCK_32X32 ||
-          bsize == BLOCK_16X16) &&
+          (split_mode == 1 && bsize == BLOCK_16X16)) &&
          xd->tree_type == SHARED_PART && av2_num_planes(cm) > 1 &&
          cm->seq_params.subsampling_x && cm->seq_params.subsampling_y;
 }

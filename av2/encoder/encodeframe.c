@@ -3030,7 +3030,9 @@ void av2_encode_frame(AV2_COMP *cpi) {
     else
       current_frame->reference_mode = REFERENCE_MODE_SELECT;
 
-    features->interp_filter = SWITCHABLE;
+    features->interp_filter = cpi->sf.interp_sf.disable_switchable_interp_filter
+                                  ? EIGHTTAP_REGULAR
+                                  : SWITCHABLE;
 
     rdc->compound_ref_used_flag = 0;
     rdc->skip_mode_used_flag = 0;

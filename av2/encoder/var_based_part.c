@@ -508,7 +508,7 @@ static inline void tune_thresh_based_on_resolution(AV2_COMP *cpi,
         thresholds[3] = (7 * threshold_base) >> 1;
       }
     } else {
-      if (cpi->oxcf.speed > 8) {
+      if (cpi->oxcf.speed > 9) {
         thresholds[3] = threshold_base << 2;
       }
     }
@@ -683,6 +683,22 @@ static inline void set_vbp_thresholds(AV2_COMP *cpi, int64_t thresholds[],
     if (cpi->sf.rt_sf.motion_part_refine_nonrd &&
         thresholds[4] < (INT64_MAX >> 2)) {
       thresholds[4] <<= 2;
+    }
+  }
+
+  if (cpi->sf.rt_sf.relax_vbp_inter_thresholds) {
+    const int64_t max_third = INT64_MAX / 3;
+    for (int k = 1; k <= 3; ++k) {
+      assert(thresholds[k] >= 0);
+      if (thresholds[k] < max_third) {
+        thresholds[k] = (3 * thresholds[k]) >> 1;
+      }
+    }
+    assert(thresholds[4] >= 0);
+    if (qindex >= 135 && num_pixels >= RESOLUTION_720P) {
+      thresholds[4] = INT64_MAX;
+    } else if (thresholds[4] < (INT64_MAX >> 1)) {
+      thresholds[4] <<= 1;
     }
   }
 }
