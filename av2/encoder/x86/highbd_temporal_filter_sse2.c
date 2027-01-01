@@ -250,8 +250,11 @@ void av2_highbd_apply_temporal_filter_sse2(
                                    TF_SEARCH_ERROR_NORM_WEIGHT);
   const double weight_factor =
       (double)TF_WINDOW_BLOCK_BALANCE_WEIGHT * inv_factor;
-  const double q_decay =
+  double q_decay =
       CLIP(pow((double)q_factor / TF_Q_DECAY_THRESHOLD, 2), 1e-5, 1);
+  if (q_factor >= TF_QINDEX_CUTOFF) {
+    q_decay = CLIP(0.5 * pow((double)q_factor / 32.0, 2), 1.0, 8.0);
+  }
   const double s_decay =
       CLIP(pow((double)filter_strength / TF_STRENGTH_THRESHOLD, 2), 1e-5, 1);
 
