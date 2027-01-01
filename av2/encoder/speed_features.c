@@ -169,7 +169,7 @@ static void set_good_speed_feature_framesize_dependent(
   const int is_1080p_or_larger = eff_min >= 1080;
   const int is_4k_or_larger = eff_min >= 2160;
   if (cm->seq_params.enable_flex_mvres) {
-    if (is_4k_or_larger ||
+    if (is_4k_or_larger || av2_is_strong_scc(cpi) ||
         (is_1080p_or_larger && cpi->is_screen_content_type)) {
       sf->hl_sf.high_precision_mv_usage = QTR_ONLY;
     }
@@ -1446,6 +1446,9 @@ static void set_rt_speed_features_framesize_independent(
     AV2_COMP *const cpi, SPEED_FEATURES *const sf, int speed) {
   // Set this good features as default for now.
   set_good_speed_features_framesize_independent(cpi, sf, speed);
+  // Keep Q-threshold MV precision in realtime mode to avoid per-frame MV
+  // stats collection overhead (and non-RD BRU skip frames bypass setup_mi()).
+  sf->hl_sf.high_precision_mv_usage = CURRENT_Q;
   sf->part_sf.intra_two_pass_partition_search = TWO_PASS_PART_OFF;
   if (speed >= 7) {
     sf->inter_sf.prune_ref_frames = 3;
