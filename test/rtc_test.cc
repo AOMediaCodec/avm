@@ -281,6 +281,108 @@ TEST_P(RtcTest, RtcSpeed8NonRdTest) {
   }
 }
 
+TEST_P(RtcTest, RtcSpeed9NonRdTest) {
+  cpu_used_ = 9;
+  init_flags_ = AVM_CODEC_USE_PSNR;
+  max_reference_frames_ = 3;
+  dpb_size_ = 3;
+  explicit_ref_frame_map_ = 0;
+  cfg_.kf_max_dist = 12;
+  cfg_.rc_end_usage = AVM_CBR;
+  cfg_.rc_min_quantizer = 2;
+  cfg_.rc_max_quantizer = 200;
+  cfg_.rc_target_bitrate = 400;
+
+  if (tune_content_ == AVM_CONTENT_SCREEN) {
+    enable_screen_tools_ = true;
+    cfg_.g_w = 640;
+    cfg_.g_h = 480;
+    for (int aq_mode : { 0, 3 }) {
+      aq_mode_ = aq_mode;
+      ::libavm_test::Y4mVideoSource video_sc("screendata.y4m", 0, 20);
+      ASSERT_NO_FATAL_FAILURE(RunLoop(&video_sc));
+      ASSERT_EQ(nframes_, 20);
+      EXPECT_GT(psnr_ / nframes_, 22.0);
+    }
+    cfg_.g_threads = 2;
+    row_mt_ = 1;
+    aq_mode_ = 3;
+    {
+      ::libavm_test::Y4mVideoSource video_sc_mt("screendata.y4m", 0, 20);
+      ASSERT_NO_FATAL_FAILURE(RunLoop(&video_sc_mt));
+      ASSERT_EQ(nframes_, 20);
+      EXPECT_GT(psnr_ / nframes_, 22.0);
+    }
+    cfg_.g_threads = 1;
+    row_mt_ = -1;
+    lossless_ = true;
+    aq_mode_ = 0;
+    cfg_.rc_end_usage = AVM_Q;
+    cfg_.rc_min_quantizer = 0;
+    cfg_.rc_max_quantizer = 0;
+    {
+      ::libavm_test::Y4mVideoSource video_lossless("screendata.y4m", 0, 5);
+      ASSERT_NO_FATAL_FAILURE(RunLoop(&video_lossless));
+      ASSERT_EQ(nframes_, 5);
+      EXPECT_EQ(min_psnr_,
+                get_lossless_psnr(cfg_.g_w, cfg_.g_h, cfg_.g_bit_depth, false));
+    }
+  } else {
+    cfg_.g_w = 1280;
+    cfg_.g_h = 720;
+    for (int aq_mode : { 0, 3 }) {
+      aq_mode_ = aq_mode;
+      ::libavm_test::Y4mVideoSource video_nonsc("niklas_1280_720_30.y4m", 0,
+                                                20);
+      ASSERT_NO_FATAL_FAILURE(RunLoop(&video_nonsc));
+      ASSERT_EQ(nframes_, 20);
+      EXPECT_GT(psnr_ / nframes_, 27.0);
+    }
+  }
+}
+
+TEST_P(RtcTest, RtcSpeed9InterMePruneTest) {
+  cpu_used_ = 9;
+  init_flags_ = AVM_CODEC_USE_PSNR;
+  max_reference_frames_ = 3;
+  dpb_size_ = 3;
+  explicit_ref_frame_map_ = 0;
+  aq_mode_ = 3;
+  cfg_.g_threads = 2;
+  row_mt_ = 1;
+  cfg_.kf_max_dist = 90000;
+  cfg_.rc_end_usage = AVM_CBR;
+  cfg_.rc_min_quantizer = 2;
+  cfg_.rc_max_quantizer = 200;
+
+  if (tune_content_ == AVM_CONTENT_SCREEN) {
+    enable_screen_tools_ = true;
+    cfg_.g_w = 640;
+    cfg_.g_h = 480;
+    cfg_.rc_target_bitrate = 250;
+    ::libavm_test::Y4mVideoSource video_sc("screendata.y4m", 0, 20);
+    ASSERT_NO_FATAL_FAILURE(RunLoop(&video_sc));
+    ASSERT_EQ(nframes_, 20);
+    EXPECT_GT(psnr_ / nframes_, 22.0);
+  } else {
+    cfg_.g_w = 352;
+    cfg_.g_h = 288;
+    cfg_.rc_target_bitrate = 150;
+    ::libavm_test::Y4mVideoSource video_cif("paris_352_288_30.y4m", 0, 20);
+    ASSERT_NO_FATAL_FAILURE(RunLoop(&video_cif));
+    ASSERT_EQ(nframes_, 20);
+    EXPECT_GT(psnr_ / nframes_, 28.0);
+
+    cfg_.g_w = 1280;
+    cfg_.g_h = 720;
+    cfg_.rc_target_bitrate = 400;
+    ::libavm_test::Y4mVideoSource video_hd("niklas_1280_720_30.y4m", 0, 15);
+    ASSERT_NO_FATAL_FAILURE(RunLoop(&video_hd));
+    ASSERT_EQ(nframes_, 15);
+    EXPECT_GT(psnr_ / nframes_, 27.0);
+  }
+}
+
 TEST_P(RtcTest, RtcSpeed8SdpAndCflConfigTest) {
   init_flags_ = AVM_CODEC_USE_PSNR;
   cfg_.rc_end_usage = AVM_CBR;
@@ -865,6 +967,27 @@ TEST_P(RtcCbrBruTest, Speed8NonRdRowMt) {
         SyntheticScreenVideoSource::PatternMode::kActiveRegionsAndSlideChange);
     ASSERT_EQ(pkt_sizes_.size(), 25u);
     ASSERT_EQ(frame_psnr_.size(), 25u);
+    EXPECT_GT(frame_psnr_.back(), 25.0);
+  }
+}
+
+TEST_P(RtcCbrBruTest, Speed9NonRdBruAndRowMt) {
+  cpu_used_ = 9;
+  cfg_.rc_target_bitrate = 350;
+  cfg_.g_threads = 2;
+  tile_columns_ = 0;
+  row_mt_ = 1;
+  aq_mode_ = 3;
+  explicit_ref_frame_map_ = 0;
+  for (int content : { AVM_CONTENT_DEFAULT, AVM_CONTENT_SCREEN }) {
+    tune_content_ = content;
+    enable_bru_ = (content == AVM_CONTENT_SCREEN) ? 1 : 0;
+    RunScreenTest(
+        640, 384, 30,
+        SyntheticScreenVideoSource::PatternMode::kActiveRegionsAndSlideChange);
+    EXPECT_EQ(seq_enable_bru_, enable_bru_);
+    ASSERT_EQ(pkt_sizes_.size(), 30u);
+    ASSERT_EQ(frame_psnr_.size(), 30u);
     EXPECT_GT(frame_psnr_.back(), 25.0);
   }
 }

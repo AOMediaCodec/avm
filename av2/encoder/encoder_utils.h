@@ -892,7 +892,9 @@ static AVM_INLINE void set_size_independent_vars(AV2_COMP *cpi) {
 
   av2_set_speed_features_framesize_independent(cpi, cpi->speed);
   av2_set_rd_speed_thresholds(cpi);
-  cm->features.interp_filter = SWITCHABLE;
+  cm->features.interp_filter =
+      cpi->sf.interp_sf.disable_switchable_interp_filter ? EIGHTTAP_REGULAR
+                                                         : SWITCHABLE;
   cm->features.opfl_refine_type = REFINE_SWITCHABLE;
 }
 

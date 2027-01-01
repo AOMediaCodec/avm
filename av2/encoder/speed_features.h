@@ -1277,6 +1277,10 @@ typedef struct INTERP_FILTER_SPEED_FEATURES {
   // Skip model RD evaluation of chroma planes during interpolation filter
   // search. Enabled for speed >= 1.
   int skip_model_rd_uv;
+
+  // Use a fixed EIGHTTAP_REGULAR frame interpolation filter instead of
+  // SWITCHABLE per-block filter search.
+  bool disable_switchable_interp_filter;
 } INTERP_FILTER_SPEED_FEATURES;
 
 typedef struct INTRA_MODE_SPEED_FEATURES {
@@ -1694,6 +1698,10 @@ typedef struct LOOP_FILTER_SPEED_FEATURES {
 
   // The same for CCSO and loop restoration.
   int skip_ccso_lr_min_skip_area_pct;
+
+  // Skip the deblocking loop filter on low-SAD cyclic-refresh screen-content
+  // inter frames.
+  bool skip_lpf_on_low_sad_screen;
 } LOOP_FILTER_SPEED_FEATURES;
 
 typedef struct REALTIME_SPEED_FEATURES {
@@ -1777,11 +1785,13 @@ typedef struct REALTIME_SPEED_FEATURES {
   // 1: Enabled
   int skip_newmv_flat_blocks_screen_nonrd;
 
-  // Splits a 256x256, 128x128, 64x64, 32x32, or 16x16 block in 4:2:0 when a
-  // local 8x8 or 4x4 chroma area would lose its detail in the chroma
-  // transforms of the block. Only used for nonrd partitioning and screen
-  // content at speed >= 8.
-  bool split_for_chroma_detail;
+  // Splits square blocks in 4:2:0 when a local chroma area would lose detail
+  // in the chroma transforms of the block. Only used for non-RD partitioning
+  // and screen content at speed >= 8:
+  // 0: Disabled
+  // 1: Split 16x16..256x256 blocks
+  // 2: Split 32x32..256x256 blocks
+  int split_for_chroma_detail;
 
   // Motion-aware non-RD partition refinement for camera inter frames at
   // speed >= 8: biases variance-based partitioning away from 16x16->8x8
@@ -1822,6 +1832,35 @@ typedef struct REALTIME_SPEED_FEATURES {
   // 0: Disabled (single-reference only when frame_parameter_update == 0)
   // 1: Enabled
   int use_comp_ref_rd;
+
+  // Use fast non-RD luma palette evaluation (Hadamard DCT_DCT YRD, header-RD
+  // breakout, capped k-means iterations, and tighter block/distortion gating).
+  bool fast_nonrd_palette_search;
+
+  // Cap subpel motion search precision on screen content in non-RD pickmode
+  // (FULL_PEL on >= 16x16 or SB-ME blocks, HALF_PEL on smaller blocks).
+  bool fast_screen_me_nonrd;
+
+  // Relax skip distortion thresholds and enable early termination/breakout on
+  // low-SAD skippable NEARMV/GLOBALMV candidates for screen content in non-RD
+  // inter mode search.
+  bool aggressive_skip_screen_nonrd;
+
+  // Use FAST_DIAMOND full-pel search and cap subpel refinement at HALF_PEL on
+  // >= 32x32 (and >= 16x16 high-SAD) camera blocks in non-RD motion search
+  // when flexible MV resolution is disabled.
+  bool fast_camera_me_nonrd;
+
+  // Restrict non-RD NEWMV search to the primary reference and x->vbp_ref_frame,
+  // and raise the low-SAD NEWMV early-skip distortion threshold (kLowSad on
+  // camera, kVeryLowSad on screen).
+  bool prune_sec_ref_newmv_nonrd;
+
+  // Prune inter-frame intra evaluation in non-RD pickmode: tighten inter-win
+  // skip bounds (including > 16x16 and <= kMedSad camera blocks), keep only
+  // DC_PRED on camera inter frames, and skip SMOOTH_PRED on screen inter
+  // frames.
+  bool prune_inter_intra_nonrd;
 } REALTIME_SPEED_FEATURES;
 
 typedef struct LC_DEC_SPEED_FEATURES {

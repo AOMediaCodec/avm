@@ -334,77 +334,227 @@ static int sb_all_skip(const CommonModeInfoParams *const mi_params, int mi_row,
   return 1;
 }
 
-static void pick_cdef_from_qp(AV2_COMMON *const cm) {
-  const int bd = cm->seq_params.bit_depth;
-  const int q = av2_ac_quant_QTX(cm->quant_params.base_qindex, 0, 0, bd) >>
-                (bd - 8 + QUANT_TABLE_BITS);
+static AVM_INLINE void reset_frame_mi_cdef_strength(AV2_COMMON *cm) {
+  CommonModeInfoParams *const mi_params = &cm->mi_params;
+  const int mi_rows = mi_params->mi_rows;
+  const int mi_cols = mi_params->mi_cols;
+  const int mi_stride = mi_params->mi_stride;
+  for (int mi_row = 0; mi_row < mi_rows; mi_row++) {
+    for (int mi_col = 0; mi_col < mi_cols; mi_col++) {
+      const int grid_idx = mi_row * mi_stride + mi_col;
+      MB_MODE_INFO *const mbmi = mi_params->mi_grid_base[grid_idx];
+      mbmi->cdef_strength = -1;
+    }
+  }
+}
+
+static int sb_has_active_cdef_block(const CommonModeInfoParams *const mi_params,
+                                    int mi_row, int mi_col) {
+  const int maxr = AVMMIN(mi_params->mi_rows - mi_row, MI_SIZE_64X64);
+  const int maxc = AVMMIN(mi_params->mi_cols - mi_col, MI_SIZE_64X64);
+  const int stride = mi_params->mi_stride;
+  MB_MODE_INFO **row_ptr = mi_params->mi_grid_base + mi_row * stride + mi_col;
+  for (int r = 0; r < maxr; ++r, row_ptr += stride) {
+    for (int c = 0; c < maxc;) {
+      const MB_MODE_INFO *const mbmi = row_ptr[c];
+      if (!is_inter_ref_frame(mbmi->ref_frame[0]) ||
+          have_newmv_in_inter_mode(mbmi->mode)) {
+        return 1;
+      }
+      c += mi_size_wide[mbmi->sb_type[PLANE_TYPE_Y]];
+    }
+  }
+  return 0;
+}
+
+static INLINE int eval_cdef_strength_curve(int qindex_8bit, int q0, double a,
+                                           double b, double c, int max_val) {
+  if (qindex_8bit < q0) return 0;
+  const double dq = (double)(qindex_8bit - q0);
+  const double raw = a * dq * dq + b * dq + c;
+  if (raw <= 0.0) return 0;
+  if (raw >= (double)max_val) return max_val;
+  return (int)(raw + 0.5);
+}
+
+static void pick_cdef_from_qp(AV2_COMMON *const cm, bool is_screen_content) {
+  const int qindex_offset =
+      ((int)cm->seq_params.bit_depth - AVM_BITS_8) * MAXQ_OFFSET;
+  const int qindex_8bit =
+      clamp(cm->quant_params.base_qindex - qindex_offset, MINQ, MAXQ_8_BITS);
   CdefInfo *const cdef_info = &cm->cdef_info;
   cdef_info->nb_cdef_strengths = 1;
-
-  int damping_offset =
-      clamp(cm->quant_params.base_qindex -
-                (cm->seq_params.bit_depth == AVM_BITS_8    ? 0
-                 : cm->seq_params.bit_depth == AVM_BITS_10 ? 2 * MAXQ_OFFSET
-                                                           : 4 * MAXQ_OFFSET),
-            MINQ, MAXQ_8_BITS) >>
-      6;
-  cdef_info->cdef_damping = AVMMIN(3 + damping_offset, 6);
+  cdef_info->cdef_damping = AVMMIN(3 + (qindex_8bit >> 6), 6);
 
   int predicted_y_f1 = 0;
   int predicted_y_f2 = 0;
   int predicted_uv_f1 = 0;
   int predicted_uv_f2 = 0;
+  const int num_planes = av2_num_planes(cm);
+  const bool is_intra_only = frame_is_intra_only(cm);
   avm_clear_system_state();
-  if (!frame_is_intra_only(cm)) {
-    predicted_y_f1 = clamp((int)roundf(q * q * -0.0000023593946f +
-                                       q * 0.0068615186f + 0.02709886f),
-                           0, 15);
-    predicted_y_f2 = clamp((int)roundf(q * q * -0.00000057629734f +
-                                       q * 0.0013993345f + 0.03831067f),
-                           0, 3);
-    predicted_uv_f1 = clamp((int)roundf(q * q * -0.0000007095069f +
-                                        q * 0.0034628846f + 0.00887099f),
-                            0, 15);
-    predicted_uv_f2 = clamp((int)roundf(q * q * 0.00000023874085f +
-                                        q * 0.00028223585f + 0.05576307f),
-                            0, 3);
+  if (is_screen_content) {
+    if (!is_intra_only) {
+      predicted_y_f1 =
+          eval_cdef_strength_curve(qindex_8bit, 70, 0.00022, 0.015, 0.65, 6);
+      predicted_y_f2 =
+          eval_cdef_strength_curve(qindex_8bit, 120, 0.0, 0.025, 0.55, 2);
+      if (num_planes > 1) {
+        predicted_uv_f1 =
+            eval_cdef_strength_curve(qindex_8bit, 70, 0.00018, 0.012, 0.65, 5);
+        predicted_uv_f2 =
+            eval_cdef_strength_curve(qindex_8bit, 90, 0.0, 0.020, 0.55, 1);
+      }
+    } else {
+      predicted_y_f1 =
+          eval_cdef_strength_curve(qindex_8bit, 70, 0.00060, 0.015, 0.70, 8);
+      predicted_y_f2 =
+          eval_cdef_strength_curve(qindex_8bit, 105, 0.0, 0.025, 0.55, 2);
+      if (num_planes > 1) {
+        predicted_uv_f1 =
+            eval_cdef_strength_curve(qindex_8bit, 70, 0.00020, 0.010, 0.65, 6);
+        predicted_uv_f2 =
+            eval_cdef_strength_curve(qindex_8bit, 100, 0.0, 0.020, 0.55, 1);
+      }
+    }
+  } else if (!is_intra_only) {
+    predicted_y_f1 =
+        eval_cdef_strength_curve(qindex_8bit, 65, 0.00025, 0.024, 0.85, 6);
+    predicted_y_f2 =
+        eval_cdef_strength_curve(qindex_8bit, 150, 0.0, 0.025, 0.55, 1);
+    if (num_planes > 1) {
+      predicted_uv_f1 =
+          eval_cdef_strength_curve(qindex_8bit, 60, 0.0, 0.0155, 0.52, 3);
+      predicted_uv_f2 = 0;
+    }
   } else {
-    predicted_y_f1 = clamp(
-        (int)roundf(q * q * 0.0000033731974f + q * 0.008070594f + 0.0187634f),
-        0, 15);
-    predicted_y_f2 = clamp(
-        (int)roundf(q * q * 0.0000029167343f + q * 0.0027798624f + 0.0079405f),
-        0, 3);
-    predicted_uv_f1 = clamp(
-        (int)roundf(q * q * -0.0000130790995f + q * 0.012892405f - 0.00748388f),
-        0, 15);
-    predicted_uv_f2 = clamp((int)roundf(q * q * 0.0000032651783f +
-                                        q * 0.00035520183f + 0.00228092f),
-                            0, 3);
+    predicted_y_f1 = eval_cdef_strength_curve(qindex_8bit, 82, 0.0020537,
+                                              0.023802, 1.0982, 10);
+    predicted_y_f2 =
+        eval_cdef_strength_curve(qindex_8bit, 67, 0.0005406, 0.0, 0.9557, 2);
+    if (num_planes > 1) {
+      predicted_uv_f1 = eval_cdef_strength_curve(qindex_8bit, 59, 0.0002465,
+                                                 0.062936, 0.4972, 8);
+      predicted_uv_f2 = eval_cdef_strength_curve(qindex_8bit, 115, 0.0002500,
+                                                 0.050000, 0.0, 1);
+    }
   }
+
   cdef_info->cdef_strengths[0] =
       predicted_y_f1 * CDEF_SEC_STRENGTHS + predicted_y_f2;
   cdef_info->cdef_uv_strengths[0] =
-      predicted_uv_f1 * CDEF_SEC_STRENGTHS + predicted_uv_f2;
+      (num_planes > 1)
+          ? (predicted_uv_f1 * CDEF_SEC_STRENGTHS + predicted_uv_f2)
+          : 0;
+  cdef_info->cdef_frame_enable = (cdef_info->cdef_strengths[0] != 0 ||
+                                  cdef_info->cdef_uv_strengths[0] != 0);
+  if (!cdef_info->cdef_frame_enable) return;
 
   const CommonModeInfoParams *const mi_params = &cm->mi_params;
   const int nvfb = (mi_params->mi_rows + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
   const int nhfb = (mi_params->mi_cols + MI_SIZE_64X64 - 1) / MI_SIZE_64X64;
-  MB_MODE_INFO **mbmi = mi_params->mi_grid_base;
-  for (int r = 0; r < nvfb; ++r) {
-    for (int c = 0; c < nhfb; ++c) {
-      if (cm->bru.enabled &&
-          mbmi[MI_SIZE_64X64 * c]->sb_active_mode != BRU_ACTIVE_SB) {
-        mbmi[MI_SIZE_64X64 * c]->cdef_strength = -1;
-      } else
-        mbmi[MI_SIZE_64X64 * c]->cdef_strength = 0;
+
+  // On camera inter frames, avoid closed-loop luma temporal blur on static
+  // background filter blocks (no intra or NEWMV blocks) while keeping gentle
+  // directional chroma filtering at medium/high QP.
+  if (!is_screen_content && !is_intra_only) {
+    const int inactive_uv_strength =
+        (num_planes > 1 && cdef_info->cdef_uv_strengths[0] > 0 &&
+         qindex_8bit >= 65)
+            ? CDEF_SEC_STRENGTHS
+            : 0;
+    if (cdef_info->cdef_strengths[0] != 0 ||
+        cdef_info->cdef_uv_strengths[0] != inactive_uv_strength) {
+      cdef_info->nb_cdef_strengths = 2;
+      cdef_info->cdef_strengths[1] = 0;
+      cdef_info->cdef_uv_strengths[1] = inactive_uv_strength;
+      int active_count = 0;
+      int inactive_count = 0;
+      for (int r = 0; r < nvfb; ++r) {
+        for (int c = 0; c < nhfb; ++c) {
+          const int mi_row = r * MI_SIZE_64X64;
+          const int mi_col = c * MI_SIZE_64X64;
+          if (cdef_info->cdef_on_skip_txfm_frame_enable == 0 &&
+              sb_all_skip(mi_params, mi_row, mi_col)) {
+            continue;
+          }
+          MB_MODE_INFO *const tl =
+              mi_params->mi_grid_base[mi_row * mi_params->mi_stride + mi_col];
+          if (cm->bru.enabled && tl->sb_active_mode != BRU_ACTIVE_SB) {
+            tl->cdef_strength = -1;
+            continue;
+          }
+          const BLOCK_SIZE bs = tl->sb_type[PLANE_TYPE_Y];
+          if (bs > BLOCK_64X64 && bs <= BLOCK_256X256) {
+            const int bw = block_size_wide[bs];
+            const int bh = block_size_high[bs];
+            if ((bw == 256 && (c & 3)) || (bh == 256 && (r & 3)) ||
+                (bw == 128 && (c & 1)) || (bh == 128 && (r & 1))) {
+              continue;
+            }
+          }
+          if (sb_has_active_cdef_block(mi_params, mi_row, mi_col)) {
+            tl->cdef_strength = 0;
+            ++active_count;
+          } else {
+            tl->cdef_strength = 1;
+            ++inactive_count;
+          }
+        }
+      }
+      if (active_count == 0 && inactive_count == 0) {
+        cdef_info->nb_cdef_strengths = 1;
+        cdef_info->cdef_strengths[0] = 0;
+        cdef_info->cdef_uv_strengths[0] = 0;
+        cdef_info->cdef_frame_enable = 0;
+      } else if (active_count == 0) {
+        cdef_info->nb_cdef_strengths = 1;
+        cdef_info->cdef_strengths[0] = cdef_info->cdef_strengths[1];
+        cdef_info->cdef_uv_strengths[0] = cdef_info->cdef_uv_strengths[1];
+        cdef_info->cdef_frame_enable = (cdef_info->cdef_strengths[0] != 0 ||
+                                        cdef_info->cdef_uv_strengths[0] != 0);
+        if (!cdef_info->cdef_frame_enable) {
+          reset_frame_mi_cdef_strength(cm);
+        } else {
+          for (int r = 0; r < nvfb; ++r) {
+            for (int c = 0; c < nhfb; ++c) {
+              MB_MODE_INFO *const tl =
+                  mi_params
+                      ->mi_grid_base[r * MI_SIZE_64X64 * mi_params->mi_stride +
+                                     c * MI_SIZE_64X64];
+              if (tl->cdef_strength == 1) tl->cdef_strength = 0;
+            }
+          }
+        }
+      } else if (inactive_count == 0) {
+        cdef_info->nb_cdef_strengths = 1;
+      }
+      return;
     }
-    mbmi += MI_SIZE_64X64 * mi_params->mi_stride;
   }
 
-  cdef_info->cdef_frame_enable =
-      (cdef_info->nb_cdef_strengths > 1 || cdef_info->cdef_strengths[0] ||
-       cdef_info->cdef_uv_strengths[0]);
+  int has_filtered_sb = 0;
+  for (int r = 0; r < nvfb; ++r) {
+    for (int c = 0; c < nhfb; ++c) {
+      const int mi_row = r * MI_SIZE_64X64;
+      const int mi_col = c * MI_SIZE_64X64;
+      MB_MODE_INFO *const tl =
+          mi_params->mi_grid_base[mi_row * mi_params->mi_stride + mi_col];
+      if ((cm->bru.enabled && tl->sb_active_mode != BRU_ACTIVE_SB) ||
+          (cdef_info->cdef_on_skip_txfm_frame_enable == 0 &&
+           sb_all_skip(mi_params, mi_row, mi_col))) {
+        tl->cdef_strength = -1;
+      } else {
+        tl->cdef_strength = 0;
+        has_filtered_sb = 1;
+      }
+    }
+  }
+  if (!has_filtered_sb) {
+    cdef_info->cdef_strengths[0] = 0;
+    cdef_info->cdef_uv_strengths[0] = 0;
+    cdef_info->cdef_frame_enable = 0;
+  }
 }
 
 static AVM_INLINE int get_cdef_context(const AV2_COMMON *const cm,
@@ -446,20 +596,6 @@ static AVM_INLINE int get_cdef_context(const AV2_COMMON *const cm,
     return neighbor_strength_0 ? 2 : 0;
   } else {
     return 0;
-  }
-}
-
-static AVM_INLINE void reset_frame_mi_cdef_strength(AV2_COMMON *cm) {
-  CommonModeInfoParams *const mi_params = &cm->mi_params;
-  const int mi_rows = mi_params->mi_rows;
-  const int mi_cols = mi_params->mi_cols;
-  const int mi_stride = mi_params->mi_stride;
-  for (int mi_row = 0; mi_row < mi_rows; mi_row++) {
-    for (int mi_col = 0; mi_col < mi_cols; mi_col++) {
-      const int grid_idx = mi_row * mi_stride + mi_col;
-      MB_MODE_INFO *const mbmi = mi_params->mi_grid_base[grid_idx];
-      mbmi->cdef_strength = -1;
-    }
   }
 }
 
@@ -899,8 +1035,8 @@ void av2_cdef_search(const YV12_BUFFER_CONFIG *frame,
                      ThreadData *td,
 #endif  // CONFIG_ENTROPY_STATS
                      CDEF_PICK_METHOD pick_method, int rdmult,
-                     int bias_against_cdef, AVxWorker *workers,
-                     int num_workers) {
+                     int bias_against_cdef, bool is_screen_content,
+                     AVxWorker *workers, int num_workers) {
   if (cm->seq_params.enable_cdef_on_skip_txfm == CDEF_ON_SKIP_TXFM_DISABLED) {
     cm->cdef_info.cdef_on_skip_txfm_frame_enable = 0;
   } else {
@@ -910,7 +1046,7 @@ void av2_cdef_search(const YV12_BUFFER_CONFIG *frame,
   reset_frame_mi_cdef_strength(cm);
 
   if (pick_method == CDEF_PICK_FROM_Q) {
-    pick_cdef_from_qp(cm);
+    pick_cdef_from_qp(cm, is_screen_content);
     return;
   }
 
