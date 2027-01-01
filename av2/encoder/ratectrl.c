@@ -2586,7 +2586,6 @@ void av2_rc_postencode_update(AV2_COMP *cpi, uint64_t bytes_used) {
       rc->scene_layer_bits_avg[l] = 0.0;
       rc->scene_layer_count[l] = 0;
     }
-    rc->prev_gop_av_err = 0.0;
   } else if (!rc->is_src_frame_alt_ref &&
              current_frame->frame_type != KEY_FRAME &&
              rc->projected_frame_size > 0) {
@@ -2877,7 +2876,7 @@ static void vbr_rate_correction(AV2_COMP *cpi, int *this_frame_target) {
         AVMMAX(one_frame_bits / 8, rc->vbr_bits_off_target_fast / 8));
     // Never pump local fast-extra undershoot bits into the target when
     // already over the total budget, but still drain them (in post-encode)
-    // so extend_minq_fast unwinds instead of staying latched.
+    // so vbr_bits_off_target_fast does not stay latched.
     if (rc->vbr_bits_off_target > 0) {
       fast_extra_bits =
           (int)AVMMIN(fast_extra_bits, (int64_t)INT_MAX - *this_frame_target);
