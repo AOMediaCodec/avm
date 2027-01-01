@@ -12,8 +12,10 @@
 
 #include <array>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <tuple>
+#include <vector>
 
 #include "third_party/googletest/src/googletest/include/gtest/gtest.h"
 
@@ -22,6 +24,9 @@
 
 #include "avm_ports/avm_timer.h"
 #include "av2/common/cdef_block.h"
+#if CONFIG_AV2_ENCODER
+#include "av2/encoder/pickcdef.h"
+#endif  // CONFIG_AV2_ENCODER
 #include "test/acm_random.h"
 #include "test/clear_system_state.h"
 #include "test/register_state_check.h"
@@ -637,4 +642,309 @@ INSTANTIATE_TEST_SUITE_P(
 #endif
 
 #endif  // defined(_WIN64) || !defined(_MSC_VER)
+
+#if CONFIG_AV2_ENCODER
+
+struct PickCdefTestFixture {
+  static constexpr int kFbRows = 2;
+  static constexpr int kFbCols = 2;
+  static constexpr int kMiRows = kFbRows * MI_SIZE_64X64;
+  static constexpr int kMiCols = kFbCols * MI_SIZE_64X64;
+
+  std::unique_ptr<AV2_COMMON> cm;
+  std::vector<MB_MODE_INFO> mi_storage;
+  std::vector<MB_MODE_INFO *> mi_grid;
+
+  static constexpr MV_REFERENCE_FRAME kInterRefFrame = 0;
+
+  PickCdefTestFixture()
+      : cm(std::make_unique<AV2_COMMON>()), mi_storage(kMiRows * kMiCols),
+        mi_grid(kMiRows * kMiCols) {
+    memset(cm.get(), 0, sizeof(*cm));
+    cm->seq_params.bit_depth = AVM_BITS_8;
+    cm->seq_params.monochrome = 0;
+    cm->seq_params.enable_cdef_on_skip_txfm = CDEF_ON_SKIP_TXFM_DISABLED;
+    cm->current_frame.frame_type = INTER_FRAME;
+    cm->mi_params.mi_rows = kMiRows;
+    cm->mi_params.mi_cols = kMiCols;
+    cm->mi_params.mi_stride = kMiCols;
+    cm->mi_params.mi_grid_base = mi_grid.data();
+    ResetAllBlocks(BLOCK_64X64, kInterRefFrame, NEWMV, /*skip=*/0,
+                   BRU_ACTIVE_SB);
+  }
+
+  void SetFilterBlock(int fbr, int fbc, BLOCK_SIZE bsize,
+                      MV_REFERENCE_FRAME ref_frame, PREDICTION_MODE mode,
+                      int skip, BruActiveMode bru_mode) {
+    const int mi_row0 = fbr * MI_SIZE_64X64;
+    const int mi_col0 = fbc * MI_SIZE_64X64;
+    for (int r = 0; r < MI_SIZE_64X64; ++r) {
+      for (int c = 0; c < MI_SIZE_64X64; ++c) {
+        const int idx = (mi_row0 + r) * kMiCols + (mi_col0 + c);
+        MB_MODE_INFO &mbmi = mi_storage[idx];
+        memset(&mbmi, 0, sizeof(mbmi));
+        mbmi.sb_type[PLANE_TYPE_Y] = bsize;
+        mbmi.ref_frame[0] = ref_frame;
+        mbmi.ref_frame[1] = NONE_FRAME;
+        mbmi.mode = mode;
+        mbmi.skip_txfm[PLANE_TYPE_Y] = skip;
+        mbmi.sb_active_mode = bru_mode;
+        mi_grid[idx] = &mbmi;
+      }
+    }
+  }
+
+  void ResetAllBlocks(BLOCK_SIZE bsize, MV_REFERENCE_FRAME ref_frame,
+                      PREDICTION_MODE mode, int skip, BruActiveMode bru_mode) {
+    for (int r = 0; r < kFbRows; ++r) {
+      for (int c = 0; c < kFbCols; ++c) {
+        SetFilterBlock(r, c, bsize, ref_frame, mode, skip, bru_mode);
+      }
+    }
+  }
+
+  MB_MODE_INFO *FilterBlockMi(int fbr, int fbc) {
+    return mi_grid[fbr * MI_SIZE_64X64 * kMiCols + fbc * MI_SIZE_64X64];
+  }
+
+  void RunPickFromQ(bool is_screen_content) {
+    av2_cdef_search(nullptr, nullptr, cm.get(), nullptr,
+#if CONFIG_ENTROPY_STATS
+                    nullptr,
+#endif  // CONFIG_ENTROPY_STATS
+                    CDEF_PICK_FROM_Q, /*rdmult=*/0, /*bias_against_cdef=*/0,
+                    is_screen_content, /*workers=*/nullptr, /*num_workers=*/1);
+  }
+};
+
+TEST(PickCdefFromQpTest, MonotonicAndBitDepthEquivalence) {
+  PickCdefTestFixture f8;
+  PickCdefTestFixture f10;
+  PickCdefTestFixture f12;
+  f10.cm->seq_params.bit_depth = AVM_BITS_10;
+  f12.cm->seq_params.bit_depth = AVM_BITS_12;
+
+  for (const bool is_screen : { false, true }) {
+    for (const FRAME_TYPE ftype : { KEY_FRAME, INTER_FRAME }) {
+      f8.cm->current_frame.frame_type = ftype;
+      f10.cm->current_frame.frame_type = ftype;
+      f12.cm->current_frame.frame_type = ftype;
+
+      int prev_y_f1 = 0;
+      int prev_y_f2 = 0;
+      int prev_uv_f1 = 0;
+      int prev_uv_f2 = 0;
+      for (int q8 = MINQ; q8 <= MAXQ_8_BITS; ++q8) {
+        f8.cm->quant_params.base_qindex = q8;
+        f10.cm->quant_params.base_qindex = q8 + 2 * MAXQ_OFFSET;
+        f12.cm->quant_params.base_qindex = q8 + 4 * MAXQ_OFFSET;
+        f8.RunPickFromQ(is_screen);
+        f10.RunPickFromQ(is_screen);
+        f12.RunPickFromQ(is_screen);
+
+        const CdefInfo &c8 = f8.cm->cdef_info;
+        const CdefInfo &c10 = f10.cm->cdef_info;
+        const CdefInfo &c12 = f12.cm->cdef_info;
+
+        EXPECT_EQ(c8.cdef_frame_enable, c10.cdef_frame_enable);
+        EXPECT_EQ(c8.cdef_frame_enable, c12.cdef_frame_enable);
+        EXPECT_EQ(c8.cdef_damping, c10.cdef_damping);
+        EXPECT_EQ(c8.cdef_damping, c12.cdef_damping);
+        EXPECT_EQ(c8.nb_cdef_strengths, c10.nb_cdef_strengths);
+        EXPECT_EQ(c8.nb_cdef_strengths, c12.nb_cdef_strengths);
+        EXPECT_EQ(c8.cdef_strengths[0], c10.cdef_strengths[0]);
+        EXPECT_EQ(c8.cdef_strengths[0], c12.cdef_strengths[0]);
+        EXPECT_EQ(c8.cdef_uv_strengths[0], c10.cdef_uv_strengths[0]);
+        EXPECT_EQ(c8.cdef_uv_strengths[0], c12.cdef_uv_strengths[0]);
+
+        EXPECT_GE(c8.cdef_damping, 3);
+        EXPECT_LE(c8.cdef_damping, 6);
+        const int y_f1 = c8.cdef_strengths[0] / CDEF_SEC_STRENGTHS;
+        const int y_f2 = c8.cdef_strengths[0] % CDEF_SEC_STRENGTHS;
+        const int uv_f1 = c8.cdef_uv_strengths[0] / CDEF_SEC_STRENGTHS;
+        const int uv_f2 = c8.cdef_uv_strengths[0] % CDEF_SEC_STRENGTHS;
+        EXPECT_GE(y_f1, prev_y_f1);
+        EXPECT_GE(y_f2, prev_y_f2);
+        EXPECT_GE(uv_f1, prev_uv_f1);
+        EXPECT_GE(uv_f2, prev_uv_f2);
+        EXPECT_LE(y_f1, CDEF_PRI_STRENGTHS - 1);
+        EXPECT_LE(uv_f1, CDEF_PRI_STRENGTHS - 1);
+        prev_y_f1 = y_f1;
+        prev_y_f2 = y_f2;
+        prev_uv_f1 = uv_f1;
+        prev_uv_f2 = uv_f2;
+
+        if (q8 == 0) {
+          EXPECT_EQ(c8.cdef_frame_enable, 0);
+          EXPECT_EQ(c8.cdef_strengths[0], 0);
+          EXPECT_EQ(c8.cdef_uv_strengths[0], 0);
+        }
+        if (q8 == 200) {
+          EXPECT_EQ(c8.cdef_frame_enable, 1);
+          EXPECT_GT(c8.cdef_strengths[0], 0);
+        }
+      }
+    }
+  }
+}
+
+TEST(PickCdefFromQpTest, MonochromeClearsChromaStrengths) {
+  PickCdefTestFixture f;
+  f.cm->seq_params.monochrome = 1;
+  for (const bool is_screen : { false, true }) {
+    for (const FRAME_TYPE ftype : { KEY_FRAME, INTER_FRAME }) {
+      f.cm->current_frame.frame_type = ftype;
+      for (int q8 = MINQ; q8 <= MAXQ_8_BITS; ++q8) {
+        f.cm->quant_params.base_qindex = q8;
+        f.RunPickFromQ(is_screen);
+        EXPECT_EQ(f.cm->cdef_info.cdef_uv_strengths[0], 0);
+        EXPECT_EQ(f.cm->cdef_info.cdef_frame_enable,
+                  f.cm->cdef_info.cdef_strengths[0] != 0 ? 1 : 0);
+      }
+    }
+  }
+}
+
+TEST(PickCdefFromQpTest, CameraInterActiveSbSkipAndCollapse) {
+  PickCdefTestFixture f;
+  f.cm->current_frame.frame_type = INTER_FRAME;
+  f.cm->quant_params.base_qindex = 120;
+
+  // Mixed: (0,0) NEWMV, (0,1) Intra, (1,0) and (1,1) GLOBALMV.
+  f.ResetAllBlocks(BLOCK_64X64, PickCdefTestFixture::kInterRefFrame, GLOBALMV,
+                   /*skip=*/0, BRU_ACTIVE_SB);
+  f.SetFilterBlock(0, 0, BLOCK_64X64, PickCdefTestFixture::kInterRefFrame,
+                   NEWMV, /*skip=*/0, BRU_ACTIVE_SB);
+  f.SetFilterBlock(0, 1, BLOCK_64X64, INTRA_FRAME, DC_PRED, /*skip=*/0,
+                   BRU_ACTIVE_SB);
+  f.RunPickFromQ(/*is_screen_content=*/false);
+  EXPECT_EQ(f.cm->cdef_info.cdef_frame_enable, 1);
+  EXPECT_EQ(f.cm->cdef_info.nb_cdef_strengths, 2);
+  EXPECT_GT(f.cm->cdef_info.cdef_strengths[0], 0);
+  EXPECT_EQ(f.cm->cdef_info.cdef_strengths[1], 0);
+  EXPECT_EQ(f.cm->cdef_info.cdef_uv_strengths[1], CDEF_SEC_STRENGTHS);
+  EXPECT_EQ(f.FilterBlockMi(0, 0)->cdef_strength, 0);
+  EXPECT_EQ(f.FilterBlockMi(0, 1)->cdef_strength, 0);
+  EXPECT_EQ(f.FilterBlockMi(1, 0)->cdef_strength, 1);
+  EXPECT_EQ(f.FilterBlockMi(1, 1)->cdef_strength, 1);
+
+  // Sub-block 4x4 NEWMV at odd position inside (1,0) activates (1,0).
+  f.ResetAllBlocks(BLOCK_4X4, PickCdefTestFixture::kInterRefFrame, GLOBALMV,
+                   /*skip=*/0, BRU_ACTIVE_SB);
+  const int odd_idx = (MI_SIZE_64X64 + 15) * PickCdefTestFixture::kMiCols + 15;
+  f.mi_storage[odd_idx].mode = NEWMV;
+  f.RunPickFromQ(/*is_screen_content=*/false);
+  EXPECT_EQ(f.cm->cdef_info.nb_cdef_strengths, 2);
+  EXPECT_EQ(f.FilterBlockMi(1, 0)->cdef_strength, 0);
+  EXPECT_EQ(f.FilterBlockMi(0, 0)->cdef_strength, 1);
+
+  // All active collapses to nb_cdef_strengths == 1.
+  f.ResetAllBlocks(BLOCK_64X64, PickCdefTestFixture::kInterRefFrame, NEWMV,
+                   /*skip=*/0, BRU_ACTIVE_SB);
+  f.RunPickFromQ(/*is_screen_content=*/false);
+  EXPECT_EQ(f.cm->cdef_info.cdef_frame_enable, 1);
+  EXPECT_EQ(f.cm->cdef_info.nb_cdef_strengths, 1);
+  EXPECT_EQ(f.FilterBlockMi(0, 0)->cdef_strength, 0);
+
+  // No active filter blocks collapses to nb=1 with inactive UV strength
+  // (0|1,0).
+  f.ResetAllBlocks(BLOCK_64X64, PickCdefTestFixture::kInterRefFrame, GLOBALMV,
+                   /*skip=*/0, BRU_ACTIVE_SB);
+  f.RunPickFromQ(/*is_screen_content=*/false);
+  EXPECT_EQ(f.cm->cdef_info.cdef_frame_enable, 1);
+  EXPECT_EQ(f.cm->cdef_info.nb_cdef_strengths, 1);
+  EXPECT_EQ(f.cm->cdef_info.cdef_strengths[0], 0);
+  EXPECT_EQ(f.cm->cdef_info.cdef_uv_strengths[0], CDEF_SEC_STRENGTHS);
+  EXPECT_EQ(f.FilterBlockMi(0, 0)->cdef_strength, 0);
+
+  // Monochrome with no active filter blocks disables CDEF for the frame.
+  f.cm->seq_params.monochrome = 1;
+  f.RunPickFromQ(/*is_screen_content=*/false);
+  EXPECT_EQ(f.cm->cdef_info.cdef_frame_enable, 0);
+  EXPECT_EQ(f.cm->cdef_info.nb_cdef_strengths, 1);
+  EXPECT_EQ(f.cm->cdef_info.cdef_strengths[0], 0);
+  EXPECT_EQ(f.cm->cdef_info.cdef_uv_strengths[0], 0);
+  EXPECT_EQ(f.FilterBlockMi(0, 0)->cdef_strength, -1);
+  f.cm->seq_params.monochrome = 0;
+
+  // All-skip camera inter frame disables CDEF instead of keeping inactive UV.
+  f.cm->seq_params.enable_cdef_on_skip_txfm = CDEF_ON_SKIP_TXFM_DISABLED;
+  f.ResetAllBlocks(BLOCK_64X64, PickCdefTestFixture::kInterRefFrame, GLOBALMV,
+                   /*skip=*/1, BRU_ACTIVE_SB);
+  f.RunPickFromQ(/*is_screen_content=*/false);
+  EXPECT_EQ(f.cm->cdef_info.cdef_frame_enable, 0);
+  EXPECT_EQ(f.cm->cdef_info.nb_cdef_strengths, 1);
+  EXPECT_EQ(f.cm->cdef_info.cdef_strengths[0], 0);
+  EXPECT_EQ(f.cm->cdef_info.cdef_uv_strengths[0], 0);
+  EXPECT_EQ(f.FilterBlockMi(0, 0)->cdef_strength, -1);
+
+  // All BRU-inactive camera inter frame also disables CDEF cleanly.
+  f.cm->bru.enabled = 1;
+  f.ResetAllBlocks(BLOCK_64X64, PickCdefTestFixture::kInterRefFrame, NEWMV,
+                   /*skip=*/0, BRU_INACTIVE_SB);
+  f.RunPickFromQ(/*is_screen_content=*/false);
+  EXPECT_EQ(f.cm->cdef_info.cdef_frame_enable, 0);
+  EXPECT_EQ(f.cm->cdef_info.nb_cdef_strengths, 1);
+  EXPECT_EQ(f.cm->cdef_info.cdef_strengths[0], 0);
+  EXPECT_EQ(f.cm->cdef_info.cdef_uv_strengths[0], 0);
+  EXPECT_EQ(f.FilterBlockMi(0, 0)->cdef_strength, -1);
+  f.cm->bru.enabled = 0;
+
+  // A 128x128 coding block shares one MB_MODE_INFO across all 4 filter blocks.
+  MB_MODE_INFO shared_mi;
+  memset(&shared_mi, 0, sizeof(shared_mi));
+  shared_mi.sb_type[PLANE_TYPE_Y] = BLOCK_128X128;
+  shared_mi.ref_frame[0] = PickCdefTestFixture::kInterRefFrame;
+  shared_mi.ref_frame[1] = NONE_FRAME;
+  shared_mi.mode = NEWMV;
+  shared_mi.skip_txfm[PLANE_TYPE_Y] = 0;
+  shared_mi.sb_active_mode = BRU_ACTIVE_SB;
+  std::fill(f.mi_grid.begin(), f.mi_grid.end(), &shared_mi);
+  f.RunPickFromQ(/*is_screen_content=*/false);
+  EXPECT_EQ(f.cm->cdef_info.cdef_frame_enable, 1);
+  EXPECT_EQ(f.cm->cdef_info.nb_cdef_strengths, 1);
+  EXPECT_EQ(shared_mi.cdef_strength, 0);
+}
+
+TEST(PickCdefFromQpTest, ScreenBruAndSkipTxfmHandling) {
+  PickCdefTestFixture f;
+  f.cm->current_frame.frame_type = INTER_FRAME;
+  f.cm->quant_params.base_qindex = 120;
+  f.cm->bru.enabled = 1;
+  f.cm->seq_params.enable_cdef_on_skip_txfm = CDEF_ON_SKIP_TXFM_DISABLED;
+
+  // Screen keeps nb=1 even with GLOBALMV, skips BRU-inactive and all-skip SBs.
+  f.ResetAllBlocks(BLOCK_64X64, PickCdefTestFixture::kInterRefFrame, GLOBALMV,
+                   /*skip=*/0, BRU_ACTIVE_SB);
+  f.SetFilterBlock(0, 1, BLOCK_64X64, PickCdefTestFixture::kInterRefFrame,
+                   GLOBALMV, /*skip=*/0, BRU_INACTIVE_SB);
+  f.SetFilterBlock(1, 0, BLOCK_64X64, PickCdefTestFixture::kInterRefFrame,
+                   GLOBALMV, /*skip=*/1, BRU_ACTIVE_SB);
+  f.RunPickFromQ(/*is_screen_content=*/true);
+  EXPECT_EQ(f.cm->cdef_info.cdef_frame_enable, 1);
+  EXPECT_EQ(f.cm->cdef_info.nb_cdef_strengths, 1);
+  EXPECT_EQ(f.FilterBlockMi(0, 0)->cdef_strength, 0);
+  EXPECT_EQ(f.FilterBlockMi(0, 1)->cdef_strength, -1);
+  EXPECT_EQ(f.FilterBlockMi(1, 0)->cdef_strength, -1);
+  EXPECT_EQ(f.FilterBlockMi(1, 1)->cdef_strength, 0);
+
+  // All filter blocks BRU-inactive disables CDEF for the frame.
+  f.ResetAllBlocks(BLOCK_64X64, PickCdefTestFixture::kInterRefFrame, GLOBALMV,
+                   /*skip=*/0, BRU_INACTIVE_SB);
+  f.RunPickFromQ(/*is_screen_content=*/true);
+  EXPECT_EQ(f.cm->cdef_info.cdef_frame_enable, 0);
+  EXPECT_EQ(f.cm->cdef_info.cdef_strengths[0], 0);
+  EXPECT_EQ(f.cm->cdef_info.cdef_uv_strengths[0], 0);
+
+  // Low-Q screen content disables CDEF to preserve sharp text/UI detail.
+  f.ResetAllBlocks(BLOCK_64X64, PickCdefTestFixture::kInterRefFrame, GLOBALMV,
+                   /*skip=*/0, BRU_ACTIVE_SB);
+  f.cm->quant_params.base_qindex = 69;
+  f.RunPickFromQ(/*is_screen_content=*/true);
+  EXPECT_EQ(f.cm->cdef_info.cdef_frame_enable, 0);
+  EXPECT_EQ(f.cm->cdef_info.cdef_strengths[0], 0);
+  EXPECT_EQ(f.cm->cdef_info.cdef_uv_strengths[0], 0);
+}
+
+#endif  // CONFIG_AV2_ENCODER
 }  // namespace
