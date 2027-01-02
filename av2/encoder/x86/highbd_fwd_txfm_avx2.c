@@ -106,11 +106,41 @@ void fwd_stxfm_avx2(tran_low_t *src, tran_low_t *dst,
   const __m128i max_value = _mm_set1_epi32((1 << (7 + bd)) - 1);
   const __m128i min_value = _mm_set1_epi32(-(1 << (7 + bd)));
 
+  const __m256i i16_bias = _mm256_set1_epi32(0x8000);
+  const __m256i i16_hi_mask = _mm256_set1_epi32((int)0xFFFF0000u);
+
   if (size == 0) {
     // 4x4 IST: reduced_width = 16 (2 YMM), reduced_height = 8 (2 x 4 rows).
-    const int32_t *kernel = ist_4x4_kernel_int32[mode][stx_idx][0];
     const __m256i s0 = _mm256_loadu_si256((const __m256i *)(src + 0));
     const __m256i s1 = _mm256_loadu_si256((const __m256i *)(src + 8));
+    // Bit-exact int16 fast path: valid iff every src[i] is in [-32768, 32767].
+    const __m256i oor = _mm256_or_si256(_mm256_add_epi32(s0, i16_bias),
+                                        _mm256_add_epi32(s1, i16_bias));
+    if (_mm256_testz_si256(oor, i16_hi_mask)) {
+      const int16_t *kernel = av2_ist_4x4_kernel_int16[mode][stx_idx][0];
+      const __m256i p0 =
+          _mm256_permute4x64_epi64(_mm256_packs_epi32(s0, s1), 0xD8);
+      for (int j = 0; j < IST_4x4_HEIGHT; j += 4, kernel += 4 * IST_4x4_WIDTH) {
+        const __m256i r0 = _mm256_madd_epi16(
+            _mm256_loadu_si256((const __m256i *)(kernel + 0 * IST_4x4_WIDTH)),
+            p0);
+        const __m256i r1 = _mm256_madd_epi16(
+            _mm256_loadu_si256((const __m256i *)(kernel + 1 * IST_4x4_WIDTH)),
+            p0);
+        const __m256i r2 = _mm256_madd_epi16(
+            _mm256_loadu_si256((const __m256i *)(kernel + 2 * IST_4x4_WIDTH)),
+            p0);
+        const __m256i r3 = _mm256_madd_epi16(
+            _mm256_loadu_si256((const __m256i *)(kernel + 3 * IST_4x4_WIDTH)),
+            p0);
+        __m128i sum = hsum4_epi32_avx2(r0, r1, r2, r3);
+        sum = round_power_of_two_signed_sse2(sum, shift);
+        sum = _mm_min_epi32(_mm_max_epi32(sum, min_value), max_value);
+        _mm_storeu_si128((__m128i *)(dst + j), sum);
+      }
+      return;
+    }
+    const int32_t *kernel = ist_4x4_kernel_int32[mode][stx_idx][0];
     for (int j = 0; j < IST_4x4_HEIGHT; j += 4, kernel += 4 * IST_4x4_WIDTH) {
       const int32_t *k0 = kernel;
       const int32_t *k1 = kernel + IST_4x4_WIDTH;
@@ -140,7 +170,6 @@ void fwd_stxfm_avx2(tran_low_t *src, tran_low_t *dst,
   } else {
     // 8x8 IST: reduced_width = 48 (6 YMM), reduced_height = 20 or 32 (mult of
     // 4).
-    const int32_t *kernel = ist_8x8_kernel_int32[mode][stx_idx][0];
     const int reduced_height =
         (size == 1) ? IST_8x8_HEIGHT_RED
                     : ((size == 3) ? IST_ADST_NZ_CNT : IST_8x8_HEIGHT);
@@ -151,6 +180,73 @@ void fwd_stxfm_avx2(tran_low_t *src, tran_low_t *dst,
     const __m256i s3 = _mm256_loadu_si256((const __m256i *)(src + 24));
     const __m256i s4 = _mm256_loadu_si256((const __m256i *)(src + 32));
     const __m256i s5 = _mm256_loadu_si256((const __m256i *)(src + 40));
+    // Bit-exact int16 fast path: valid iff every src[i] is in [-32768, 32767].
+    // Kernel entries have |k| <= 128, so pairwise products sum to at most
+    // 2 * 128 * 32768 = 8.4M << INT32_MAX (no overflow in madd_epi16).
+    __m256i oor =
+        _mm256_or_si256(_mm256_or_si256(_mm256_add_epi32(s0, i16_bias),
+                                        _mm256_add_epi32(s1, i16_bias)),
+                        _mm256_or_si256(_mm256_add_epi32(s2, i16_bias),
+                                        _mm256_add_epi32(s3, i16_bias)));
+    oor = _mm256_or_si256(oor, _mm256_or_si256(_mm256_add_epi32(s4, i16_bias),
+                                               _mm256_add_epi32(s5, i16_bias)));
+    if (_mm256_testz_si256(oor, i16_hi_mask)) {
+      const int16_t *kernel = av2_ist_8x8_kernel_int16[mode][stx_idx][0];
+      const __m256i p0 =
+          _mm256_permute4x64_epi64(_mm256_packs_epi32(s0, s1), 0xD8);
+      const __m256i p1 =
+          _mm256_permute4x64_epi64(_mm256_packs_epi32(s2, s3), 0xD8);
+      const __m256i p2 =
+          _mm256_permute4x64_epi64(_mm256_packs_epi32(s4, s5), 0xD8);
+      for (int j = 0; j < reduced_height; j += 4, kernel += 4 * IST_8x8_WIDTH) {
+        const int16_t *k0 = kernel;
+        const int16_t *k1 = kernel + IST_8x8_WIDTH;
+        const int16_t *k2 = kernel + 2 * IST_8x8_WIDTH;
+        const int16_t *k3 = kernel + 3 * IST_8x8_WIDTH;
+
+        __m256i r0 = _mm256_madd_epi16(
+            _mm256_loadu_si256((const __m256i *)(k0 + 0)), p0);
+        __m256i r1 = _mm256_madd_epi16(
+            _mm256_loadu_si256((const __m256i *)(k1 + 0)), p0);
+        __m256i r2 = _mm256_madd_epi16(
+            _mm256_loadu_si256((const __m256i *)(k2 + 0)), p0);
+        __m256i r3 = _mm256_madd_epi16(
+            _mm256_loadu_si256((const __m256i *)(k3 + 0)), p0);
+
+        r0 = _mm256_add_epi32(
+            r0, _mm256_madd_epi16(
+                    _mm256_loadu_si256((const __m256i *)(k0 + 16)), p1));
+        r1 = _mm256_add_epi32(
+            r1, _mm256_madd_epi16(
+                    _mm256_loadu_si256((const __m256i *)(k1 + 16)), p1));
+        r2 = _mm256_add_epi32(
+            r2, _mm256_madd_epi16(
+                    _mm256_loadu_si256((const __m256i *)(k2 + 16)), p1));
+        r3 = _mm256_add_epi32(
+            r3, _mm256_madd_epi16(
+                    _mm256_loadu_si256((const __m256i *)(k3 + 16)), p1));
+
+        r0 = _mm256_add_epi32(
+            r0, _mm256_madd_epi16(
+                    _mm256_loadu_si256((const __m256i *)(k0 + 32)), p2));
+        r1 = _mm256_add_epi32(
+            r1, _mm256_madd_epi16(
+                    _mm256_loadu_si256((const __m256i *)(k1 + 32)), p2));
+        r2 = _mm256_add_epi32(
+            r2, _mm256_madd_epi16(
+                    _mm256_loadu_si256((const __m256i *)(k2 + 32)), p2));
+        r3 = _mm256_add_epi32(
+            r3, _mm256_madd_epi16(
+                    _mm256_loadu_si256((const __m256i *)(k3 + 32)), p2));
+
+        __m128i sum = hsum4_epi32_avx2(r0, r1, r2, r3);
+        sum = round_power_of_two_signed_sse2(sum, shift);
+        sum = _mm_min_epi32(_mm_max_epi32(sum, min_value), max_value);
+        _mm_storeu_si128((__m128i *)(dst + j), sum);
+      }
+      return;
+    }
+    const int32_t *kernel = ist_8x8_kernel_int32[mode][stx_idx][0];
     for (int j = 0; j < reduced_height; j += 4, kernel += 4 * IST_8x8_WIDTH) {
       const int32_t *k0 = kernel;
       const int32_t *k1 = kernel + IST_8x8_WIDTH;

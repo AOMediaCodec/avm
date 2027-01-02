@@ -684,8 +684,11 @@ void inv_txfm_c(const tran_low_t *input, uint16_t *dest, int stride,
     }
   }
 
+  const int sb_size = (width >= 8 && height >= 8) ? 8 : 4;
+  const int nz_rows =
+      txfm_param->sec_tx_type ? AVMMIN(height, sb_size) : height;
   int skipWidth = width > 32 ? width - 32 : 0;
-  int skipHeight = height > 32 ? height - 32 : 0;
+  int skipHeight = height > 32 ? height - 32 : (height - nz_rows);
 
   int block[MAX_TX_SQUARE];
   int tmp[MAX_TX_SQUARE];
@@ -694,23 +697,25 @@ void inv_txfm_c(const tran_low_t *input, uint16_t *dest, int stride,
   const int log2height = tx_size_high_log2[tx_size];
   const int sqrt2 = ((log2width + log2height) & 1) ? 1 : 0;
 
-  // This assert is required to silence the static analyzer warnings.
-  assert(width * height > 0);
+  // These asserts are required to silence the static analyzer warnings.
+  assert(width > 0 && width <= 32 && height > 0 && nz_rows > 0);
 
+  const int n_in = AVMMIN(1024, width * nz_rows);
+  assert(n_in > 0);
   if (sqrt2) {
-    for (int i = 0; i < AVMMIN(1024, width * height); i++) {
+    for (int i = 0; i < n_in; i++) {
       tmp[i] = round_shift((int64_t)input[i] * NewInvSqrt2, NewSqrt2Bits);
     }
   } else {
-    memcpy(tmp, input, AVMMIN(1024, width * height) * sizeof(tran_low_t));
+    memcpy(tmp, input, n_in * sizeof(tran_low_t));
   }
 
-  memcpy(block, tmp, AVMMIN(1024, width * height) * sizeof(*tmp));
+  memcpy(block, tmp, n_in * sizeof(*tmp));
 
-  clamp_buf(block, AVMMIN(1024, width * height), txfm_param->bd + 8);
+  clamp_buf(block, n_in, txfm_param->bd + 8);
 
   if (skipWidth) {
-    for (int y = 0; y < height; y++) {
+    for (int y = 0; y < nz_rows; y++) {
       memcpy(block + y * width, tmp + y * 32, 32 * sizeof(*tmp));
     }
   }
@@ -723,6 +728,12 @@ void inv_txfm_c(const tran_low_t *input, uint16_t *dest, int stride,
 
   inv_transform_1d_c(block, tmp, shift_1st, height, skipHeight, skipWidth,
                      rng_min, rng_max, tx_type_row, tx_wide_index);
+
+  if (skipHeight > 0) {
+    for (int k = 0; k < width; ++k) {
+      memset(tmp + k * height + nz_rows, 0, (size_t)skipHeight * sizeof(*tmp));
+    }
+  }
 
   inv_transform_1d_c(tmp, block, shift_2nd, width, 0, skipHeight, col_rng_min,
                      col_rng_max, tx_type_col, tx_high_index);
@@ -1158,7 +1169,11 @@ static void inv_stxfm_to_buf(const tran_low_t *in_coeff, tran_low_t *out_coeff,
                                       : stx_scan_orders_8x8[log2width - 2];
     }
     inv_stxfm(buf0, buf1, mode_t, stx_type - 1, st_size_class, txfm_param->bd);
-    memset(out_coeff, 0, (size_t)width * height * sizeof(tran_low_t));
+    // All inv_txfm backends only read the top nz_rows = min(height, sb_size)
+    // rows when sec_tx_type != 0; zero the full buffer only for in-place calls.
+    const int clear_rows =
+        (out_coeff == in_coeff) ? height : AVMMIN(height, sb_size);
+    memset(out_coeff, 0, (size_t)width * clear_rows * sizeof(tran_low_t));
     // coeff8x8_mapping holds only the distinct orderings; coeff8x8_mapping_idx
     // selects the one this (set, stx_type) pair uses.
     if (sb_size == 8) {

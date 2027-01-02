@@ -46,7 +46,15 @@ extern "C" {
 typedef struct {
   uint64_t key;     // hash of the residual and all state that picks the winner
   uint16_t winner;  // full tx_type: primary | secondary | secondary set
-  uint32_t tag;     // scope + 1; 0 means never written, stale = recycled
+  uint16_t eob;     // winning eob (used by speed-0 full-result cache)
+  uint8_t txb_ctx;  // winning txb_entropy_ctx
+  uint8_t skip_trellis;  // winning post-SATD skip_trellis flag
+  uint8_t has_full;      // 1 if full RD stats are populated
+  uint8_t pad_;
+  uint32_t tag;  // scope + 1; 0 means never written, stale = recycled
+  int32_t rate;  // winning best_rd_stats.rate
+  int64_t dist;  // winning best_rd_stats.dist
+  int64_t sse;   // winning best_rd_stats.sse
 } TxCacheEntry;
 
 /*! Transform search result cache. Entries are scoped to the scope they were
@@ -56,6 +64,9 @@ typedef struct {
   TxCacheEntry entries[TX_CACHE_SIZE];
   uint32_t scope;  // current scope; bumped by av2_tx_cache_new_scope()
 } TxCache;
+
+/*! Folds an extra 64-bit state word into hash \c h using FNV-1a mixing. */
+uint64_t av2_tx_cache_fold(uint64_t h, uint64_t v);
 
 /*! Folds the remaining state that can flip which candidate wins into the seed
  *  \c h and returns the final, never-zero cache key. \c is_dry_pass keeps the
@@ -76,6 +87,18 @@ int av2_tx_cache_lookup(const TxCache *cache, uint64_t key);
 
 /*! Stores \c winner as the result for \c key in the current scope. */
 void av2_tx_cache_store(TxCache *cache, uint64_t key, uint16_t winner);
+
+/*! Returns a pointer to the cached entry for \c key in the current scope, or
+ *  NULL on a miss.
+ */
+const TxCacheEntry *av2_tx_cache_lookup_entry(const TxCache *cache,
+                                              uint64_t key);
+
+/*! Stores \c winner and full RD stats for \c key in the current scope. */
+void av2_tx_cache_store_full(TxCache *cache, uint64_t key, uint16_t winner,
+                             int32_t rate, int64_t dist, int64_t sse,
+                             uint16_t eob, uint8_t txb_ctx,
+                             uint8_t skip_trellis);
 
 #ifdef __cplusplus
 }  // extern "C"

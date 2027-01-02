@@ -1620,6 +1620,13 @@ typedef struct LOOP_FILTER_SPEED_FEATURES {
   // with all RUs, bypassing percentage subsets and qsort.
   int wienerns_fast_frame_filter_opt;
 
+  // If set, improve WIENER_NONSEP frame-level and switchable restoration
+  // search: count exact uncompressed header bits for frame-level filters,
+  // always evaluate frame-level filter candidates in RESTORE_SWITCHABLE (and
+  // single-RU WIENER_NONSEP), and run a switchable-aware luma frame-filter
+  // pass competing directly against min(NONE, PC_WIENER).
+  int wienerns_switchable_opt;
+
   // If set, the number of classes of the WIENER_NONSEP frame-level filters is
   // picked by evaluating every class-count candidate in the statistics domain
   // (distortion from the accumulated A, b and the filter taps) instead of

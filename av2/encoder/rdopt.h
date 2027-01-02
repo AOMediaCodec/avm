@@ -181,7 +181,6 @@ static INLINE int prune_ref_by_selective_ref_frame(
   const AV2_COMMON *const cm = &cpi->common;
   const SPEED_FEATURES *const sf = &cpi->sf;
 
-  if (!sf->inter_sf.selective_ref_frame) return 0;
   assert(ref_frame[0] != NONE_FRAME);
   if (ref_frame[0] == INTRA_FRAME) return 0;
 
@@ -191,6 +190,8 @@ static INLINE int prune_ref_by_selective_ref_frame(
   RefCntBuffer *ref1_buf = get_ref_frame_buf(cm, ref_frame[1]);
   if (ref1_buf)
     if (ref1_buf->is_restricted) return 1;
+
+  if (!sf->inter_sf.selective_ref_frame) return 0;
 
   const int comp_pred = is_inter_ref_frame(ref_frame[1]);
 

@@ -43,6 +43,11 @@
 // Search level 2 - search only the best drl candidate for the current RU
 #define MERGE_DRL_SEARCH_LEVEL 1
 
+static int64_t count_frame_filter_hdr_bits_exact(
+    int plane, const WienerNonsepInfo *filter, const WienerNonsepInfoBank *bank,
+    const WienernsFilterParameters *nsfilter_params, int wiener_class_id,
+    int nopcw, int include_match_idx);
+
 // Number of elements needed in the temporary buffer for
 // compute_wienerns_filter* functions.
 #define WIENERNS_A_SIZE (WIENERNS_TAPS_MAX * WIENERNS_TAPS_MAX)
@@ -97,6 +102,16 @@ typedef struct {
   int plane_width;
   int plane_height;
   RestUnitSearchInfo *rusi;
+  RestUnitSearchInfo *rusi_bak;
+
+  // Switchable-aware frame-level filter search state.
+  WienerNonsepInfo sw_frame_filters;
+  WienerNonsepInfoBank sw_frame_filter_bank;
+  double sw_frame_filter_cost;
+  int sw_best_num_filter_classes;
+  uint8_t sw_temporal_pred_flag;
+  int8_t sw_rst_ref_pic_idx;
+  int sw_frame_filters_valid;
 
   // Speed features
   const LOOP_FILTER_SPEED_FEATURES *lpf_sf;
@@ -796,9 +811,18 @@ static int eval_wienerns_candidate(
   }
   const int c_id_for_bits =
       wiener_class_id == ALL_WIENERNS_CLASSES ? ALL_WIENERNS_CLASSES : c_id;
-  const int64_t bits = count_wienerns_bits_set(
-      rsc->plane, &x->mode_costs, &rui->wienerns_info, *st->cur_bank_ptr,
-      nsfilter_params, c_id_for_bits);
+  int64_t bits;
+  if (rsc->frame_filters_on && rsc->lpf_sf->wienerns_switchable_opt) {
+    const int nopcw =
+        disable_pcwiener_filters_in_framefilters(&rsc->cm->seq_params);
+    bits = count_frame_filter_hdr_bits_exact(rsc->plane, &rui->wienerns_info,
+                                             *st->cur_bank_ptr, nsfilter_params,
+                                             c_id_for_bits, nopcw, 1);
+  } else {
+    bits = count_wienerns_bits_set(rsc->plane, &x->mode_costs,
+                                   &rui->wienerns_info, *st->cur_bank_ptr,
+                                   nsfilter_params, c_id_for_bits);
+  }
   const double cost = RDCOST_DBL_WITH_NATIVE_BD_DIST(
       x->rdmult, bits >> 4, err, rsc->cm->seq_params.bit_depth);
   if (cost >= *st->best_cost) return 0;
@@ -865,9 +889,18 @@ static int64_t finer_tile_search_wienerns(
   // wiener_class_id only since that is the filter we are changing. Should be OK
   // since bits for classes outside wiener_class_id are not needed for decisions
   // in this fn.
-  int64_t best_bits =
-      count_wienerns_bits_set(rsc->plane, &x->mode_costs, &rui->wienerns_info,
-                              cur_bank_ptr, nsfilter_params, wiener_class_id);
+  int64_t best_bits;
+  if (rsc->frame_filters_on && rsc->lpf_sf->wienerns_switchable_opt) {
+    const int nopcw =
+        disable_pcwiener_filters_in_framefilters(&rsc->cm->seq_params);
+    best_bits = count_frame_filter_hdr_bits_exact(
+        rsc->plane, &rui->wienerns_info, cur_bank_ptr, nsfilter_params,
+        wiener_class_id, nopcw, 1);
+  } else {
+    best_bits =
+        count_wienerns_bits_set(rsc->plane, &x->mode_costs, &rui->wienerns_info,
+                                cur_bank_ptr, nsfilter_params, wiener_class_id);
+  }
   double best_cost = RDCOST_DBL_WITH_NATIVE_BD_DIST(
       x->rdmult, best_bits >> 4, best_err, rsc->cm->seq_params.bit_depth);
 
@@ -1188,14 +1221,18 @@ static BestMatchResults find_best_match_for_class(
     av2_upd_to_wienerns_bank(bank, bank_ref, &tmp_filter, class_id);
     bank->bank_size_for_class[class_id] = 1;
     const int64_t score =
-        count_wienerns_bits_set(rsc->plane, &rsc->x->mode_costs, filter, bank,
-                                nsfilter_params, class_id);
+        rsc->lpf_sf->wienerns_switchable_opt
+            ? count_frame_filter_hdr_bits_exact(
+                  rsc->plane, filter, bank, nsfilter_params, class_id, nopcw, 1)
+            : count_wienerns_bits_set(rsc->plane, &rsc->x->mode_costs, filter,
+                                      bank, nsfilter_params, class_id);
     if (score < best_scr) {
       best_scr = score;
       best_filter_index = filter_index;
     }
   }
   assert(best_filter_index != ILLEGAL_MATCH);
+  filter->match_indices[class_id] = best_filter_index;
   best_match_results.use_one_match_index = best_filter_index;
 #ifndef NDEBUG
   best_match_results.use_one_taps_score = best_scr;
@@ -1246,8 +1283,11 @@ static void find_best_match_for_filter(const RestSearchCtxt *rsc,
     tmp_bank.bank_size_for_class[c_id] = 1;
 #ifndef NDEBUG
     const int64_t taps_score =
-        count_wienerns_bits_set(rsc->plane, &rsc->x->mode_costs, filter,
-                                &tmp_bank, nsfilter_params, c_id);
+        rsc->lpf_sf->wienerns_switchable_opt
+            ? count_frame_filter_hdr_bits_exact(rsc->plane, filter, &tmp_bank,
+                                                nsfilter_params, c_id, nopcw, 1)
+            : count_wienerns_bits_set(rsc->plane, &rsc->x->mode_costs, filter,
+                                      &tmp_bank, nsfilter_params, c_id);
     assert(taps_score == best_match_results[c_id].use_one_taps_score);
 #endif  // NDEBUG
   }
@@ -2829,8 +2869,12 @@ static int64_t count_switchable_bits(int rest_type, RestSearchCtxt *rsc,
                                                : &rsc->wienerns_bank;
 
   if (rest_type > RESTORE_NONE) {
-    if (rusi->best_rtype[rest_type - 1] == RESTORE_NONE)
-      rest_type = RESTORE_NONE;
+    if (rsc->lpf_sf->wienerns_switchable_opt) {
+      if (rusi->sse[rest_type] == INT64_MAX) rest_type = RESTORE_NONE;
+    } else {
+      if (rusi->best_rtype[rest_type - 1] == RESTORE_NONE)
+        rest_type = RESTORE_NONE;
+    }
   }
   int64_t coeff_bits = 0;
   switch (rest_type) {
@@ -2920,7 +2964,11 @@ static void search_switchable_visitor(const RestorationTileLimits *limits,
     // In either case the best_rtype will be set as RESTORE_NONE. These
     // should be skipped from the test below.
     if (r > RESTORE_NONE) {
-      if (rusi->best_rtype[r - 1] == RESTORE_NONE) continue;
+      if (rsc->lpf_sf->wienerns_switchable_opt) {
+        if (rusi->sse[r] == INT64_MAX) continue;
+      } else {
+        if (rusi->best_rtype[r - 1] == RESTORE_NONE) continue;
+      }
     }
     if (rsc->cm->features.lr_tools_disable_mask[rsc->plane] & (1 << r))
       continue;
@@ -2985,6 +3033,12 @@ static void adjust_frame_rtype(RestorationInfo *rsi, int plane_ntiles,
     }
   }
   rsi->frame_restoration_type = ntools < 2 ? rused : RESTORE_SWITCHABLE;
+  if (rsi->frame_restoration_type != RESTORE_WIENER_NONSEP &&
+      rsi->frame_restoration_type != RESTORE_SWITCHABLE) {
+    rsi->frame_filters_on = 0;
+    rsi->temporal_pred_flag = 0;
+    rsi->rst_ref_pic_idx = -1;
+  }
 
   return;
 }
@@ -3516,6 +3570,105 @@ static void weighted_sum_all_stats(const RestSearchCtxt *rsc,
   }
 }
 
+static int count_match_index_bits_for_class(int plane, int num_classes,
+                                            int num_ref_frames,
+                                            const int *match_indices, int c_id,
+                                            int nopcw) {
+  assert(NUM_MATCH_GROUPS == 3);
+  int group_counts[NUM_MATCH_GROUPS];
+  set_group_counts(plane, num_classes, num_ref_frames, group_counts, nopcw);
+  int bits = 0;
+  int only;
+  const int pred_group =
+      predict_group(c_id, match_indices, group_counts, &only);
+  const int group = index_to_group(match_indices[c_id], group_counts);
+  if (!only) ++bits;
+  if (group != pred_group) {
+    const int other_group = 3 - (group + pred_group);
+    if (group_counts[other_group]) ++bits;
+  }
+  const int ref =
+      predict_within_group(group, c_id, match_indices, group_counts);
+  const int base = get_group_base(group, group_counts);
+  const int n = group == 0 ? c_id + 1 : group_counts[group];
+  if (n > 1) {
+    bits += avm_wb_count_primitive_refsubexpfin(n, 4, ref - base,
+                                                match_indices[c_id] - base);
+  }
+  return bits;
+}
+
+static int64_t count_frame_filter_hdr_bits_exact(
+    int plane, const WienerNonsepInfo *filter, const WienerNonsepInfoBank *bank,
+    const WienernsFilterParameters *nsfilter_params, int wiener_class_id,
+    int nopcw, int include_match_idx) {
+  int c_id_begin = 0;
+  int c_id_end = filter->num_classes;
+  if (wiener_class_id != ALL_WIENERNS_CLASSES) {
+    c_id_begin = wiener_class_id;
+    c_id_end = wiener_class_id + 1;
+  }
+  const int (*wienerns_coeffs)[WIENERNS_COEFCFG_LEN] = nsfilter_params->coeffs;
+  const int end_feat = nsfilter_params->ncoeffs;
+  int ncoeffs1 = 0, ncoeffs2 = 0;
+  config2ncoeffs(&nsfilter_params->nsfilter_config, &ncoeffs1, &ncoeffs2);
+  int total_raw_bits = 0;
+  for (int c_id = c_id_begin; c_id < c_id_end; ++c_id) {
+    if (include_match_idx) {
+      total_raw_bits += count_match_index_bits_for_class(
+          plane, filter->num_classes, filter->num_ref_filters,
+          filter->match_indices, c_id, nopcw);
+    }
+    const WienerNonsepInfo *ref_info =
+        av2_constref_from_wienerns_bank(bank, 0, c_id);
+    const int exact_match = check_wienerns_eq(filter, ref_info, end_feat, c_id);
+    total_raw_bits += 1;  // exact_match bit
+    if (exact_match) continue;
+    const int16_t *taps = const_nsfilter_taps(filter, c_id);
+    const int16_t *ref_taps = const_nsfilter_taps(ref_info, c_id);
+    int s;
+    for (s = 0; s < nsfilter_params->nsubsets - 1; ++s) {
+      int i;
+      for (i = 0; i < end_feat; ++i) {
+        if (nsfilter_params->subset_config[s][i] == 0 && taps[i] != 0) break;
+      }
+      if (i == end_feat) break;
+    }
+    assert(s < nsfilter_params->nsubsets);
+    total_raw_bits += AVMMIN(s + 1, nsfilter_params->nsubsets - 1);
+    int sym = 1;
+    if (!skip_sym_bit(nsfilter_params, s)) {
+      for (int i = 0; i < end_feat; ++i) {
+        if (!nsfilter_params->subset_config[s][i]) continue;
+        const int is_asym_coeff =
+            (i < nsfilter_params->nsfilter_config.asymmetric ||
+             (i >= ncoeffs1 &&
+              i - ncoeffs1 < nsfilter_params->nsfilter_config.asymmetric2));
+        if (!is_asym_coeff) continue;
+        if (taps[i + 1] != taps[i]) {
+          sym = 0;
+          break;
+        }
+        ++i;
+      }
+      total_raw_bits += 1;  // sym bit
+    }
+    for (int i = 0; i < end_feat; ++i) {
+      if (!nsfilter_params->subset_config[s][i]) continue;
+      const int is_asym_coeff =
+          (i < nsfilter_params->nsfilter_config.asymmetric ||
+           (i >= ncoeffs1 &&
+            i - ncoeffs1 < nsfilter_params->nsfilter_config.asymmetric2));
+      const int b = wienerns_coeffs[i][WIENERNS_BIT_ID];
+      const int minv = wienerns_coeffs[i][WIENERNS_MIN_ID];
+      total_raw_bits += avm_wb_count_primitive_refsubexpfin(
+          1 << b, b - 3, ref_taps[i] - minv, taps[i] - minv);
+      if (sym && is_asym_coeff) ++i;
+    }
+  }
+  return (int64_t)total_raw_bits * (1 << AV2_PROB_COST_SHIFT);
+}
+
 int count_match_indices_bits(int plane, int num_classes, int num_ref_frames,
                              const int *match_indices, int nopcw) {
   assert(NUM_MATCH_GROUPS == 3);
@@ -3550,17 +3703,22 @@ static double calculate_frame_filters_cost(const RestSearchCtxt *rsc,
                                            int64_t *filter_bits) {
   const WienernsFilterParameters *nsfilter_params = get_wienerns_parameters(
       rsc->cm->quant_params.base_qindex, rsc->plane != AVM_PLANE_Y);
-  int64_t bits =
-      count_wienerns_bits_set(rsc->plane, &rsc->x->mode_costs, filter, bank,
-                              nsfilter_params, ALL_WIENERNS_CLASSES);
   assert(filter->num_ref_filters == *rsc->cm->num_ref_filters);
   const int nopcw =
       disable_pcwiener_filters_in_framefilters(&rsc->cm->seq_params);
-
-  bits += count_match_indices_bits(rsc->plane, filter->num_classes,
-                                   filter->num_ref_filters,
-                                   filter->match_indices, nopcw) *
-          (1 << AV2_PROB_COST_SHIFT);
+  int64_t bits;
+  if (rsc->lpf_sf->wienerns_switchable_opt) {
+    bits = count_frame_filter_hdr_bits_exact(rsc->plane, filter, bank,
+                                             nsfilter_params,
+                                             ALL_WIENERNS_CLASSES, nopcw, 1);
+  } else {
+    bits = count_wienerns_bits_set(rsc->plane, &rsc->x->mode_costs, filter,
+                                   bank, nsfilter_params, ALL_WIENERNS_CLASSES);
+    bits += count_match_indices_bits(rsc->plane, filter->num_classes,
+                                     filter->num_ref_filters,
+                                     filter->match_indices, nopcw) *
+            (1 << AV2_PROB_COST_SHIFT);
+  }
 
   *filter_bits = bits;
   double cost = RDCOST_DBL_WITH_NATIVE_BD_DIST(rsc->x->rdmult, bits >> 4, 0,
@@ -3735,11 +3893,9 @@ static void compute_unit_errors_mt(const RestSearchCtxt *rsc,
 // Results are returned in the RdResults struct. RUs with on-mode are assigned
 // the weight RU_ON_WEIGHT, off-mode RU_OFF_WEIGHT. Useful in optimizing
 // frame-level filters in conjunction with on-off mode-decisions.
-static RdResults update_cost_and_weights_wienerns(RestSearchCtxt *rsc,
-                                                  RestorationUnitInfo *rui,
-                                                  double *work_cost_array,
-                                                  int fill_stat_distortion,
-                                                  int use_stat_distortion) {
+static RdResults update_cost_and_weights_wienerns(
+    RestSearchCtxt *rsc, RestorationUnitInfo *rui, double *work_cost_array,
+    int fill_stat_distortion, int use_stat_distortion, int switchable_mode) {
   const WienernsFilterParameters *nsfilter_params = get_wienerns_parameters(
       rsc->cm->quant_params.base_qindex, rsc->plane != AVM_PLANE_Y);
   const int num_feat = nsfilter_params->ncoeffs;
@@ -3748,9 +3904,25 @@ static RdResults update_cost_and_weights_wienerns(RestSearchCtxt *rsc,
   const int use_rate = 1;
 
   const int64_t bits_none =
-      use_rate ? rsc->x->mode_costs.wienerns_restore_cost[0] : 0;
+      use_rate
+          ? (switchable_mode ? get_switchable_restore_cost(
+                                   rsc->cm, rsc->x, rsc->plane, RESTORE_NONE)
+                             : rsc->x->mode_costs.wienerns_restore_cost[0])
+          : 0;
   const int64_t bits_wienerns =
-      use_rate ? rsc->x->mode_costs.wienerns_restore_cost[1] : 0;
+      use_rate ? (switchable_mode
+                      ? get_switchable_restore_cost(rsc->cm, rsc->x, rsc->plane,
+                                                    RESTORE_WIENER_NONSEP)
+                      : rsc->x->mode_costs.wienerns_restore_cost[1])
+               : 0;
+  const int64_t bits_pc_wiener =
+      (use_rate && switchable_mode)
+          ? get_switchable_restore_cost(rsc->cm, rsc->x, rsc->plane,
+                                        RESTORE_PC_WIENER)
+          : 0;
+  const int allow_pcw = switchable_mode && rsc->plane == AVM_PLANE_Y &&
+                        !(rsc->cm->features.lr_tools_disable_mask[AVM_PLANE_Y] &
+                          (1 << RESTORE_PC_WIENER));
 
   RdResults results = { 0 };
   // The statistics-based distortion does not filter the units.
@@ -3759,9 +3931,10 @@ static RdResults update_cost_and_weights_wienerns(RestSearchCtxt *rsc,
   VECTOR_FOR_EACH(rsc->wienerns_stats, unit_stats) {
     stat_slot++;
     RstUnitStats *unit_stats_ptr = (RstUnitStats *)(unit_stats.pointer);
+    const RestUnitSearchInfo *rusi = &rsc->rusi[unit_stats_ptr->ru_idx];
     int64_t distortion = INT64_MAX;
     int64_t distortion_none = 0;
-    if (!rsc->rusi[unit_stats_ptr->ru_idx].bru_unit_skipped) {
+    if (!rusi->bru_unit_skipped) {
       if (use_stat_distortion) {
         // Predict the filtered SSE from the statistics instead of filtering.
         const double scaled_distortion = get_scaled_filter_distortion(
@@ -3777,13 +3950,27 @@ static RdResults update_cost_and_weights_wienerns(RestSearchCtxt *rsc,
     const double cost_wienerns = RDCOST_DBL_WITH_NATIVE_BD_DIST(
         rsc->x->rdmult, bits_wienerns >> 4, distortion,
         rsc->cm->seq_params.bit_depth);
-    const double cost_none = RDCOST_DBL_WITH_NATIVE_BD_DIST(
+    double cost_other = RDCOST_DBL_WITH_NATIVE_BD_DIST(
         rsc->x->rdmult, bits_none >> 4, distortion_none,
         rsc->cm->seq_params.bit_depth);
+    int64_t dist_other = distortion_none;
+    int64_t bits_other = bits_none;
 
-    const double cost_diff = cost_wienerns - cost_none;
+    if (allow_pcw && !rusi->bru_unit_skipped &&
+        rusi->sse[RESTORE_PC_WIENER] != INT64_MAX) {
+      const double cost_pcw = RDCOST_DBL_WITH_NATIVE_BD_DIST(
+          rsc->x->rdmult, bits_pc_wiener >> 4, rusi->sse[RESTORE_PC_WIENER],
+          rsc->cm->seq_params.bit_depth);
+      if (cost_pcw < cost_other) {
+        cost_other = cost_pcw;
+        dist_other = rusi->sse[RESTORE_PC_WIENER];
+        bits_other = bits_pc_wiener;
+      }
+    }
+
+    const double cost_diff = cost_wienerns - cost_other;
     work_cost_array[stat_slot] = cost_diff;
-    const int condn = cost_wienerns < cost_none;
+    const int condn = !rusi->bru_unit_skipped && (cost_wienerns < cost_other);
 
     if (condn) {
       results.total_distortion += distortion;
@@ -3799,13 +3986,13 @@ static RdResults update_cost_and_weights_wienerns(RestSearchCtxt *rsc,
             ROUND_POWER_OF_TWO((int64_t)scaled_distortion, 2 * tap_shift);
       }
     } else {
-      results.total_distortion += distortion_none;
-      results.total_bits += bits_none;
-      results.total_cost += cost_none;
+      results.total_distortion += dist_other;
+      results.total_bits += bits_other;
+      results.total_cost += cost_other;
       unit_stats_ptr->weight = RU_OFF_WEIGHT;
 
       if (fill_stat_distortion) {
-        results.total_stat_distortion += distortion_none;
+        results.total_stat_distortion += dist_other;
       }
     }
     results.total_sse += distortion_none;
@@ -3816,7 +4003,8 @@ static RdResults update_cost_and_weights_wienerns(RestSearchCtxt *rsc,
 // Returns the cost of using frame-level filters directly obtained from
 // reference frames.
 static double obtain_temp_pred_frame_filters_cost(RestSearchCtxt *rsc,
-                                                  WienerNonsepInfo *filter) {
+                                                  WienerNonsepInfo *filter,
+                                                  int switchable_mode) {
   assert(rsc->temporal_pred_flag);
 
   const int work_array_dim = (int)rsc->wienerns_stats->size;
@@ -3827,8 +4015,8 @@ static double obtain_temp_pred_frame_filters_cost(RestSearchCtxt *rsc,
   rui.restoration_type = RESTORE_WIENER_NONSEP;
 
   rui.wienerns_info = *filter;
-  RdResults rd_results =
-      update_cost_and_weights_wienerns(rsc, &rui, work_cost_array, 0, 0);
+  RdResults rd_results = update_cost_and_weights_wienerns(
+      rsc, &rui, work_cost_array, 0, 0, switchable_mode);
 
   double cost = RDCOST_DBL_WITH_NATIVE_BD_DIST(
       rsc->x->rdmult, rd_results.total_bits >> 4, rd_results.total_distortion,
@@ -3846,7 +4034,7 @@ static double obtain_temp_pred_frame_filters_cost(RestSearchCtxt *rsc,
 // returned.
 static double optimize_frame_filters_for_target_classes(
     RestSearchCtxt *rsc, WienerNonsepInfo *filter, int *best_utilization,
-    double *best_cost_array, int use_stat_distortion) {
+    double *best_cost_array, int use_stat_distortion, int switchable_mode) {
   const WienernsFilterParameters *nsfilter_params = get_wienerns_parameters(
       rsc->cm->quant_params.base_qindex, rsc->plane != AVM_PLANE_Y);
   const int num_feat = nsfilter_params->ncoeffs;
@@ -3865,7 +4053,7 @@ static double optimize_frame_filters_for_target_classes(
     num_ru_perc_to_try = 0;
     max_iterations = 1;
   }
-  const int solve_iterations = 1;
+  const int solve_iterations = switchable_mode ? 3 : 1;
   double best_cost = DBL_MAX;
 
   RstUnitStats sum_stats;
@@ -3890,7 +4078,7 @@ static double optimize_frame_filters_for_target_classes(
       solve_filters_from_stats_wienerns(rsc, &sum_stats, &tmp_filter);
       rui.wienerns_info = tmp_filter;
       RdResults iter_rd_results = update_cost_and_weights_wienerns(
-          rsc, &rui, work_cost_array, 1, use_stat_distortion);
+          rsc, &rui, work_cost_array, 1, use_stat_distortion, switchable_mode);
       if (iter_rd_results.total_distortion == rd_results.total_distortion &&
           iter_rd_results.total_bits == rd_results.total_bits)
         break;
@@ -3902,7 +4090,10 @@ static double optimize_frame_filters_for_target_classes(
         rsc->cm->seq_params.bit_depth);
     initialize_bank_with_best_frame_filter_match(rsc, &tmp_filter, &bank, 1);
     int64_t filter_bits = 0;
-    cost += calculate_frame_filters_cost(rsc, &bank, &tmp_filter, &filter_bits);
+    if (rd_results.utilization > 0 || !switchable_mode) {
+      cost +=
+          calculate_frame_filters_cost(rsc, &bank, &tmp_filter, &filter_bits);
+    }
 
     if (cost < best_cost) {
       best_cost = cost;
@@ -3968,7 +4159,8 @@ static double optimize_frame_filters_for_target_classes(
 // that follows the filtering process, i.e., the actual final distortion after
 // rounding is used to guide the optimization.
 static double optimize_frame_filters_with_rounding(
-    RestSearchCtxt *rsc, WienerNonsepInfo *best_filter, double *cost_array) {
+    RestSearchCtxt *rsc, WienerNonsepInfo *best_filter, double *cost_array,
+    int switchable_mode) {
   const WienernsFilterParameters *nsfilter_params = get_wienerns_parameters(
       rsc->cm->quant_params.base_qindex, rsc->plane != AVM_PLANE_Y);
 
@@ -4008,16 +4200,18 @@ static double optimize_frame_filters_with_rounding(
   finer_tile_search_wienerns(rsc, NULL, &rsc->tile_rect, &rui, nsfilter_params,
                              1, &tmp_bank, ALL_WIENERNS_CLASSES);
   *best_filter = rui.wienerns_info;
-  RdResults rd_results =
-      update_cost_and_weights_wienerns(rsc, &rui, cost_array, 0, 0);
+  RdResults rd_results = update_cost_and_weights_wienerns(
+      rsc, &rui, cost_array, 0, 0, switchable_mode);
   initialize_bank_with_best_frame_filter_match(rsc, best_filter, &tmp_bank, 1);
   double cost = RDCOST_DBL_WITH_NATIVE_BD_DIST(
       rsc->x->rdmult, rd_results.total_bits >> 4, rd_results.total_distortion,
       rsc->cm->seq_params.bit_depth);
   int64_t filter_bits = 0;
-  const double filter_cost =
-      calculate_frame_filters_cost(rsc, &tmp_bank, best_filter, &filter_bits);
-  cost += filter_cost;
+  if (rd_results.utilization > 0 || !switchable_mode) {
+    const double filter_cost =
+        calculate_frame_filters_cost(rsc, &tmp_bank, best_filter, &filter_bits);
+    cost += filter_cost;
+  }
 
   return cost;
 }
@@ -4064,6 +4258,21 @@ static void find_optimal_num_classes_and_frame_filters(RestSearchCtxt *rsc) {
   int best_num_classes = -1;
   int num_stats_classes = rsc->num_stats_classes;
   rsc->temporal_pred_flag = 0;
+  rsc->sw_frame_filters_valid = 0;
+
+  int do_sw_ff_opt = rsc->lpf_sf->wienerns_switchable_opt &&
+                     rsc->plane == AVM_PLANE_Y && work_array_dim > 1 &&
+                     !(rsc->cm->features.lr_tools_disable_mask[AVM_PLANE_Y] &
+                       (1 << RESTORE_PC_WIENER));
+  double *sw_best_cost_array =
+      do_sw_ff_opt
+          ? (double *)avm_malloc(work_array_dim * sizeof(*sw_best_cost_array))
+          : NULL;
+  if (sw_best_cost_array == NULL) do_sw_ff_opt = 0;
+  WienerNonsepInfo sw_best_filter = { 0 };
+  double sw_best_cost = DBL_MAX;
+  int sw_best_utilization = 0;
+  int sw_best_num_classes = -1;
 
   // Optionally pick the class count in the statistics domain: all candidates
   // are evaluated without filtering the frame, then the stats are restored and
@@ -4097,7 +4306,7 @@ static void find_optimal_num_classes_and_frame_filters(RestSearchCtxt *rsc) {
         stat_filter.num_ref_filters = *rsc->cm->num_ref_filters;
         int stat_utilization = 0;
         const double stat_cost = optimize_frame_filters_for_target_classes(
-            rsc, &stat_filter, &stat_utilization, work_cost_array, 1);
+            rsc, &stat_filter, &stat_utilization, work_cost_array, 1, 0);
         if (stat_cost < stat_best_cost) {
           stat_best_cost = stat_cost;
           stat_best_num_classes = num_target_classes;
@@ -4127,27 +4336,49 @@ static void find_optimal_num_classes_and_frame_filters(RestSearchCtxt *rsc) {
     num_stats_classes = num_target_classes;
     // Candidates other than the statistics-domain winner are not evaluated,
     // but the stats still need to be collapsed all the way down to one class.
-    if (stat_best_num_classes != -1 &&
-        num_target_classes != stat_best_num_classes) {
-      continue;
-    }
-    tmp_filter.num_classes = num_target_classes;
-    tmp_filter.num_ref_filters = *rsc->cm->num_ref_filters;
-    int utilization = 0;
-    const double cost = optimize_frame_filters_for_target_classes(
-        rsc, &tmp_filter, &utilization, work_cost_array, 0);
-
-    if (cost < best_cost) {
-      best_cost = cost;
-      best_utilization = utilization;
-      best_num_classes = num_target_classes;
-      best_filter = tmp_filter;
-      for (int n = 0; n < work_array_dim; ++n) {
-        best_cost_array[n] = work_cost_array[n];
+    if (stat_best_num_classes == -1 ||
+        num_target_classes == stat_best_num_classes) {
+      if (rsc->lpf_sf->wienerns_switchable_opt) {
+        VECTOR_FOR_EACH(rsc->wienerns_stats, us) {
+          ((RstUnitStats *)us.pointer)->weight = RU_ON_WEIGHT;
+        }
       }
-      //      double *tmp_array = work_cost_array;
-      //      work_cost_array = best_cost_array;
-      //      best_cost_array = tmp_array;
+      tmp_filter.num_classes = num_target_classes;
+      tmp_filter.num_ref_filters = *rsc->cm->num_ref_filters;
+      int utilization = 0;
+      const double cost = optimize_frame_filters_for_target_classes(
+          rsc, &tmp_filter, &utilization, work_cost_array, 0, 0);
+
+      if (cost < best_cost) {
+        best_cost = cost;
+        best_utilization = utilization;
+        best_num_classes = num_target_classes;
+        best_filter = tmp_filter;
+        for (int n = 0; n < work_array_dim; ++n) {
+          best_cost_array[n] = work_cost_array[n];
+        }
+      }
+    }
+
+    if (do_sw_ff_opt) {
+      VECTOR_FOR_EACH(rsc->wienerns_stats, us) {
+        ((RstUnitStats *)us.pointer)->weight = RU_ON_WEIGHT;
+      }
+      WienerNonsepInfo sw_tmp_filter = { 0 };
+      sw_tmp_filter.num_classes = num_target_classes;
+      sw_tmp_filter.num_ref_filters = *rsc->cm->num_ref_filters;
+      int sw_util = 0;
+      const double sw_cost = optimize_frame_filters_for_target_classes(
+          rsc, &sw_tmp_filter, &sw_util, work_cost_array, 0, 1);
+      if (sw_cost < sw_best_cost) {
+        sw_best_cost = sw_cost;
+        sw_best_utilization = sw_util;
+        sw_best_num_classes = num_target_classes;
+        sw_best_filter = sw_tmp_filter;
+        for (int n = 0; n < work_array_dim; ++n) {
+          sw_best_cost_array[n] = work_cost_array[n];
+        }
+      }
     }
   }
 
@@ -4161,7 +4392,7 @@ static void find_optimal_num_classes_and_frame_filters(RestSearchCtxt *rsc) {
   if (!rsc->lpf_sf->skip_wienerns_frame_filter_rounding) {
     tmp_filter = best_filter;
     const double tmp_cost = optimize_frame_filters_with_rounding(
-        rsc, &best_filter, best_cost_array);
+        rsc, &best_filter, best_cost_array, 0);
     if (tmp_cost >= 0 && tmp_cost < best_cost) {
       best_cost = tmp_cost;
     } else {
@@ -4200,7 +4431,7 @@ static void find_optimal_num_classes_and_frame_filters(RestSearchCtxt *rsc) {
     tmp_filter = rsi.frame_filters;
     rsc->num_filter_classes = tmp_filter.num_classes;
 
-    double cost = obtain_temp_pred_frame_filters_cost(rsc, &tmp_filter);
+    double cost = obtain_temp_pred_frame_filters_cost(rsc, &tmp_filter, 0);
 
     // Reset this bank to account for bits that signal the frame level filters.
     initialize_bank_with_best_frame_filter_match(rsc, &tmp_filter, &tmp_bank,
@@ -4242,6 +4473,77 @@ static void find_optimal_num_classes_and_frame_filters(RestSearchCtxt *rsc) {
 
   rsc->frame_filters = best_filter;
 
+  if (do_sw_ff_opt && sw_best_num_classes != -1) {
+    const uint8_t saved_tpf = rsc->temporal_pred_flag;
+    const int saved_nfc = rsc->num_filter_classes;
+    rsc->temporal_pred_flag = 0;
+    rsc->num_filter_classes = sw_best_num_classes;
+#if USE_FINER_TILE
+    if (!rsc->lpf_sf->skip_wienerns_frame_filter_rounding &&
+        sw_best_utilization > 0) {
+      WienerNonsepInfo sw_bak = sw_best_filter;
+      const double sw_tmp_cost = optimize_frame_filters_with_rounding(
+          rsc, &sw_best_filter, sw_best_cost_array, 1);
+      if (sw_tmp_cost >= 0 && sw_tmp_cost < sw_best_cost) {
+        sw_best_cost = sw_tmp_cost;
+      } else {
+        sw_best_filter = sw_bak;
+      }
+    }
+#endif  // USE_FINER_TILE
+    initialize_bank_with_best_frame_filter_match(rsc, &sw_best_filter,
+                                                 &tmp_bank, 1);
+    int64_t sw_filter_bits = 0;
+    rsc->sw_frame_filter_cost = calculate_frame_filters_cost(
+        rsc, &tmp_bank, &sw_best_filter, &sw_filter_bits);
+
+    int8_t sw_best_ref_idx = -1;
+    for (int ref_idx = 0; ref_idx < num_ref_frames; ref_idx++) {
+      RestorationInfo rsi =
+          get_ref_frame_buf(rsc->cm, ref_idx)->rst_info[rsc->plane];
+      if (get_ref_frame_buf(rsc->cm, ref_idx)->is_restricted) continue;
+      if (!rsi.frame_filters_on) continue;
+      if (ref_idx == rsc->cm->bru.update_ref_idx) continue;
+      rsc->temporal_pred_flag = 1;
+      WienerNonsepInfo ref_filter = rsi.frame_filters;
+      rsc->num_filter_classes = ref_filter.num_classes;
+      double ref_cost =
+          obtain_temp_pred_frame_filters_cost(rsc, &ref_filter, 1);
+      initialize_bank_with_best_frame_filter_match(rsc, &ref_filter, &tmp_bank,
+                                                   1);
+      if (ref_cost < sw_best_cost) {
+        sw_best_cost = ref_cost;
+        sw_best_ref_idx = ref_idx;
+        sw_best_filter = ref_filter;
+      }
+    }
+    sw_best_num_classes = sw_best_filter.num_classes;
+    rsc->sw_best_num_filter_classes = sw_best_num_classes;
+    if (sw_best_ref_idx >= 0) {
+      rsc->sw_temporal_pred_flag = 1;
+      rsc->sw_rst_ref_pic_idx = sw_best_ref_idx;
+      rsc->sw_frame_filter_cost = 0;
+    } else {
+      rsc->sw_temporal_pred_flag = 0;
+      rsc->sw_rst_ref_pic_idx = -1;
+    }
+    av2_reset_wienerns_bank(&rsc->sw_frame_filter_bank,
+                            rsc->cm->quant_params.base_qindex,
+                            sw_best_num_classes, rsc->plane != AVM_PLANE_Y);
+    for (int c_id = 0; c_id < sw_best_num_classes; ++c_id) {
+      av2_add_to_wienerns_bank(&rsc->sw_frame_filter_bank, &sw_best_filter,
+                               c_id);
+      rsc->sw_frame_filter_bank.filter->match_indices[c_id] =
+          sw_best_filter.match_indices[c_id];
+      assert(rsc->sw_frame_filter_bank.bank_size_for_class[c_id] == 1);
+    }
+    rsc->sw_frame_filters = sw_best_filter;
+    rsc->sw_frame_filters_valid = 1;
+    rsc->temporal_pred_flag = saved_tpf;
+    rsc->num_filter_classes = saved_nfc;
+  }
+
+  avm_free(sw_best_cost_array);
   avm_free(best_cost_array);
   avm_free(work_cost_array);
 }
@@ -4306,8 +4608,9 @@ static int replace_with_frame_filters(RestSearchCtxt *rsc, double *best_cost) {
   rsc->num_wiener_nonsep = 0;
   double cost_again = search_rest_type(rsc, RESTORE_WIENER_NONSEP);
   if (rsc->num_wiener_nonsep) cost_again += rsc->frame_filter_cost;
-  (void)cost_again;
-  cost_again = rsc->frame_filters_total_cost;
+  if (!rsc->lpf_sf->wienerns_switchable_opt) {
+    cost_again = rsc->frame_filters_total_cost;
+  }
   const int num_wiener_nonsep = rsc->num_wiener_nonsep;
 
   // Update RESTORE_SWITCHABLE to use frame-level filters.
@@ -4323,6 +4626,65 @@ static int replace_with_frame_filters(RestSearchCtxt *rsc, double *best_cost) {
     rsc->num_wiener_nonsep = num_wiener_nonsep;
     cost = cost_again;
   }
+
+  // Also test switchable-aware frame-level filters (optimized specifically
+  // against min(NONE, PC_WIENER)) and keep if strictly better.
+  if (rsc->sw_frame_filters_valid && rsc->plane == AVM_PLANE_Y) {
+    const int ru_count = rest_tiles_in_plane(rsc->cm, rsc->plane);
+    RestUnitSearchInfo *rusi_std_ff =
+        (RestUnitSearchInfo *)avm_malloc(ru_count * sizeof(*rusi_std_ff));
+    if (rusi_std_ff != NULL) {
+      memcpy(rusi_std_ff, rsc->rusi, ru_count * sizeof(*rusi_std_ff));
+      const WienerNonsepInfoBank std_bank = rsc->frame_filter_bank;
+      const WienerNonsepInfo std_filters = rsc->frame_filters;
+      const double std_cost = rsc->frame_filter_cost;
+      const int std_ncls = rsc->num_filter_classes;
+      const uint8_t std_tpf = rsc->temporal_pred_flag;
+      const int8_t std_ref = rsc->rst_ref_pic_idx;
+      const int std_nw = rsc->num_wiener_nonsep;
+
+      rsc->frame_filter_bank = rsc->sw_frame_filter_bank;
+      rsc->frame_filters = rsc->sw_frame_filters;
+      rsc->frame_filter_cost = rsc->sw_frame_filter_cost;
+      rsc->num_filter_classes = rsc->sw_best_num_filter_classes;
+      rsc->temporal_pred_flag = rsc->sw_temporal_pred_flag;
+      rsc->rst_ref_pic_idx = rsc->sw_rst_ref_pic_idx;
+
+      rsc->num_wiener_nonsep = 0;
+      double sw_wns_cost = search_rest_type(rsc, RESTORE_WIENER_NONSEP);
+      if (rsc->num_wiener_nonsep) sw_wns_cost += rsc->frame_filter_cost;
+      const int sw_nw_wns = rsc->num_wiener_nonsep;
+
+      rsc->adjust_switchable_for_frame_filters = 1;
+      rsc->num_wiener_nonsep = 0;
+      double sw_cost = search_rest_type(rsc, RESTORE_SWITCHABLE);
+      if (rsc->num_wiener_nonsep) sw_cost += rsc->frame_filter_cost;
+      rsc->adjust_switchable_for_frame_filters = 0;
+
+      int sw_r = RESTORE_SWITCHABLE;
+      if (sw_cost > sw_wns_cost) {
+        sw_r = RESTORE_WIENER_NONSEP;
+        rsc->num_wiener_nonsep = sw_nw_wns;
+        sw_cost = sw_wns_cost;
+      }
+
+      if (sw_cost < cost) {
+        final_r = sw_r;
+        cost = sw_cost;
+      } else {
+        memcpy(rsc->rusi, rusi_std_ff, ru_count * sizeof(*rusi_std_ff));
+        rsc->frame_filter_bank = std_bank;
+        rsc->frame_filters = std_filters;
+        rsc->frame_filter_cost = std_cost;
+        rsc->num_filter_classes = std_ncls;
+        rsc->temporal_pred_flag = std_tpf;
+        rsc->rst_ref_pic_idx = std_ref;
+        rsc->num_wiener_nonsep = std_nw;
+      }
+      avm_free(rusi_std_ff);
+    }
+  }
+
   *best_cost = cost;
   return final_r;
 }
@@ -4331,6 +4693,8 @@ typedef struct {
   RestorationType r_type;
   double cost;
   int ru_size;
+  int num_filter_classes;
+  WienerNonsepInfo frame_filters;
   int8_t frame_filters_on;
   int8_t temp_pred_flag;
   int8_t temp_ref_idx;
@@ -4341,6 +4705,7 @@ static void search_restoration_type(AV2_COMMON *const cm, RestSearchCtxt *rsc,
                                     RestorationType r_type,
                                     WienerNonsepInfoBank *frame_filter_dict,
                                     double *frame_filter_cost) {
+  const int ru_count = rest_tiles_in_plane(cm, rsc->plane);
   const uint8_t lr_disable_mask =
       rsc->cm->features.lr_tools_disable_mask[rsc->plane != AVM_PLANE_Y];
   const bool frame_filters_configured =
@@ -4384,10 +4749,50 @@ static void search_restoration_type(AV2_COMMON *const cm, RestSearchCtxt *rsc,
     cost *= 0.97;
   }
   int real_r_type = r_type;
+
+  // When ru_count == 1, RESTORE_SWITCHABLE is skipped, so also evaluate
+  // frame-level multi-class / temporally-predicted RESTORE_WIENER_NONSEP here.
+  if (rsc->lpf_sf->wienerns_switchable_opt && r_type == RESTORE_WIENER_NONSEP &&
+      ru_count == 1 && !rsc->cm->bru.enabled && frame_filters_configured) {
+    memcpy(rsc->rusi_bak, rsc->rusi, ru_count * sizeof(*rsc->rusi));
+    rsc->frame_filters_on = 1;
+    rsc->num_filter_classes = rsc->best_num_filter_classes;
+    rsc->num_wiener_nonsep = 0;
+    double ff_cost = search_rest_type(rsc, RESTORE_WIENER_NONSEP);
+    if (rsc->num_wiener_nonsep) ff_cost += rsc->frame_filter_cost;
+    if (rsc->num_wiener_nonsep > 0 && ff_cost < cost && ff_cost < best->cost) {
+      cost = ff_cost;
+    } else {
+      memcpy(rsc->rusi, rsc->rusi_bak, ru_count * sizeof(*rsc->rusi));
+      rsc->frame_filters_on = 0;
+      rsc->num_filter_classes = 1;
+    }
+  }
+
   if (r_type == RESTORE_SWITCHABLE && !rsc->cm->bru.enabled &&
-      frame_filters_configured && cost > rsc->frame_filters_total_cost &&
-      best->cost > rsc->frame_filters_total_cost) {
-    real_r_type = replace_with_frame_filters(rsc, &cost);
+      frame_filters_configured) {
+    if (rsc->lpf_sf->wienerns_switchable_opt) {
+      memcpy(rsc->rusi_bak, rsc->rusi, ru_count * sizeof(*rsc->rusi));
+      const WienerNonsepInfo prev_filters = rsc->frame_filters;
+      const uint8_t prev_tpf = rsc->temporal_pred_flag;
+      const int8_t prev_ref = rsc->rst_ref_pic_idx;
+      double ff_cost = DBL_MAX;
+      const int ff_r_type = replace_with_frame_filters(rsc, &ff_cost);
+      if (ff_cost < cost && ff_cost < best->cost) {
+        real_r_type = ff_r_type;
+        cost = ff_cost;
+      } else {
+        memcpy(rsc->rusi, rsc->rusi_bak, ru_count * sizeof(*rsc->rusi));
+        rsc->frame_filters_on = 0;
+        rsc->num_filter_classes = 1;
+        rsc->frame_filters = prev_filters;
+        rsc->temporal_pred_flag = prev_tpf;
+        rsc->rst_ref_pic_idx = prev_ref;
+      }
+    } else if (cost > rsc->frame_filters_total_cost &&
+               best->cost > rsc->frame_filters_total_cost) {
+      real_r_type = replace_with_frame_filters(rsc, &cost);
+    }
   }
   assert(RESTORE_PC_WIENER < RESTORE_WIENER_NONSEP);
   if (r_type == RESTORE_PC_WIENER && frame_filters_configured) {
@@ -4405,9 +4810,11 @@ static void search_restoration_type(AV2_COMMON *const cm, RestSearchCtxt *rsc,
     best->cost = cost;
     best->r_type = real_r_type;
     best->ru_size = rsi->restoration_unit_size;
+    best->num_filter_classes = rsc->num_filter_classes;
     if (frame_filters_configured) {
       best->frame_filters_on = rsc->frame_filters_on;
       if (rsc->frame_filters_on) {
+        best->frame_filters = rsc->frame_filters;
         best->temp_pred_flag = rsc->temporal_pred_flag;
         best->temp_ref_idx = rsc->rst_ref_pic_idx;
       } else {
@@ -4450,6 +4857,9 @@ static void search_unit_size(AV2_COMMON *const cm, RestSearchCtxt *rsc,
   }
   rsc->classification_is_buffered = 0;  // Buffer is consumed.
   rsc->frame_filters_on = best->frame_filters_on;
+  rsc->num_filter_classes =
+      best->frame_filters_on ? best->num_filter_classes : 1;
+  if (best->frame_filters_on) rsc->frame_filters = best->frame_filters;
   rsc->temporal_pred_flag = best->temp_pred_flag;
   rsc->rst_ref_pic_idx = best->temp_ref_idx;
 }
@@ -4496,6 +4906,7 @@ static void search_plane_restoration(AV2_COMP *const cpi, RestSearchCtxt *rsc,
   PlaneSearchBest best = { .r_type = RESTORE_NONE,
                            .cost = DBL_MAX,
                            .ru_size = min_ru_size,
+                           .num_filter_classes = 1,
                            .frame_filters_on = 0,
                            .temp_pred_flag = 0,
                            .temp_ref_idx = -1 };
@@ -4651,12 +5062,14 @@ static RestSearchCtxt *alloc_rst_search_context(AV2_COMP *const cpi,
   const bool is_mono = cm->seq_params.monochrome;
 
   RestUnitSearchInfo *rusi;
+  RestUnitSearchInfo *rusi_bak;
   // If the restoration unit dimensions are not multiples of
   // rsi->restoration_unit_size then some elements of the rusi array may be
   // left uninitialised when we reach copy_unit_info(...). This is not a
   // problem, as these elements are ignored later, but in order to quiet
   // Valgrind's warnings we initialise the array below.
   CHECK_MEM_ERROR(cm, rusi, avm_calloc(max_ru_count, sizeof(*rusi)));
+  CHECK_MEM_ERROR(cm, rusi_bak, avm_calloc(max_ru_count, sizeof(*rusi_bak)));
 
   Vector *unit_stack;
   CHECK_MEM_ERROR(cm, unit_stack, avm_memalign(16, sizeof(*unit_stack)));
@@ -4704,6 +5117,8 @@ static RestSearchCtxt *alloc_rst_search_context(AV2_COMP *const cpi,
   rsc->cm = cm;
   rsc->x = x;
   rsc->rusi = rusi;
+  rsc->rusi_bak = rusi_bak;
+  rsc->sw_frame_filters_valid = 0;
   rsc->lpf_sf = &cpi->sf.lpf_sf;
   rsc->lc_sf = &cpi->sf.lc_sf;
   rsc->wienerns_stats = wienerns_stats;
@@ -4742,6 +5157,7 @@ static RestSearchCtxt *alloc_rst_search_context(AV2_COMP *const cpi,
 static void free_rst_search_context(RestSearchCtxt *rsc) {
   avm_free(rsc->unit_errors);
   avm_free(rsc->rusi);
+  avm_free(rsc->rusi_bak);
   avm_free(rsc->luma_stat_buf);
   avm_free(rsc->luma_buf);
   av2_free_restoration_line_buffers(rsc->rlbs);

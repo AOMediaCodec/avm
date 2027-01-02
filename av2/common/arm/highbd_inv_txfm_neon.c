@@ -980,7 +980,11 @@ void inv_txfm_neon(const tran_low_t *input, uint16_t *dest, int stride,
 
   int block[MAX_TX_SQUARE];
   int tmp[MAX_TX_SQUARE];
-  const int n = AVMMIN(1024, width * height);
+  const int sb_size = (width >= 8 && height >= 8) ? 8 : 4;
+  const int nz_rows =
+      txfm_param->sec_tx_type ? AVMMIN(height, sb_size) : height;
+  const int n_full = AVMMIN(1024, width * height);
+  const int n = AVMMIN(1024, width * nz_rows);
 
   // Load input with optional sqrt2 scaling, then clamp to intermediate
   // bitdepth.
@@ -1012,6 +1016,9 @@ void inv_txfm_neon(const tran_low_t *input, uint16_t *dest, int stride,
       vst1q_s32(block + i, v);
     }
     for (; i < n; i++) block[i] = clamp_value(input[i], intermediate_bitdepth);
+  }
+  if (n < n_full) {
+    memset(block + n, 0, (size_t)(n_full - n) * sizeof(*block));
   }
 
   const int shift_1st = inv_tx_shift[tx_size][0];

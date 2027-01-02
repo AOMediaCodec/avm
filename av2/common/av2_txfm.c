@@ -29,6 +29,12 @@ DECLARE_ALIGNED(32, int32_t,
                 ist_8x8_kernel_int32[IST_8x8_SET_SIZE][STX_TYPES - 1]
                                     [IST_8x8_HEIGHT_MAX][IST_8x8_WIDTH]);
 
+const int16_t (*const av2_ist_4x4_kernel_int16)[STX_TYPES - 1][16]
+                                               [IST_4x4_WIDTH] = ist_4x4_kernel;
+const int16_t (*const av2_ist_8x8_kernel_int16)[STX_TYPES - 1]
+                                               [IST_8x8_HEIGHT_MAX]
+                                               [IST_8x8_WIDTH] = ist_8x8_kernel;
+
 static void init_stxfm_kernels_once(void) {
   const int type_max = STX_TYPES - 1;
 

@@ -506,6 +506,11 @@ static void set_good_speed_features_framesize_independent(
 
   sf->rd_sf.perform_coeff_opt = 1;
 
+  if (cpi->oxcf.mode == GOOD && speed == 0) {
+    sf->lpf_sf.wienerns_fast_frame_filter_opt = 1;
+    sf->lpf_sf.wienerns_switchable_opt = 1;
+  }
+
   if (speed >= 1) {
     sf->hl_sf.early_term_tip_direct_output_search = true;
     sf->hl_sf.tip_direct_output_rank_band_period = 8;
@@ -1968,6 +1973,7 @@ static AVM_INLINE void init_lpf_sf(LOOP_FILTER_SPEED_FEATURES *lpf_sf) {
   lpf_sf->reduce_lr_unit_size_by_pyr_drop_low = 0;
   lpf_sf->skip_wienerns_frame_filter_rounding = 0;
   lpf_sf->wienerns_fast_frame_filter_opt = 0;
+  lpf_sf->wienerns_switchable_opt = 0;
   lpf_sf->wienerns_stat_class_search = 0;
   lpf_sf->wienerns_stat_merge_eval = 0;
   lpf_sf->reduce_lr_unit_size_drop_high_level = 3;
@@ -3003,8 +3009,8 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
   const int qindex_offset = MAXQ_OFFSET * (cm->seq_params.bit_depth - 8);
   const int qindex_thresh3 = 195 + qindex_offset;
 
-  // Good quality from speed 1 up.
-  sf->tx_sf.use_tx_result_cache = cpi->oxcf.mode == GOOD && speed >= 1;
+  // Good quality from speed 0 up.
+  sf->tx_sf.use_tx_result_cache = cpi->oxcf.mode == GOOD && speed >= 0;
 
   if (cpi->oxcf.mode == GOOD && speed >= 4) {
     sf->part_sf.disable_ext_partitions =
@@ -3365,4 +3371,122 @@ void av2_set_speed_features_qindex_dependent(AV2_COMP *cpi, int speed) {
   sf->intra_sf.allow_palette_luma = cpi->oxcf.tool_cfg.enable_palette &&
                                     cm->features.allow_screen_content_tools &&
                                     allow_palette_sf;
+
+  // GOOD speed 0 pyramid-gated speed features: keep RA/LD keyframes untouched,
+  // apply conservative non-SCC pruning on true AI/Still frames, expand
+  // reference search on high-impact pyr <= 2 anchor frames, progressively ramp
+  // inter pruning across the RA coding pyramid (pyr >= 3..5), and keep LD
+  // conservative along its sequential reference chain.
+  if (cpi->oxcf.mode == GOOD && speed == 0) {
+    const bool is_ai =
+        cm->seq_params.still_picture || cpi->oxcf.kf_cfg.key_freq_max == 0;
+    const bool is_inter_frame = !frame_is_intra_only(cm);
+    const bool is_ld = is_inter_frame && (cpi->oxcf.gf_cfg.lag_in_frames == 0);
+    const int pyr = cm->current_frame.pyramid_level;
+
+    if (is_ai) {
+      if (!is_scc_any) {
+        sf->tx_sf.prune_tx_part_stationarity = true;
+        sf->part_sf.prune_ext_part_with_part_none = 2;
+      }
+    } else if (is_inter_frame && !is_ld) {
+      if (pyr <= 2) {
+        sf->inter_sf.prune_ref_frames = 0;
+        sf->inter_sf.selective_ref_frame = 0;
+      }
+      if (pyr >= 3 && !is_scc_any) {
+        sf->inter_sf.skip_temporary_pred_for_opfl = 1;
+        if (!sf->flexmv_sf.prune_mv_prec_using_best_mv_prec_so_far) {
+          sf->flexmv_sf.prune_non_one_pel_mv_using_best_mv_prec = 1;
+        }
+        sf->inter_sf.prune_refinemv_by_ref_idx = 1;
+        sf->inter_sf.prune_interintra_by_ref_idx = 1;
+        sf->part_sf.inter_sdp_fast_method_level = 1;
+        sf->mv_sf.warp_mv_refine_early_term = true;
+        sf->interp_sf.skip_model_rd_uv = 1;
+        sf->part_sf.prune_ext_part_with_part_none = 2;
+      }
+      if (pyr >= 4 && !is_scc_any) {
+        sf->tx_sf.prune_tx_part_stationarity = true;
+      }
+      if (pyr >= 5) {
+        if (!is_scc_any) {
+          sf->winner_mode_sf.multi_winner_mode_type = MULTI_WINNER_MODE_DEFAULT;
+          sf->winner_mode_sf.disable_multiway_tx_part_in_rough_mode = 3;
+          sf->inter_sf.enable_six_param_warp_in_winner_mode = 1;
+          sf->inter_sf.enable_six_param_warp_in_winner_mode_by_tid = 1;
+          sf->inter_sf.enable_interintra_in_winner_mode = 1;
+          sf->inter_sf.enable_warp_inter_intra_in_winner = 1;
+          sf->intra_sf.reuse_intra_mode_cache_on_revisit = true;
+          sf->intra_sf.intra_pruning_with_mlp = 1;
+          sf->intra_sf.include_dip_for_top_n_model_rd_pruning = true;
+          sf->tx_sf.tx_type_search.prune_2d_txfm_mode = TX_TYPE_PRUNE_2;
+          sf->inter_sf.prune_comp_type_by_model_rd = 1;
+          sf->inter_sf.reuse_inter_intra_mode = 1;
+          sf->inter_sf.skip_repeated_newmv = 1;
+          sf->inter_sf.prune_motion_mode_level = 2;
+          sf->inter_sf.disable_interinter_wedge_newmv_search = 1;
+          sf->tx_sf.tx_type_search.use_skip_flag_prediction = 2;
+          memcpy(winner_mode_params->skip_txfm_level, predict_skip_levels[2],
+                 sizeof(winner_mode_params->skip_txfm_level));
+          sf->part_sf.ext_recur_depth_level = 1;
+          sf->part_sf.uneven_4way_recur_depth_level = 1;
+          sf->part_sf.prune_part_with_neighbor_boundaries = 1;
+          sf->inter_sf.prune_comp_mode_eval_using_est_rd = true;
+          sf->mv_sf.newmv_drl_search_limit = 2;
+          sf->inter_sf.limit_max_ref_mv_idx_lvl = 1;
+        }
+        sf->mv_sf.subpel_search_type = USE_4_TAPS;
+        if (!is_scc_strong) {
+          if (!sf->tx_sf.tx_type_search.skip_tx_search) {
+            sf->tx_sf.tx_type_search.skip_tx_search = 1;
+            sf->tx_sf.tx_type_search.eob_adapt_skip_tx_search = true;
+            sf->tx_sf.tx_type_search.skip_tx_search_max_eob = 256;
+          }
+          sf->tx_sf.prune_intra_ist_stx_by_zero_eob = true;
+          sf->tx_sf.prune_inter_ist_by_dct_rd = true;
+        }
+      }
+    } else if (is_ld) {
+      if (pyr <= 2) {
+        sf->inter_sf.prune_ref_frames = 0;
+        sf->inter_sf.selective_ref_frame = 0;
+      }
+      if (pyr >= 3 && !is_scc_any) {
+        sf->inter_sf.skip_temporary_pred_for_opfl = 1;
+        if (!sf->flexmv_sf.prune_mv_prec_using_best_mv_prec_so_far) {
+          sf->flexmv_sf.prune_non_one_pel_mv_using_best_mv_prec = 1;
+        }
+        sf->inter_sf.prune_refinemv_by_ref_idx = 1;
+        sf->inter_sf.prune_interintra_by_ref_idx = 1;
+        sf->part_sf.inter_sdp_fast_method_level = 1;
+        sf->mv_sf.warp_mv_refine_early_term = true;
+        sf->interp_sf.skip_model_rd_uv = 1;
+        sf->part_sf.prune_ext_part_with_part_none = 2;
+      }
+      if (pyr >= 4 && !is_scc_any) {
+        sf->tx_sf.prune_tx_part_stationarity = true;
+      }
+      if (pyr >= 5) {
+        if (!is_scc_any) {
+          sf->intra_sf.reuse_intra_mode_cache_on_revisit = true;
+          sf->intra_sf.intra_pruning_with_mlp = 1;
+          sf->intra_sf.include_dip_for_top_n_model_rd_pruning = true;
+          sf->inter_sf.prune_comp_mode_eval_using_est_rd = true;
+          sf->mv_sf.newmv_drl_search_limit = 2;
+          sf->inter_sf.limit_max_ref_mv_idx_lvl = 1;
+        }
+        sf->mv_sf.subpel_search_type = USE_4_TAPS;
+        if (!is_scc_strong) {
+          if (!sf->tx_sf.tx_type_search.skip_tx_search) {
+            sf->tx_sf.tx_type_search.skip_tx_search = 1;
+            sf->tx_sf.tx_type_search.eob_adapt_skip_tx_search = true;
+            sf->tx_sf.tx_type_search.skip_tx_search_max_eob = 256;
+          }
+          sf->tx_sf.prune_intra_ist_stx_by_zero_eob = true;
+          sf->tx_sf.prune_inter_ist_by_dct_rd = true;
+        }
+      }
+    }
+  }
 }
