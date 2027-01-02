@@ -636,8 +636,11 @@ jobs:
     name: Serial/Parallel GOP encode
     needs:
       - example-build-x86_64-gcc
-    timeout-minutes: 330
-    runs-on: ubuntu-26.04
+      - vars
+    timeout-minutes: ${{ fromJson(needs.vars.outputs.timeout-minutes) }}
+    runs-on: ${{ needs.vars.outputs.runner }}
+    container:
+      image: ${{ needs.vars.outputs.container-image }}
     env:
       AVMENC_QP: 160
       AVMENC_INPUT: Vertical_Bayshore_270x480_2997.y4m
